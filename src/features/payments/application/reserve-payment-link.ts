@@ -62,6 +62,8 @@ export interface ReservePaymentLinkInput {
   readonly accepted_offer_version?: number;
   readonly promotion_channel?: 'text' | 'voice';
   readonly validated_course_selection?: ValidatedPaymentLinkCourseSelectionV1;
+  /** Trusted Agent B v4 package selected in the correlated voice call. */
+  readonly voice_checkout_package_id?: string;
 }
 
 export interface ReservedPaymentLink {
@@ -168,7 +170,8 @@ export async function reservePaymentLink(
       WHERE o.workspace_id=${input.workspace_id}::uuid AND o.contact_id=${input.contact_id}::uuid
         AND sale_family_root_v1(o.workspace_id,o.contact_id,o.conversation_id) IS NOT DISTINCT FROM sale_family_root_v1(${input.workspace_id}::uuid,${input.contact_id}::uuid,${input.conversation_id ?? null}::uuid) AND o.paid_offering_id=${input.offering_id}::uuid
         AND o.package_mode='direct' AND o.status IN ('offered','accepted') ORDER BY o.created_at DESC LIMIT 1`;
-    if (currentPackage && (currentPackage.status!=='accepted' || currentPackage.promotion_code!==input.promotion_code
+    if (!input.voice_checkout_package_id && currentPackage
+      && (currentPackage.status!=='accepted' || currentPackage.promotion_code!==input.promotion_code
       || currentPackage.promotion_cycle_id!==input.promotion_cycle_id || currentPackage.offer_version!==input.accepted_offer_version)) {
       throw new PaymentLinkReservationError('PROMOTION_NOT_AUTHORIZED');
     }
@@ -195,11 +198,13 @@ export async function reservePaymentLink(
     promotion_cycle_id: string | null;
     accepted_offer_version: number | null;
     source_conversation_id: string | null;
+    voice_checkout_package_id: string | null;
   }>>`
     SELECT payment.id, payment.status, payment.workspace_id, payment.contact_id,
       payment.offering_id, payment.plan_code, payment.checkout_url, payment.environment,
       payment.bonus_snapshot_sealed_at, payment.promotion_cycle_id,
       payment.accepted_offer_version, payment.source_conversation_id,
+      payment.voice_checkout_package_id,
       COALESCE((
         SELECT array_agg(DISTINCT snapshot.promotion_code_snapshot ORDER BY snapshot.promotion_code_snapshot)
         FROM payment_bonus_offerings snapshot WHERE snapshot.payment_id = payment.id
@@ -222,6 +227,7 @@ export async function reservePaymentLink(
       || found.promotion_cycle_id !== (input.promotion_cycle_id ?? null)
       || found.accepted_offer_version !== (input.accepted_offer_version ?? null)
       || found.source_conversation_id !== (input.conversation_id ?? null)
+      || found.voice_checkout_package_id !== (input.voice_checkout_package_id ?? null)
       || (input.promotion_code === undefined
         ? found.promotion_codes.length !== 0
         : found.promotion_codes.length !== 1 || found.promotion_codes[0] !== input.promotion_code)
@@ -248,7 +254,9 @@ export async function reservePaymentLink(
       AND offer.paid_offering_id=${input.offering_id}::uuid
       AND offer.package_mode='direct' AND offer.status='attached'
     LIMIT 1`;
-  if(supersededPackage[0]) throw new PaymentLinkReservationError('PROMOTION_NOT_AUTHORIZED');
+  if(supersededPackage[0] && !input.voice_checkout_package_id) {
+    throw new PaymentLinkReservationError('PROMOTION_NOT_AUTHORIZED');
+  }
 
   let validatedCurrentSelection = false;
   if (selection) {
@@ -350,7 +358,7 @@ export async function reservePaymentLink(
         id, workspace_id, contact_id, offering_id, amount, currency, status,
         provider, environment, checkout_mode, idempotency_key, checkout_url, plan_code,
         registration_email, registration_name, source_conversation_id,
-        promotion_offer_id,promotion_cycle_id,accepted_offer_version
+        promotion_offer_id,promotion_cycle_id,accepted_offer_version,voice_checkout_package_id
       ) VALUES (
         ${paymentId}::uuid, ${input.workspace_id}::uuid, ${input.contact_id}::uuid,
         ${input.offering_id}::uuid, ${presentation.installment_amount},
@@ -361,7 +369,8 @@ export async function reservePaymentLink(
         ${input.conversation_id ?? null}::uuid,
         ${authorizedPromotion?.package_mode === 'direct' ? authorizedPromotion.offer_id : null}::uuid,
         ${authorizedPromotion?.package_mode === 'direct' ? input.promotion_cycle_id ?? null : null}::uuid,
-        ${authorizedPromotion?.package_mode === 'direct' ? input.accepted_offer_version ?? null : null}::integer
+        ${authorizedPromotion?.package_mode === 'direct' ? input.accepted_offer_version ?? null : null}::integer,
+        ${input.voice_checkout_package_id ?? null}::uuid
       )
       ON CONFLICT (idempotency_key) DO NOTHING
       RETURNING id, status, checkout_url
@@ -420,6 +429,33 @@ export async function reservePaymentLink(
       RETURNING id
     `;
     if (!attached[0]) throw new PaymentLinkReservationError('PROMOTION_NOT_AUTHORIZED');
+  }
+
+  if (input.voice_checkout_package_id) {
+    const voiceSnapshots = await db<Array<{ id: string }>>`
+      INSERT INTO payment_bonus_offerings (
+        payment_id, promotion_id, offering_id, promotion_code_snapshot,
+        offering_code_snapshot, offering_display_name_snapshot, position
+      )
+      SELECT ${paymentId}::uuid, promotion.id, offering.id, promotion.promotion_code,
+        offering.code, offering.display_name, requested.position::integer
+      FROM voice_checkout_packages_v4 package
+      JOIN promotions promotion ON promotion.id=package.promotion_id
+      JOIN LATERAL unnest(package.bonus_offering_ids) WITH ORDINALITY
+        requested(offering_id,position) ON true
+      JOIN offerings offering ON offering.id=requested.offering_id
+      WHERE package.id=${input.voice_checkout_package_id}::uuid
+      ORDER BY requested.position
+      RETURNING id
+    `;
+    const [expectedVoiceSnapshots] = await db<Array<{ count: number }>>`
+      SELECT cardinality(bonus_offering_ids)::integer AS count
+      FROM voice_checkout_packages_v4
+      WHERE id=${input.voice_checkout_package_id}::uuid
+    `;
+    if (!expectedVoiceSnapshots || voiceSnapshots.length !== expectedVoiceSnapshots.count) {
+      throw new PaymentLinkReservationError('PROMOTION_SNAPSHOT_INCOMPLETE');
+    }
   }
 
   const sealed = await db<Array<{ id: string }>>`

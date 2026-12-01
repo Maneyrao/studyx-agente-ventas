@@ -32,6 +32,7 @@ import {
   loadCentralCargaBonusConfig,
 } from '@/features/fulfillment/central-carga/config';
 import { isCentralCargaBonusEnabledForStoredContact } from '@/features/fulfillment/central-carga/bonus-contact-permission';
+import { reserveVoicePromotionCheckoutV4 } from '../application/reserve-voice-promotion-checkout-v4';
 
 export type RetellOutboundSender = (
   input: Parameters<typeof sendOutboundMessage>[0],
@@ -58,6 +59,25 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
   ) {
     const workspace = await this.workspaceForContact(input.workspaceSlug, input.contactId, input.callId);
     if (!workspace || workspace.conversation_id !== input.conversationId) return null;
+    const [voicePackage] = await this.db<Array<{
+      id: string;
+      bonuses: Array<{ code: string; display_name: string }>;
+    }>>`SELECT package.id,(SELECT COALESCE(jsonb_agg(jsonb_build_object(
+          'code',offering.code,'display_name',offering.display_name) ORDER BY requested.position),'[]'::jsonb)
+        FROM unnest(package.bonus_offering_ids) WITH ORDINALITY requested(offering_id,position)
+        JOIN offerings offering ON offering.id=requested.offering_id) AS bonuses
+      FROM voice_checkout_packages_v4 package
+      JOIN payments payment ON payment.voice_checkout_package_id=package.id
+      JOIN offerings paid ON paid.id=package.paid_offering_id
+      WHERE package.workspace_id=${workspace.id}::uuid
+        AND package.contact_id=${input.contactId}::uuid AND package.conversation_id=${input.conversationId}::uuid
+        AND paid.code=${input.course}
+        AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions retired WHERE retired.payment_id=payment.id)
+      ORDER BY payment.created_at DESC LIMIT 1`;
+    if (voicePackage) return voicePackage.bonuses.length===0 ? null : {
+      promotionCode:`voice_v4_${voicePackage.id.replaceAll('-','')}`,
+      bonusOfferings:voicePackage.bonuses.map((bonus)=>({code:bonus.code,displayName:bonus.display_name})),
+    };
     // Direct packages belong to the original text cycle. Reading never seals,
     // exposes, appends or creates a replacement package.
     const [direct] = await this.db<Array<{
@@ -428,13 +448,6 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (!workspace.contact_email?.trim()) {
       return { sent: false, reference: null, reason: 'CONTACT_EMAIL_REQUIRED' };
     }
-    const paymentPlan = resolveRetellPaymentPlanRequest(
-      input.paymentPlan,
-      workspace.selected_payment_plan,
-    );
-    if (!paymentPlan.ok) {
-      return { sent: false, reference: null, reason: paymentPlan.reason };
-    }
     const offerings = await this.db<Array<{ id: string; code: string; display_name: string }>>`
       SELECT o.id, o.code, o.display_name
       FROM offerings AS o
@@ -444,9 +457,6 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     `;
     const offering = offerings[0];
     if (!offering) return { sent: false, reference: null, reason: 'COURSE_UNAVAILABLE' };
-    const paymentLinkResolver = this.options.paymentLinkResolver ?? createConfigPaymentLinkResolver();
-    const configuredUrl = paymentLinkResolver.resolve(paymentPlan.planCode);
-    if (!configuredUrl) return { sent: false, reference: null, reason: 'PAYMENT_LINK_NOT_CONFIGURED' };
     const hasDirectIdentity = input.promotionCycleId !== undefined
       || input.acceptedOfferVersion !== undefined || input.acceptPromotion !== undefined;
     if (hasDirectIdentity) {
@@ -454,15 +464,73 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
         return { sent: false, reference: null, reason: 'PROMOTION_NOT_AUTHORIZED' };
       }
     }
-    let payment: Awaited<ReturnType<typeof reservePaymentLink>>;
+    const paymentLinkResolver = this.options.paymentLinkResolver ?? createConfigPaymentLinkResolver();
+    let checkout: {
+      readonly payment: Awaited<ReturnType<typeof reservePaymentLink>>;
+      readonly planCode: PaymentPlanCode;
+      readonly voiceBonusOfferings: ReadonlyArray<{ readonly code: string; readonly displayName: string }>;
+      readonly usedVoicePackage: boolean;
+    };
     const idempotencyKey = `retell-payment-link:${workspace.id}:${input.callId}`;
     try {
-      payment = await this.db.begin(async (tx) => {
+      checkout = await this.db.begin(async (tx) => {
+        await tx`SELECT conversation_id FROM conversation_sales_context_states_v1
+          WHERE workspace_id=${workspace.id}::uuid AND contact_id=${input.contactId}::uuid
+            AND conversation_id=${input.conversationId}::uuid FOR UPDATE`;
+        const [existingVoicePackage] = input.promotionalCourses === undefined
+          ? await tx<Array<{ id: string; bonus_codes: string[] }>>`SELECT package.id,package.bonus_codes
+              FROM payments payment
+              JOIN voice_checkout_packages_v4 package ON package.id=payment.voice_checkout_package_id
+              WHERE payment.workspace_id=${workspace.id}::uuid AND payment.contact_id=${input.contactId}::uuid
+                AND payment.source_conversation_id=${input.conversationId}::uuid
+                AND payment.offering_id=${offering.id}::uuid
+                AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions retired WHERE retired.payment_id=payment.id)
+              ORDER BY payment.created_at DESC LIMIT 1`
+          : [];
+        const promotionalCourses = input.promotionalCourses ?? existingVoicePackage?.bonus_codes;
+        const resolvedPaymentPlan = resolveRetellPaymentPlanRequest(
+          input.paymentPlan,
+          workspace.selected_payment_plan,
+        );
+        const planCode = resolvedPaymentPlan.ok
+          ? resolvedPaymentPlan.planCode
+          : resolvedPaymentPlan.reason === 'PLAN_SELECTION_CONFLICT'
+            && promotionalCourses !== undefined && input.paymentPlan !== 'cuotas'
+            ? input.paymentPlan
+            : null;
+        if (!planCode) {
+          throw new PaymentLinkReservationError(resolvedPaymentPlan.ok
+            ? 'PLAN_SELECTION_REQUIRED'
+            : resolvedPaymentPlan.reason);
+        }
+        const configuredUrl = paymentLinkResolver.resolve(planCode);
+        if (!configuredUrl) throw new PaymentLinkReservationError('PAYMENT_LINK_NOT_CONFIGURED');
         const selection = await this.recordConfirmedSelectionInTransaction(tx, workspace, {
           callId: input.callId, contactId: input.contactId, conversationId: input.conversationId,
-          workspaceSlug: input.workspaceSlug, course: input.course, paymentPlan: paymentPlan.planCode,
+          workspaceSlug: input.workspaceSlug, course: input.course, paymentPlan: planCode,
         });
         if (!selection.recorded && selection.reason) throw new PaymentLinkReservationError(selection.reason);
+        if (promotionalCourses !== undefined) {
+          const retainedVoicePromotionCode = existingVoicePackage
+            ? `voice_v4_${existingVoicePackage.id.replaceAll('-','')}`
+            : null;
+          if (hasDirectIdentity || (input.promotionCode !== undefined
+            && input.promotionCode !== retainedVoicePromotionCode)) {
+            throw new PaymentLinkReservationError('PROMOTION_NOT_AUTHORIZED');
+          }
+          const voice = await reserveVoicePromotionCheckoutV4(tx,{
+            call_id:input.callId,workspace_id:workspace.id,contact_id:input.contactId,
+            conversation_id:input.conversationId,paid_offering_id:offering.id,
+            paid_offering_code:offering.code,plan_code:planCode,
+            payment_link_url:configuredUrl,promotional_course_codes:promotionalCourses,
+          });
+          return {
+            payment:{payment_id:voice.payment_id,status:voice.status,url:voice.url},
+            planCode,
+            voiceBonusOfferings:voice.bonus_offerings,
+            usedVoicePackage:true,
+          };
+        }
         const [direct] = await tx<Array<{
           promotion_code: string; promotion_cycle_id: string; offer_version: number;
           status: string; bonus_snapshot_sealed_at: Date | null; superseded: boolean;
@@ -495,12 +563,12 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
           });
           if (!accepted.ok) throw new PaymentLinkReservationError(accepted.reason);
         }
-        return reservePaymentLink(tx, {
+        const payment = await reservePaymentLink(tx, {
           workspace_id: workspace.id,
           contact_id: input.contactId,
           offering_id: offering.id,
           conversation_id: input.conversationId,
-          plan_code: paymentPlan.planCode,
+          plan_code: planCode,
           idempotency_key: idempotencyKey,
           payment_link_url: configuredUrl,
           ...(promotionCode ? {
@@ -512,6 +580,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
             } : {}),
           } : {}),
         });
+        return { payment, planCode, voiceBonusOfferings:[], usedVoicePackage:false };
       });
     } catch (error) {
       if (error instanceof PaymentLinkReservationError) {
@@ -519,9 +588,12 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
       }
       throw error;
     }
+    const { payment, planCode, voiceBonusOfferings, usedVoicePackage } = checkout;
     const url = payment.url;
-    const presentation = PAYMENT_PLAN_PRESENTATIONS[paymentPlan.planCode];
-    const text = `Te dejo el link para inscribirte en ${offering.display_name} con la opción de ${presentation.label}: ${url}\n\nCuando completes el pago, avisame por acá.`;
+    const presentation = PAYMENT_PLAN_PRESENTATIONS[planCode];
+    const included = voiceBonusOfferings.length===0 ? ''
+      : `\n\nEl pack incluye también: ${voiceBonusOfferings.map((bonus)=>bonus.displayName).join(', ')}.`;
+    const text = `Te dejo el link para inscribirte en ${offering.display_name} con la opción de ${presentation.label}: ${url}${included}\n\nCuando completes el pago, avisame por acá.`;
     const sent = await this.options.sendOutbound({
       workspaceId: workspace.id,
       contactId: input.contactId,
@@ -532,7 +604,9 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
         authorized_urls: [url],
         protected_facts: protectedFactsInContentV1(text),
       }),
-      idempotencyKey: `agent-a:retell-payment-link:${input.callId}`,
+      idempotencyKey: usedVoicePackage
+        ? `agent-a:retell-payment-link:${payment.payment_id}`
+        : `agent-a:retell-payment-link:${input.callId}`,
       purpose: 'transactional',
     });
     logger.info({
@@ -581,7 +655,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
       conversationId: input.conversationId,
       contactId: input.contactId,
       course: input.course,
-      plan: paymentPlan.planCode,
+      plan: planCode,
       paymentId: payment.payment_id,
       checkoutUrl: payment.url,
     });

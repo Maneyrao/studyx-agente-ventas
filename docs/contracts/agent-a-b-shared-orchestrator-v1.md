@@ -28,7 +28,7 @@ La llamada real queda pendiente de configuración de Lucas y autorización super
 6. Si el cliente elige pagar, B llama `enviar_link_pago`. El formato preferido es:
 
    ```json
-   { "curso": "codigo_canonico", "plan_code": "monthly_12", "promotion_code": "codigo_autorizado_opcional" }
+   { "curso": "codigo_canonico", "plan_code": "monthly_12", "cursos_promocionales": ["codigo_bonificado_1"] }
    ```
 
    El formato ya configurado por Xendra también está admitido, con un solo
@@ -43,15 +43,23 @@ La llamada real queda pendiente de configuración de Lucas y autorización super
    admite `monthly_12`, `monthly_6` u `one_time`. Si la llamada empezó antes
    de elegir curso, el backend valida el curso activo, persiste curso y plan en
    el estado de la conversación y envía un único mensaje atribuido a A en el
-   chat original. Los combos de varios cursos quedan fuera de V0 y se rechazan.
+   chat original. `cursos` sigue identificando exactamente un diplomado pago;
+   `cursos_promocionales` puede incluir de cero a tres códigos canónicos activos.
+   El precio y el plan corresponden únicamente al diplomado pago.
    `promotion_code` es opcional y sólo se envía cuando `consultar_oferta`
    devolvió ese código para el mismo curso. B no compone ni infiere códigos. El
    backend vuelve a validar que la promoción esté activa, corresponda al curso,
    admita el canal `voice` y quede congelada en el mismo pago; un código
-   inexistente o no autorizado se rechaza sin enviar el link.
+   inexistente o no autorizado se rechaza sin enviar el link. En el contrato v4,
+   cada código promocional también se valida como curso activo del mismo workspace,
+   distinto del curso pago y no repetido. Ante cualquier error se responde
+   `{ "ok": false, "motivo": "curso_promocional_invalido" }` y no se crea ni
+   entrega un checkout parcial.
 7. `registrar_resultado` llega durante la llamada y conserva la autoridad sobre
    el desenlace operativo; habilita retomar el hilo escrito sin esperar el
-   análisis tardío. `call_analyzed` llega después y enriquece el CRM sin
+   análisis tardío. Puede registrar el mismo `cursos_promocionales` como dato
+   informativo; la matrícula siempre se deriva del snapshot del pago, nunca del
+   resumen de llamada. `call_analyzed` llega después y enriquece el CRM sin
    reemplazarlo; el opt-out es monotónico.
 8. Al terminar B, A puede reanudar el chat en el mismo `conversation_id`. Un
    pedido de no contacto revoca permiso antes de todo outbound; una venta sólo
@@ -98,10 +106,10 @@ Configurar las nueve herramientas con `POST` y el header obligatorio
 - `BASE_URL/retell/tools/agendar-seguimiento`
 - `BASE_URL/retell/tools/registrar-resultado`
 
-Cambio recomendado en el contrato de pago de Agent B:
+Cambio recomendado en el contrato de pago de Agent B v4:
 
 ```json
-{ "curso": "codigo_canonico", "plan_code": "monthly_12", "promotion_code": "codigo_autorizado_opcional" }
+{ "curso": "codigo_canonico", "plan_code": "monthly_12", "cursos_promocionales": ["codigo_bonificado_1"] }
 ```
 
 `plan_code` admite `monthly_12`, `monthly_6` y `one_time`. El formato de Lucas
@@ -125,9 +133,18 @@ versión. Para aceptar y enviar el link, copia el código, ciclo y versión exac
 en `promotion_code`, `promotion_cycle_id`, `accepted_offer_version` y envía
 `accept_promotion: true` sólo tras la aceptación explícita del cliente.
 Una versión anterior, identidad parcial, entrega aún no confirmada o llamada
-no correlacionada se rechaza sin crear checkout. No se admite agregar regalos
-desde la llamada. Los argumentos de la herramienta no autorizan el paquete:
-el backend vuelve a validar el estado durable bajo bloqueo.
+no correlacionada se rechaza sin crear checkout. El contrato v4 permite que la
+llamada componga un paquete nuevo mediante `cursos_promocionales`, pero la lista
+no se confía: el backend vuelve a validar catálogo, alcance y llamada correlacionada
+bajo bloqueo, y congela el resultado antes de entregar el link.
+
+Si WhatsApp ya dejó un paquete vigente, se conserva mientras la llamada omita
+`cursos_promocionales`. Una lista explícita de la llamada —incluso `[]`— representa
+lo último aceptado y reemplaza el paquete anterior sólo mientras el pago siga
+siendo modificable. Los pagos acreditados no se reescriben. Un reenvío o cambio
+de plan que omite el campo conserva el último paquete de voz. Cada revisión deja
+una supersesión durable para que un link viejo no pueda matricular un paquete
+distinto al prometido.
 
 La herramienta autenticada por firma Retell o secreto del relay autorizado y
 correlacionada por el backend registra una fila inmutable en

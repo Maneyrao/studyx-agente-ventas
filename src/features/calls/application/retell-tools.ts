@@ -69,6 +69,7 @@ export interface RetellOrchestrationStore {
     readonly promotionCycleId?: string;
     readonly acceptedOfferVersion?: number;
     readonly acceptPromotion?: boolean;
+    readonly promotionalCourses?: readonly string[];
   }): Promise<{
     readonly sent: boolean;
     readonly reference: string | null;
@@ -182,9 +183,10 @@ const SafeEmailSchema = z.string().trim().max(254).email();
 const SafePhoneSchema = z.string().trim().regex(/^\+[1-9]\d{7,14}$/u);
 const CourseTextSchema = z.string().trim().min(1).max(128);
 const PromotionCodeSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/u);
+const PromotionalCoursesSchema = z.array(CourseTextSchema).max(3);
 const RETELL_NON_ANALYSIS_RESULT_KEYS = new Set([
   'resultado', 'resumen', 'objeciones', 'proximo_paso', 'nivel_interes', 'curso',
-  'curso_seleccionado', 'plan_code',
+  'curso_seleccionado', 'plan_code', 'cursos_promocionales',
 ]);
 
 function hasRetellExtendedResultFields(value: Record<string, unknown>): boolean {
@@ -263,6 +265,7 @@ const ToolArgsSchemas = {
     compromiso_pendiente: z.string().trim().min(1).max(1_024).optional(),
     curso_seleccionado: CourseTextSchema.optional(),
     plan_code: z.string().trim().min(1).max(64).optional(),
+    cursos_promocionales: PromotionalCoursesSchema.optional(),
   }).strict().refine((value) => value.resumen !== undefined || value.call_summary !== undefined)
     .superRefine((value, context) => {
       const hasExtendedField = hasRetellExtendedResultFields(value);
@@ -284,6 +287,7 @@ const ToolArgsSchemas = {
       promotion_cycle_id: z.uuid().optional(),
       accepted_offer_version: z.number().int().min(1).max(3).optional(),
       accept_promotion: z.boolean().optional(),
+      cursos_promocionales: PromotionalCoursesSchema.optional(),
     }).strict(),
     z.object({
       cursos: z.array(CourseTextSchema).length(1),
@@ -294,6 +298,7 @@ const ToolArgsSchemas = {
       promotion_cycle_id: z.uuid().optional(),
       accepted_offer_version: z.number().int().min(1).max(3).optional(),
       accept_promotion: z.boolean().optional(),
+      cursos_promocionales: PromotionalCoursesSchema.optional(),
     }).strict(),
     z.object({
       cursos: z.array(CourseTextSchema).length(1),
@@ -304,6 +309,7 @@ const ToolArgsSchemas = {
       promotion_cycle_id: z.uuid().optional(),
       accepted_offer_version: z.number().int().min(1).max(3).optional(),
       accept_promotion: z.boolean().optional(),
+      cursos_promocionales: PromotionalCoursesSchema.optional(),
     }).strict(),
   ]),
   verificar_pago: z.object({
@@ -360,9 +366,13 @@ const RETELL_TOOL_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   CALL_PROVIDER_ID_CONFLICT: 'No pude confirmar esta llamada en el sistema.',
   CALL_CORRELATION_STATE_INVALID: 'La llamada todavía no está lista para esa acción.',
   TOOL_UNAVAILABLE: 'No pude completar esa acción en este momento.',
+  PROMOTIONAL_COURSE_INVALID: 'curso_promocional_invalido',
 };
 
 function resultError(code: string, status = 200): Response {
+  if (code === 'PROMOTIONAL_COURSE_INVALID') {
+    return Response.json({ ok: false, motivo: 'curso_promocional_invalido' }, { status });
+  }
   const motivo = RETELL_TOOL_FAILURE_MESSAGES[code]
     ?? (status === 200 ? 'No pude completar esa acción en este momento.' : undefined);
   return Response.json({
@@ -370,6 +380,17 @@ function resultError(code: string, status = 200): Response {
     ...(motivo === undefined ? {} : { motivo }),
     error: { code },
   }, { status });
+}
+
+function hasInvalidPromotionalCourses(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const args = (value as { args?: unknown }).args;
+  if (!args || typeof args !== 'object' || Array.isArray(args)
+    || !Object.prototype.hasOwnProperty.call(args, 'cursos_promocionales')) return false;
+  const courses = (args as { cursos_promocionales?: unknown }).cursos_promocionales;
+  return !Array.isArray(courses)
+    || courses.length > 3
+    || courses.some((course) => !CourseTextSchema.safeParse(course).success);
 }
 
 async function readBoundedBody(request: Request): Promise<Uint8Array | null> {
@@ -691,6 +712,9 @@ async function recordResult(
           ...(args.pregunto_si_es_ia === undefined ? {} : { pregunto_si_es_ia: args.pregunto_si_es_ia }),
           ...(args.compromiso_pendiente === undefined ? {} : { compromiso_pendiente: args.compromiso_pendiente }),
         } : {}),
+        ...(args.cursos_promocionales === undefined
+          ? {}
+          : { cursos_promocionales: args.cursos_promocionales }),
       },
     },
   }, { store: dependencies.calls });
@@ -749,6 +773,9 @@ async function runOrchestrationTool(
       ...(args.promotion_cycle_id === undefined ? {} : { promotionCycleId: args.promotion_cycle_id }),
       ...(args.accepted_offer_version === undefined ? {} : { acceptedOfferVersion: args.accepted_offer_version }),
       ...(args.accept_promotion === undefined ? {} : { acceptPromotion: args.accept_promotion }),
+      ...(args.cursos_promocionales === undefined
+        ? {}
+        : { promotionalCourses: args.cursos_promocionales }),
     });
     return result.sent
       ? Response.json({
@@ -880,6 +907,10 @@ export async function handleRetellToolRequest(
   } catch {
     return resultError('INVALID_TOOL_REQUEST');
   }
+  if (
+    (expectedName === 'enviar_link_pago' || expectedName === 'registrar_resultado')
+    && hasInvalidPromotionalCourses(raw)
+  ) return resultError('PROMOTIONAL_COURSE_INVALID');
   const parsedEnvelope = parseEnvelope(raw, expectedName);
   if (!parsedEnvelope.success) {
     logger.warn({

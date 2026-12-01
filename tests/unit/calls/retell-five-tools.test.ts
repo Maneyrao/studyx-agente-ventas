@@ -215,6 +215,40 @@ describe('remaining Retell orchestration tools', () => {
     });
   });
 
+  it('passes an explicit Agent B promotional pack to the payment bridge', async () => {
+    const result = await invoke('enviar_link_pago', {
+      curso: 'reparacion_celulares',
+      plan_code: 'monthly_12',
+      cursos_promocionales: ['redes_informaticas', 'marketing_digital'],
+    });
+
+    expect(result.body).toMatchObject({ ok: true, pago: { enviado: true } });
+    expect(result.deps.orchestration.requestAgentAPaymentLink).toHaveBeenCalledWith({
+      callId: internalCallId,
+      contactId,
+      conversationId,
+      workspaceSlug: 'studyx',
+      course: 'reparacion_celulares',
+      paymentPlan: 'monthly_12',
+      promotionalCourses: ['redes_informaticas', 'marketing_digital'],
+    });
+  });
+
+  it('returns the v4 promotional-course reason before running any payment effect', async () => {
+    const deps = dependencies();
+    const result = await invoke('enviar_link_pago', {
+      curso: 'reparacion_celulares',
+      plan_code: 'monthly_12',
+      cursos_promocionales: ['a', 'b', 'c', 'd'],
+    }, deps);
+
+    expect(result.body).toEqual({
+      ok: false,
+      motivo: 'curso_promocional_invalido',
+    });
+    expect(deps.orchestration.requestAgentAPaymentLink).not.toHaveBeenCalled();
+  });
+
   it('passes only the explicit backend promotion identity through the existing WhatsApp payment bridge', async () => {
     const result = await invoke('enviar_link_pago', {
       curso: 'reparacion_celulares',

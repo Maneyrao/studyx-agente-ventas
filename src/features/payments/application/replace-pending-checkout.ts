@@ -49,6 +49,7 @@ interface PaymentRow {
   readonly promotion_offer_id: string | null;
   readonly promotion_cycle_id: string | null;
   readonly accepted_offer_version: number | null;
+  readonly voice_checkout_package_id: string | null;
   readonly bonus_snapshot_sealed_at: Date | null;
   readonly promotion_codes: string[];
 }
@@ -101,7 +102,8 @@ export async function replacePendingCheckoutV1(
         IS NOT DISTINCT FROM sale_family_root_v1(${input.workspace_id}::uuid,${input.contact_id}::uuid,${input.conversation_id}::uuid) AS in_family,
       p.status,p.provider,
       p.provider_session_id,p.environment,p.plan_code,p.checkout_url,p.registration_email,
-      p.promotion_offer_id,p.promotion_cycle_id,p.accepted_offer_version,p.bonus_snapshot_sealed_at,
+      p.promotion_offer_id,p.promotion_cycle_id,p.accepted_offer_version,p.voice_checkout_package_id,
+      p.bonus_snapshot_sealed_at,
       COALESCE((SELECT array_agg(DISTINCT s.promotion_code_snapshot ORDER BY s.promotion_code_snapshot)
         FROM payment_bonus_offerings s WHERE s.payment_id=p.id), ARRAY[]::text[]) AS promotion_codes
     FROM payments p
@@ -110,9 +112,11 @@ export async function replacePendingCheckoutV1(
 
   const unlockedPrevious = await loadPayment({ id: input.previous_payment_id }, false);
   if (!unlockedPrevious) return reject('CHECKOUT_REPLACEMENT_NOT_FOUND');
-  const promotionCode = unlockedPrevious.promotion_codes[0] ?? null;
-  if (unlockedPrevious.promotion_codes.length > 1) reject('PROMOTION_SNAPSHOT_INCOMPLETE');
-  if ((input.promotion_code ?? promotionCode) !== promotionCode) reject('PROMOTION_NOT_AUTHORIZED');
+  const voicePackageId = unlockedPrevious.voice_checkout_package_id;
+  const promotionCode = voicePackageId ? null : unlockedPrevious.promotion_codes[0] ?? null;
+  if (!voicePackageId && unlockedPrevious.promotion_codes.length > 1) reject('PROMOTION_SNAPSHOT_INCOMPLETE');
+  if (voicePackageId ? input.promotion_code !== undefined
+    : (input.promotion_code ?? promotionCode) !== promotionCode) reject('PROMOTION_NOT_AUTHORIZED');
   if (promotionCode) {
     await db`SELECT pg_advisory_xact_lock(hashtextextended(${[
       'course-bonus-redemption', input.workspace_id, input.contact_id, promotionCode].join(':')}, 0))`;
@@ -186,7 +190,8 @@ export async function replacePendingCheckoutV1(
   }
   // Another payment of the lineage is processing, paid, reconciling or uncertain.
   if (paymentState.blocked) reject('PAYMENT_RECONCILIATION_REQUIRED');
-  if (previous.promotion_codes.length > 0 && previous.promotion_offer_id === null) {
+  if (previous.promotion_codes.length > 0 && previous.promotion_offer_id === null
+    && previous.voice_checkout_package_id === null) {
     // A legacy review-mode package has no direct offer identity to move.
     reject('CHECKOUT_REPLACEMENT_UNSUPPORTED');
   }
@@ -204,7 +209,7 @@ export async function replacePendingCheckoutV1(
         id, workspace_id, contact_id, offering_id, amount, currency, status,
         provider, environment, checkout_mode, idempotency_key, checkout_url, plan_code,
         registration_email, registration_name, source_conversation_id,
-        promotion_offer_id, promotion_cycle_id, accepted_offer_version
+        promotion_offer_id, promotion_cycle_id, accepted_offer_version, voice_checkout_package_id
       ) VALUES (
         ${paymentId}::uuid, ${input.workspace_id}::uuid, ${input.contact_id}::uuid,
         ${input.offering_id}::uuid, ${presentation.installment_amount}, ${presentation.currency},
@@ -212,7 +217,7 @@ export async function replacePendingCheckoutV1(
         ${input.idempotency_key}, ${checkoutUrl}, ${input.plan_code}, ${currentEmail},
         (SELECT name FROM contacts WHERE id=${input.contact_id}::uuid), ${input.conversation_id}::uuid,
         ${previous.promotion_offer_id}::uuid, ${previous.promotion_cycle_id}::uuid,
-        ${previous.accepted_offer_version}::integer
+        ${previous.accepted_offer_version}::integer, ${previous.voice_checkout_package_id}::uuid
       )
       RETURNING id, status, checkout_url
     ), recorded_event AS (
@@ -230,7 +235,21 @@ export async function replacePendingCheckoutV1(
     SELECT id, status, checkout_url FROM inserted_payment`;
   if (!inserted[0]) reject('CHECKOUT_REPLACEMENT_NOT_RESERVED');
 
-  if (previous.promotion_offer_id) {
+  if (previous.voice_checkout_package_id) {
+    const copied = await db<Array<{ id: string }>>`
+      INSERT INTO payment_bonus_offerings (payment_id, promotion_id, offering_id, promotion_code_snapshot,
+        offering_code_snapshot, offering_display_name_snapshot, position)
+      SELECT ${paymentId}::uuid, snapshot.promotion_id, snapshot.offering_id, snapshot.promotion_code_snapshot,
+        snapshot.offering_code_snapshot, snapshot.offering_display_name_snapshot, snapshot.position
+      FROM payment_bonus_offerings snapshot
+      WHERE snapshot.payment_id=${previous.id}::uuid
+      ORDER BY snapshot.position
+      RETURNING id`;
+    const [expected] = await db<Array<{ count: number }>>`
+      SELECT cardinality(bonus_offering_ids)::integer AS count
+      FROM voice_checkout_packages_v4 WHERE id=${previous.voice_checkout_package_id}::uuid`;
+    if (!expected || copied.length !== expected.count) reject('PROMOTION_SNAPSHOT_INCOMPLETE');
+  } else if (previous.promotion_offer_id) {
     // The exact sealed package of the offer, as the original reservation copied it.
     const copied = await db<Array<{ id: string }>>`
       INSERT INTO payment_bonus_offerings (payment_id, promotion_id, offering_id, promotion_code_snapshot,

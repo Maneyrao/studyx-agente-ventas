@@ -650,6 +650,24 @@ describe('Retell P0 tool boundary', () => {
     }));
   });
 
+  it('persists promotional courses from registrar_resultado as informational analysis only', async () => {
+    const deps = dependencies();
+    const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
+      resultado: 'link_enviado_sin_pago',
+      resumen: 'Aceptó el pack durante la llamada.',
+      cursos_promocionales: ['redes_informaticas', 'marketing_digital'],
+    }), deps);
+
+    expect(result.body).toEqual({ ok: true, recorded: true });
+    expect(deps.calls.appendEvent).toHaveBeenCalledWith(expect.objectContaining({
+      payload: expect.objectContaining({
+        analysis: expect.objectContaining({
+          cursos_promocionales: ['redes_informaticas', 'marketing_digital'],
+        }),
+      }),
+    }));
+  });
+
   it('returns an enunciable HTTP 200 failure for a declared sale without verified payment', async () => {
     const deps = dependencies();
     deps.calls.recomputeProjection.mockResolvedValue({

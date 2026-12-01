@@ -14,6 +14,8 @@ import { reserveStripeVerificationLink as reserveVerification } from '@/features
 import { resolveSaleContinuityV1, materializeSaleContinuityV1 } from '@/features/payments/application/resolve-sale-continuity';
 import { cancelOpenCourseBonusOffersForCourseChangeV1 } from '@/features/promotions/application/commercial-followup-service';
 import type { OfferDirectCourseBonusInputV1, DirectCourseBonusResultV1 } from '@/features/promotions/application/direct-course-bonus-service';
+import { reserveVoicePromotionCheckoutV4 } from '@/features/calls/application/reserve-voice-promotion-checkout-v4';
+import { hashCallContext } from '@/features/calls/domain/call-context';
 
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
@@ -98,6 +100,38 @@ async function fixture(gifts = 0) {
 }
 
 run('negociación posterior al enlace, antes del pago', () => {
+  it('un pack explícito de voz prevalece sobre el paquete directo reabierto de WhatsApp', async () => {
+    const f = await fixture();
+    const offered = await offerDirectCourseBonusV1(db!,await f.proposal(1));
+    if (!offered.ok) throw new Error(offered.reason);
+    await f.delivered(offered.outbound_message_id);
+    expect(await acceptDirectCourseBonusV1(db!,{...f.identity,...offered,
+      source_turn_id:await f.inbound(),expected_offer_version:offered.offer_version}))
+      .toMatchObject({ok:true});
+    const sourceTurn=await f.inbound();
+    const callId=randomUUID();
+    const context={call_id:callId,nombre_lead:'',curso_interes:f.identity.paid_offering_code,
+      pais:'',email_lead:'prueba@example.com',resumen_whatsapp:'',prompt_version:'test'};
+    await db!`INSERT INTO call_sessions(id,source_turn_id,contact_id,conversation_id,provider,provider_call_id,
+        request_idempotency_key,status,consent_source_message_id,context_snapshot,context_hash,prompt_version)
+      VALUES (${callId}::uuid,${sourceTurn}::uuid,${f.identity.contact_id}::uuid,
+        ${f.identity.conversation_id}::uuid,'retell',${`retell:${callId}`},${`voice-v4:${callId}`},
+        'provider_accepted',${sourceTurn}::uuid,${db!.json(context)},decode(${hashCallContext(context)},'hex'),'test')`;
+
+    const voice=await reserveVoicePromotionCheckoutV4(db!,{
+      call_id:callId,workspace_id:f.identity.workspace_id,contact_id:f.identity.contact_id,
+      conversation_id:f.identity.conversation_id,paid_offering_id:f.courses[0].id,
+      paid_offering_code:f.identity.paid_offering_code,plan_code:'monthly_12',
+      payment_link_url:'https://buy.stripe.com/voice-reopened-whatsapp',
+      promotional_course_codes:[f.courses[2].code],
+    });
+
+    await expect(db!`SELECT offering_code_snapshot FROM payment_bonus_offerings
+      WHERE payment_id=${voice.payment_id}::uuid`).resolves.toEqual([
+        {offering_code_snapshot:f.courses[2].code},
+      ]);
+  });
+
   it('pagar sólo el enlace sucesor completa el alta con todos los regalos prometidos', async () => {
     const f = await fixture(2);
     const result = await offerDirectCourseBonusV1(db!,await f.proposal(3));

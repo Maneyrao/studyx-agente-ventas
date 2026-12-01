@@ -2,6 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PostgresRetellOrchestrationStore } from '@/features/calls/adapters/postgres-retell-orchestration-store';
 import { hashCallContext } from '@/features/calls/domain/call-context';
+import { runEnrollmentWorker } from '@/features/fulfillment/central-carga/worker';
+import type { CentralCargaConfig } from '@/features/fulfillment/central-carga/config';
+import { reservePaymentLink } from '@/features/payments/application/reserve-payment-link';
+import { retirePaymentForNegotiationV1 } from '@/features/payments/application/negotiation-payment-state';
+import { replacePendingCheckoutV1 } from '@/features/payments/application/replace-pending-checkout';
+import { recordPaymentEvent } from '@/features/payments/application/record-payment-event';
 import { openLocalTestDatabase } from '../helpers/db';
 
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -130,6 +136,352 @@ async function callFixture(input: {
 }
 
 run('Retell five tools PostgreSQL adapter', () => {
+  it('seals an Agent B v4 pack while charging only one course and preserves it on resend', async () => {
+    const ids = await callFixture();
+    const bonuses = await db!<Array<{ id: string; code: string }>>`
+      INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES
+        (${ids.workspaceId}::uuid,'voice_bonus_one','Voice Bonus One','course','active','Bonus','free'),
+        (${ids.workspaceId}::uuid,'voice_bonus_two','Voice Bonus Two','course','active','Bonus','free'),
+        (${ids.workspaceId}::uuid,'voice_bonus_three','Voice Bonus Three','course','active','Bonus','free')
+      RETURNING id,code`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, {
+      paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/voice-pack-v4' },
+      sendOutbound: outbound.send,
+    });
+    const request = { callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',paymentPlan:'monthly_12' as const,
+      promotionalCourses:bonuses.map((bonus)=>bonus.code) };
+
+    await expect(store.requestAgentAPaymentLink(request)).resolves.toMatchObject({sent:true});
+    await expect(store.requestAgentAPaymentLink({...request,promotionalCourses:undefined}))
+      .resolves.toMatchObject({sent:true});
+    expect(outbound.calls).toHaveLength(1);
+    const [payment]=await db!`SELECT id,amount::text AS amount,plan_code,voice_checkout_package_id
+      FROM payments WHERE contact_id=${ids.contactId}::uuid`;
+    expect(payment).toMatchObject({amount:'30.00',plan_code:'monthly_12'});
+    expect(payment.voice_checkout_package_id).toBeTruthy();
+    await expect(db!`SELECT promotion.active FROM voice_checkout_packages_v4 package
+      JOIN promotions promotion ON promotion.id=package.promotion_id
+      WHERE package.id=${payment.voice_checkout_package_id}::uuid`).resolves.toEqual([{active:false}]);
+    await expect(db!`SELECT offering_code_snapshot FROM payment_bonus_offerings
+      WHERE payment_id=${payment.id}::uuid ORDER BY position`).resolves.toEqual([
+        {offering_code_snapshot:'voice_bonus_one'},
+        {offering_code_snapshot:'voice_bonus_two'},
+        {offering_code_snapshot:'voice_bonus_three'},
+      ]);
+    await expect(store.readCourseBonusPromotion({callId:ids.callId,contactId:ids.contactId,
+      conversationId:ids.conversationId,workspaceSlug:ids.workspaceSlug,course:'retell_course'}))
+      .resolves.toMatchObject({bonusOfferings:[
+        {code:'voice_bonus_one',displayName:'Voice Bonus One'},
+        {code:'voice_bonus_two',displayName:'Voice Bonus Two'},
+        {code:'voice_bonus_three',displayName:'Voice Bonus Three'},
+      ]});
+
+    await db!`UPDATE payments SET status='creating_checkout' WHERE id=${payment.id}::uuid`;
+    await db!`UPDATE payments SET status='pending',provider_session_id=${`cs_voice_${randomUUID()}`}
+      WHERE id=${payment.id}::uuid`;
+    await db!`UPDATE payments SET status='paid',paid_at=clock_timestamp() WHERE id=${payment.id}::uuid`;
+    await db!`INSERT INTO fulfillment_jobs(payment_id,workspace_id)
+      VALUES (${payment.id}::uuid,${ids.workspaceId}::uuid)`;
+    const centralCalls: Array<Record<string,unknown>>=[];
+    const centralFetch=(async (url:string,init:RequestInit)=>{
+      const requestBody=JSON.parse(String(init.body)) as Record<string,unknown>;
+      centralCalls.push(requestBody);
+      return new Response(JSON.stringify({
+        payment_id:payment.id,enrollment_id:'voice-enrollment',student_id:'voice-student',
+        enrollment_status:'active',student_was_created:true,supports_partial_recovery:true,
+        access:{login_email:'lead@example.test',welcome_sent:true},created_at:new Date().toISOString(),
+        bonus_enrollments:bonuses.map((bonus)=>({offering_code:bonus.code,enrollment_status:'active'})),
+      }),{status:201});
+    }) as unknown as typeof fetch;
+    const centralConfig:CentralCargaConfig={enabled:true,baseUrl:'https://central.test/central-carga',
+      signingSecret:'voice-contract-v4-test-secret',environment:'live',paidAfter:new Date('2020-01-01T00:00:00Z')};
+    await expect(runEnrollmentWorker({scoped:true,payment_id:payment.id},{sql:db!,config:centralConfig,
+      fetchImpl:centralFetch,bonusConfig:{enabled:true,fulfillmentPaused:false}}))
+      .resolves.toMatchObject({completed:1,dead_lettered:0});
+    expect(centralCalls).toHaveLength(1);
+    expect((centralCalls[0].bonus_offerings as Array<{code:string}>).map((entry)=>entry.code))
+      .toEqual(bonuses.map((bonus)=>bonus.code));
+    await expect(db!`SELECT offering_code FROM central_bonus_enrollment_items
+      WHERE payment_id=${payment.id}::uuid ORDER BY position`).resolves.toEqual(
+      bonuses.map((bonus)=>({offering_code:bonus.code})),
+    );
+    await expect(db!`SELECT kind FROM post_sale_notifications WHERE payment_id=${payment.id}::uuid
+      ORDER BY kind`).resolves.toEqual([{kind:'access_ready'},{kind:'payment_received'}]);
+  });
+
+  it('rejects an invalid v4 pack atomically with the contract reason', async () => {
+    const ids = await callFixture();
+    const [foreignWorkspace] = await db!<Array<{id:string}>>`
+      INSERT INTO workspaces(slug,display_name) VALUES (${`voice-foreign-${randomUUID()}`},'Foreign') RETURNING id`;
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES
+        (${ids.workspaceId}::uuid,'voice_valid_bonus','Voice Valid','course','active','Bonus','free'),
+        (${ids.workspaceId}::uuid,'voice_inactive_bonus','Voice Inactive','course','inactive','Bonus','free'),
+        (${foreignWorkspace.id}::uuid,'voice_foreign_bonus','Voice Foreign','course','active','Bonus','free')`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, {
+      paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/voice-pack-invalid' },
+      sendOutbound: outbound.send,
+    });
+    const request = { callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',paymentPlan:'one_time' as const };
+
+    await expect(store.requestAgentAPaymentLink({...request,promotionalCourses:['missing']}))
+      .resolves.toMatchObject({sent:false,reason:'PROMOTIONAL_COURSE_INVALID'});
+    await expect(store.requestAgentAPaymentLink({...request,promotionalCourses:['retell_course']}))
+      .resolves.toMatchObject({sent:false,reason:'PROMOTIONAL_COURSE_INVALID'});
+    await expect(store.requestAgentAPaymentLink({...request,promotionalCourses:['voice_inactive_bonus']}))
+      .resolves.toMatchObject({sent:false,reason:'PROMOTIONAL_COURSE_INVALID'});
+    await expect(store.requestAgentAPaymentLink({...request,promotionalCourses:['voice_foreign_bonus']}))
+      .resolves.toMatchObject({sent:false,reason:'PROMOTIONAL_COURSE_INVALID'});
+    await expect(store.requestAgentAPaymentLink({...request,
+      promotionalCourses:['voice_valid_bonus','voice_valid_bonus']}))
+      .resolves.toMatchObject({sent:false,reason:'PROMOTIONAL_COURSE_INVALID'});
+    expect(outbound.calls).toHaveLength(0);
+    await expect(db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`).resolves.toEqual([]);
+    await expect(db!`SELECT id FROM voice_checkout_packages_v4 WHERE contact_id=${ids.contactId}::uuid`)
+      .resolves.toEqual([]);
+  });
+
+  it('treats an explicit empty voice package as the latest accepted package', async () => {
+    const ids = await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_removed_bonus','Voice Removed Bonus','course','active','Bonus','free')`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, {
+      paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/voice-empty-revision' },
+      sendOutbound: outbound.send,
+    });
+    const common={callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',paymentPlan:'monthly_12' as const};
+    await expect(store.requestAgentAPaymentLink({...common,promotionalCourses:['voice_removed_bonus']}))
+      .resolves.toMatchObject({sent:true});
+    await expect(store.requestAgentAPaymentLink({...common,promotionalCourses:[]}))
+      .resolves.toMatchObject({sent:true});
+    const payments=await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid ORDER BY created_at`;
+    expect(payments).toHaveLength(2);
+    await expect(db!`SELECT offering_code_snapshot FROM payment_bonus_offerings
+      WHERE payment_id=${payments[1].id}::uuid`).resolves.toEqual([]);
+    await expect(store.readCourseBonusPromotion({callId:ids.callId,contactId:ids.contactId,
+      conversationId:ids.conversationId,workspaceSlug:ids.workspaceSlug,course:'retell_course'}))
+      .resolves.toBeNull();
+  });
+
+  it('reserves one voice package and one payment under concurrent duplicate requests', async () => {
+    const ids = await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_concurrent_bonus','Voice Concurrent','course','active','Bonus','free')`;
+    const outbound=sender();
+    const store=new PostgresRetellOrchestrationStore(db!,{
+      paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/voice-concurrent'},sendOutbound:outbound.send,
+    });
+    const request={callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',paymentPlan:'monthly_12' as const,
+      promotionalCourses:['voice_concurrent_bonus']};
+    const results=await Promise.all([store.requestAgentAPaymentLink(request),store.requestAgentAPaymentLink(request)]);
+    expect(results.every((result)=>result.sent)).toBe(true);
+    expect(outbound.calls).toHaveLength(1);
+    await expect(db!`SELECT count(*)::integer AS count FROM payments WHERE contact_id=${ids.contactId}::uuid`)
+      .resolves.toEqual([{count:1}]);
+    await expect(db!`SELECT count(*)::integer AS count FROM voice_checkout_packages_v4
+      WHERE contact_id=${ids.contactId}::uuid`).resolves.toEqual([{count:1}]);
+  });
+
+  it('inherits the committed voice package when an explicit request races an omitted-field retry', async () => {
+    const ids = await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_omit_race_bonus','Voice Omit Race Bonus',
+        'course','active','Bonus','free')`;
+    const outbound=sender();
+    const store=new PostgresRetellOrchestrationStore(db!,{
+      paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/voice-omit-race'},sendOutbound:outbound.send,
+    });
+    const common={callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',paymentPlan:'monthly_12' as const};
+    const explicit=store.requestAgentAPaymentLink({...common,promotionalCourses:['voice_omit_race_bonus']});
+    const omitted=store.requestAgentAPaymentLink(common);
+    const results=await Promise.all([explicit,omitted]);
+
+    expect(results.every((result)=>result.sent)).toBe(true);
+    expect(outbound.calls).toHaveLength(1);
+    const payments=await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`;
+    expect(payments).toHaveLength(1);
+    await expect(db!`SELECT offering_code_snapshot FROM payment_bonus_offerings
+      WHERE payment_id=${payments[0].id}::uuid`).resolves.toEqual([
+        {offering_code_snapshot:'voice_omit_race_bonus'},
+      ]);
+  });
+
+  it('reuses the current package from a prior call and keeps it on an omitted-field resend', async () => {
+    const ids = await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_later_call_bonus','Voice Later Call Bonus',
+        'course','active','Bonus','free')`;
+    const outbound=sender();
+    const store=new PostgresRetellOrchestrationStore(db!,{
+      paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/voice-later-call'},sendOutbound:outbound.send,
+    });
+    const first={callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',paymentPlan:'monthly_12' as const,
+      promotionalCourses:['voice_later_call_bonus']};
+    await expect(store.requestAgentAPaymentLink(first)).resolves.toMatchObject({sent:true});
+
+    await db!`UPDATE call_sessions SET status='completed' WHERE id=${ids.callId}::uuid`;
+    const [source]=await db!`INSERT INTO messages(conversation_id,contact_id,direction,content)
+      VALUES (${ids.conversationId}::uuid,${ids.contactId}::uuid,'inbound','Volveme a llamar')
+      RETURNING id AS source_turn_id`;
+    const laterCallId=randomUUID();
+    const context={call_id:laterCallId,nombre_lead:'',curso_interes:'retell_course',pais:'',email_lead:'',
+      resumen_whatsapp:'',prompt_version:'test'};
+    await db!`INSERT INTO call_sessions(id,source_turn_id,contact_id,conversation_id,provider,provider_call_id,
+        request_idempotency_key,status,consent_source_message_id,context_snapshot,context_hash,prompt_version)
+      VALUES (${laterCallId}::uuid,${source.source_turn_id}::uuid,${ids.contactId}::uuid,
+        ${ids.conversationId}::uuid,'retell',${`retell:${laterCallId}`},${`retell-test:${laterCallId}`},
+        'provider_accepted',${source.source_turn_id}::uuid,${db!.json(context)},
+        decode(${hashCallContext(context)},'hex'),'test')`;
+    const later={...first,callId:laterCallId};
+    await expect(store.requestAgentAPaymentLink(later)).resolves.toMatchObject({sent:true});
+    await expect(store.requestAgentAPaymentLink({...later,promotionalCourses:undefined}))
+      .resolves.toMatchObject({sent:true});
+    await expect(store.readCourseBonusPromotion({callId:laterCallId,contactId:ids.contactId,
+      conversationId:ids.conversationId,workspaceSlug:ids.workspaceSlug,course:'retell_course'}))
+      .resolves.toMatchObject({bonusOfferings:[{code:'voice_later_call_bonus'}]});
+    expect(outbound.calls).toHaveLength(1);
+    const payments=await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`;
+    expect(payments).toHaveLength(1);
+    await expect(db!`SELECT offering_code_snapshot FROM payment_bonus_offerings
+      WHERE payment_id=${payments[0].id}::uuid`).resolves.toEqual([
+        {offering_code_snapshot:'voice_later_call_bonus'},
+      ]);
+  });
+
+  it('serializes a voice revision against a concurrent payment webhook without deadlock', async () => {
+    const ids = await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_webhook_race_bonus','Voice Webhook Race Bonus',
+        'course','active','Bonus','free')`;
+    const outbound=sender();
+    const store=new PostgresRetellOrchestrationStore(db!,{
+      paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/voice-webhook-race'},sendOutbound:outbound.send,
+    });
+    const common={callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',promotionalCourses:['voice_webhook_race_bonus']};
+    await expect(store.requestAgentAPaymentLink({...common,paymentPlan:'monthly_12'}))
+      .resolves.toMatchObject({sent:true});
+    const [payment]=await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`;
+
+    const [revision,event]=await Promise.all([
+      store.requestAgentAPaymentLink({...common,paymentPlan:'monthly_6'}),
+      recordPaymentEvent(db!,{payment_id:payment.id,provider:'internal',provider_event_id:randomUUID(),
+        event:{type:'checkout_creation_started'},payload:{}}),
+    ]);
+
+    expect(event.outcome).toBe('applied');
+    expect(revision.sent || revision.reason==='PAYMENT_RECONCILIATION_REQUIRED').toBe(true);
+    const payments=await db!`SELECT id,status FROM payments WHERE contact_id=${ids.contactId}::uuid ORDER BY created_at`;
+    if (revision.sent) {
+      expect(payments).toHaveLength(2);
+      await expect(db!`SELECT replacement_payment_id FROM payment_intent_supersessions
+        WHERE payment_id=${payment.id}::uuid`).resolves.toHaveLength(1);
+    } else {
+      expect(payments).toHaveLength(1);
+    }
+  });
+
+  it('revises the plan inside one call and carries the exact same v4 package forward', async () => {
+    const ids = await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_plan_bonus','Voice Plan Bonus','course','active','Bonus','free')`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, {
+      paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/voice-plan-revision' },
+      sendOutbound: outbound.send,
+    });
+    const common = {callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',promotionalCourses:['voice_plan_bonus']};
+
+    await expect(store.requestAgentAPaymentLink({...common,paymentPlan:'monthly_12'}))
+      .resolves.toMatchObject({sent:true});
+    await expect(store.requestAgentAPaymentLink({...common,paymentPlan:'monthly_6'}))
+      .resolves.toMatchObject({sent:true});
+    expect(outbound.calls).toHaveLength(2);
+    const payments=await db!`SELECT id,plan_code,voice_checkout_package_id FROM payments
+      WHERE contact_id=${ids.contactId}::uuid ORDER BY created_at`;
+    expect(payments).toHaveLength(2);
+    expect(payments[0].voice_checkout_package_id).toBe(payments[1].voice_checkout_package_id);
+    await expect(db!`SELECT reason,replacement_payment_id FROM payment_intent_supersessions
+      WHERE payment_id=${payments[0].id}::uuid`).resolves.toEqual([
+        {reason:'VOICE_CHECKOUT_REVISED',replacement_payment_id:payments[1].id},
+      ]);
+    for (const payment of payments) {
+      await expect(db!`SELECT offering_code_snapshot FROM payment_bonus_offerings
+        WHERE payment_id=${payment.id}::uuid`).resolves.toEqual([
+          {offering_code_snapshot:'voice_plan_bonus'},
+        ]);
+    }
+  });
+
+  it('carries the exact voice package into a later WhatsApp plan revision', async () => {
+    const ids = await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_whatsapp_revision_bonus','Voice WhatsApp Revision Bonus',
+        'course','active','Bonus','free')`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, {
+      paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/voice-whatsapp-revision' },
+      sendOutbound: outbound.send,
+    });
+    await expect(store.requestAgentAPaymentLink({
+      callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',paymentPlan:'monthly_12',
+      promotionalCourses:['voice_whatsapp_revision_bonus'],
+    })).resolves.toMatchObject({sent:true});
+    const [previous]=await db!`SELECT id,voice_checkout_package_id FROM payments
+      WHERE contact_id=${ids.contactId}::uuid`;
+    const [source]=await db!`SELECT source_turn_id FROM call_sessions WHERE id=${ids.callId}::uuid`;
+
+    const revised=await replacePendingCheckoutV1(db!,{
+      workspace_id:ids.workspaceId,contact_id:ids.contactId,conversation_id:ids.conversationId,
+      offering_id:ids.offeringId,previous_payment_id:previous.id,plan_code:'monthly_6',
+      payment_link_url:'https://buy.stripe.com/voice-whatsapp-revision',
+      idempotency_key:`voice-whatsapp-revision:${randomUUID()}`,source_turn_id:source.source_turn_id,
+    });
+
+    expect(revised).toMatchObject({outcome:'replaced',reason:'PLAN_CHANGED',replaced_payment_id:previous.id});
+    await expect(db!`SELECT voice_checkout_package_id FROM payments WHERE id=${revised.payment_id}::uuid`)
+      .resolves.toEqual([{voice_checkout_package_id:previous.voice_checkout_package_id}]);
+    await expect(db!`SELECT offering_code_snapshot FROM payment_bonus_offerings
+      WHERE payment_id=${revised.payment_id}::uuid`).resolves.toEqual([
+        {offering_code_snapshot:'voice_whatsapp_revision_bonus'},
+      ]);
+  });
+
+  it('never rewrites a paid voice package', async () => {
+    const ids=await callFixture();
+    await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId}::uuid,'voice_paid_bonus','Voice Paid Bonus','course','active','Bonus','free')`;
+    const outbound=sender();
+    const store=new PostgresRetellOrchestrationStore(db!,{
+      paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/voice-paid'},sendOutbound:outbound.send,
+    });
+    const common={callId:ids.callId,contactId:ids.contactId,conversationId:ids.conversationId,
+      workspaceSlug:ids.workspaceSlug,course:'retell_course',promotionalCourses:['voice_paid_bonus']};
+    await expect(store.requestAgentAPaymentLink({...common,paymentPlan:'monthly_12'}))
+      .resolves.toMatchObject({sent:true});
+    const [payment]=await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`;
+    await db!`UPDATE payments SET status='creating_checkout' WHERE id=${payment.id}::uuid`;
+    await db!`UPDATE payments SET status='pending',provider_session_id=${`cs_paid_${randomUUID()}`}
+      WHERE id=${payment.id}::uuid`;
+    await db!`UPDATE payments SET status='paid',paid_at=clock_timestamp() WHERE id=${payment.id}::uuid`;
+    await expect(store.requestAgentAPaymentLink({...common,paymentPlan:'monthly_6'}))
+      .resolves.toEqual({sent:false,reference:null,reason:'PAYMENT_RECONCILIATION_REQUIRED'});
+    await expect(db!`SELECT count(*)::integer AS count FROM payments WHERE contact_id=${ids.contactId}::uuid`)
+      .resolves.toEqual([{count:1}]);
+  });
+
   it('routes one fixed payment option through Agent A in the exact originating conversation', async () => {
     const ids = await callFixture();
     const outbound = sender();
@@ -248,7 +600,7 @@ run('Retell five tools PostgreSQL adapter', () => {
     }
   });
 
-  it('reuses the live WhatsApp bonus package instead of creating a conflicting voice package', async () => {
+  it('keeps the WhatsApp package until the call explicitly replaces it, then voice wins', async () => {
     const prior = process.env.CENTRAL_CARGA_BONUS_ENABLED;
     process.env.CENTRAL_CARGA_BONUS_ENABLED = 'true';
     try {
@@ -262,6 +614,17 @@ run('Retell five tools PostgreSQL adapter', () => {
             'course','active','English','free')
         RETURNING id,code,display_name`;
       const [photo, english] = bonuses;
+      const priorPayment=await reservePaymentLink(db!,{
+        workspace_id:ids.workspaceId,contact_id:ids.contactId,offering_id:ids.offeringId,
+        conversation_id:ids.conversationId,plan_code:'monthly_12',
+        idempotency_key:`voice-replaces-reopened-whatsapp:${randomUUID()}`,
+        payment_link_url:'https://buy.stripe.com/voice-replaces-whatsapp',
+      });
+      const [source]=await db!`SELECT source_turn_id FROM call_sessions WHERE id=${ids.callId}::uuid`;
+      await retirePaymentForNegotiationV1(db!,{
+        workspace_id:ids.workspaceId,contact_id:ids.contactId,
+        conversation_id:ids.conversationId,offering_id:ids.offeringId,
+      },priorPayment.payment_id,source.source_turn_id);
       const promotions = await db!<Array<{ id:string; promotion_code:string; channels:string[] }>>`
         INSERT INTO promotions(workspace_id,promotion_code,paid_offering_id,channels,active)
         VALUES
@@ -290,7 +653,11 @@ run('Retell five tools PostgreSQL adapter', () => {
           ${dynamicPromotion.promotion_code},${photo.code},${photo.display_name},1)`;
       await db!`UPDATE promotion_offers SET bonus_snapshot_sealed_at=now() WHERE id=${offer.id}::uuid`;
 
-      const store = new PostgresRetellOrchestrationStore(db!);
+      const outbound=sender();
+      const store = new PostgresRetellOrchestrationStore(db!,{
+        paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/voice-replaces-whatsapp'},
+        sendOutbound:outbound.send,
+      });
       await expect(store.readCourseBonusPromotion({
         callId: ids.callId,
         contactId: ids.contactId,
@@ -308,6 +675,17 @@ run('Retell five tools PostgreSQL adapter', () => {
           status: 'accepted',
           voice_exposed: true,
         }]);
+      await expect(store.requestAgentAPaymentLink({callId:ids.callId,contactId:ids.contactId,
+        conversationId:ids.conversationId,workspaceSlug:ids.workspaceSlug,course:'retell_course',
+        paymentPlan:'monthly_12',promotionalCourses:[english.code]})).resolves.toMatchObject({sent:true});
+      await expect(store.readCourseBonusPromotion({callId:ids.callId,contactId:ids.contactId,
+        conversationId:ids.conversationId,workspaceSlug:ids.workspaceSlug,course:'retell_course'}))
+        .resolves.toMatchObject({bonusOfferings:[{code:english.code,displayName:english.display_name}]});
+      await expect(db!`SELECT snapshot.offering_code_snapshot FROM payment_bonus_offerings snapshot
+        JOIN payments payment ON payment.id=snapshot.payment_id
+        WHERE payment.contact_id=${ids.contactId}::uuid`).resolves.toEqual([
+        {offering_code_snapshot:english.code},
+      ]);
     } finally {
       if (prior === undefined) delete process.env.CENTRAL_CARGA_BONUS_ENABLED;
       else process.env.CENTRAL_CARGA_BONUS_ENABLED = prior;
