@@ -2405,7 +2405,7 @@ it('keeps the exhausted call budget authoritative despite a retrieved preference
   expect(context.capabilities.may_request_call_now).toBe(false);
 });
 
-it('opens a fresh call budget when a terminal sale receives an exact inquiry about another course', () => {
+it('preserves the conversation-wide call limit when a terminal sale receives another course inquiry', () => {
   const claimed = claimedTurn();
   claimed.conversation_state_v1 = {
     ...claimed.conversation_state_v1!,
@@ -2432,14 +2432,14 @@ it('opens a fresh call budget when a terminal sale receives an exact inquiry abo
     selected_offering_code: null,
     selected_payment_plan: null,
     stage: 'exploring',
-    call_preference: 'unknown',
-    call_offer_status: 'not_offered',
-    call_offer_count: 0,
+    call_preference: 'chat',
+    call_offer_status: 'declined',
+    call_offer_count: 2,
     awaiting_reply: 'none',
     payment_reported: false,
   });
   expect(context.catalog.selected_offering?.code).toBe('curso-1');
-  expect(context.capabilities.may_offer_call).toBe(true);
+  expect(context.capabilities.may_offer_call).toBe(false);
 });
 
 it('does not turn an included bonus-course question into a new sale after checkout', () => {

@@ -8,7 +8,10 @@ import {
 } from '@/features/orchestration/domain/canonical-offering-egress';
 import type { OrchestrationStore, RecentTurn } from '@/features/orchestration/ports/orchestration-store';
 import { activeSessionRecentTurnsV1, deriveConversationCourseFocusV1 } from '@/features/orchestration/domain/course-focus';
-import { classifyBatchSalesSignal } from '@/features/orchestration/domain/sales-signal';
+import {
+  batchHasImmediateCallRequestV1,
+  classifyBatchSalesSignal,
+} from '@/features/orchestration/domain/sales-signal';
 import { loadConversationSessionConfig } from '@/lib/config';
 import type { AgentAProposedActionV1, AgentATurnProposalV1 } from '../domain/agent-a-brain';
 import { claimsProgramSendNowV1 } from '@/shared/conversation/program-send-claim';
@@ -359,11 +362,12 @@ export async function prepareAgentTurnV2(input: {
     } : null),
   });
   const noActiveCall = callFacts?.active_call == null;
-  const currentCallAuthorization = salesSignal.type === 'direct_call_request';
+  const currentCallRequest = salesSignal.type === 'direct_call_request';
+  const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(currentCustomerMessages);
   const authorize = (proposal: AgentATurnProposalV1, effectsAllowed = input.conversation_only !== true,
     semanticRejections = input.semantic_rejections) => {
     const availabilityConfirmed = salesSignal.type === 'call_acceptance'
-      || salesSignal.type === 'direct_call_request';
+      || currentImmediateCallAuthorization;
     return authorizeAgentTurnV2({
     proposal,
     state,
@@ -393,7 +397,7 @@ export async function prepareAgentTurnV2(input: {
       // only prepares the call; a later reply to the availability question is
       // the separate authority to dispatch.
       may_request_call_now: noActiveCall
-        && (currentCallAuthorization || (awaitingCallAvailability && availabilityConfirmed))
+        && (currentImmediateCallAuthorization || (awaitingCallAvailability && availabilityConfirmed))
         && callIntakeReadiness.status === 'ready',
       intake_ready: callIntakeReadiness.status === 'ready',
     },
@@ -501,7 +505,7 @@ export async function prepareAgentTurnV2(input: {
     || effectiveProposal.move.move === 'request_call'
     || (authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted')
   )) throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_revoked']);
-  if (state.call_offer_status === 'declined' && !currentCallAuthorization
+  if (state.call_offer_status === 'declined' && !currentCallRequest
     && authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted') {
     throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_missing']);
   }

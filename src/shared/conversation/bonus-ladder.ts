@@ -5,7 +5,8 @@ export function mayOfferCallV1(input: {
   payment_reported: boolean; call_offer_count: number;
 }): boolean {
   return input.may_respond && !input.blocked && input.active_call === null
-    && input.call_preference !== 'call' && input.call_offer_status !== 'accepted'
+    && !['call', 'chat', 'declined'].includes(input.call_preference)
+    && input.call_offer_status !== 'accepted'
     && !['handoff', 'closed', 'payment_link_sent'].includes(input.stage)
     && !input.payment_reported && input.call_offer_count < 2;
 }

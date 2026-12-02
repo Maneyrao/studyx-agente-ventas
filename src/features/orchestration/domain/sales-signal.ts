@@ -115,6 +115,23 @@ function normalizedPhrase(text: string): string {
     .trim();
 }
 
+/**
+ * A call request and permission to dial right now are separate facts. Only an
+ * explicit present-time request skips the later availability confirmation.
+ */
+export function isImmediateCallRequestV1(text: string): boolean {
+  if (classifyDeterministicSalesSignal(text).type !== 'direct_call_request') return false;
+  const value = normalizedPhrase(text);
+  return /\b(?:ahora|en\s+este\s+momento|ya\s+mismo)\b/u.test(value);
+}
+
+export function batchHasImmediateCallRequestV1(texts: readonly string[]): boolean {
+  const classified = classifyBatchSalesSignalWithIndex(texts);
+  return classified.signal.type === 'direct_call_request'
+    && classified.index !== null
+    && isImmediateCallRequestV1(texts[classified.index]!);
+}
+
 /** A bounded refusal whose meaning is call-specific only while the durable
  * conversation is waiting for a call/availability answer. */
 export function isBoundedPendingCallDecline(text: string): boolean {

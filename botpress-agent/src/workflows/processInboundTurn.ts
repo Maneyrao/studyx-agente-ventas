@@ -2338,6 +2338,38 @@ export const processInboundTurn = new Workflow({
       }
     }
 
+    // A plain direct request with complete call data still needs the separate
+    // availability checkpoint. Normally Agent A authors that question. If the
+    // provider is unavailable, preserve the exact same state transition and
+    // ask the bounded question instead of losing the request or dispatching a
+    // call without the customer's current availability.
+    const needsCallAvailabilityCheckpoint = owned.deterministic_route === 'call_direct_request'
+      && agentABrainContext?.capabilities.call_execution?.next_step === 'confirm_availability'
+    const hasCallAvailabilityProposal = agentTurnV2Commit?.proposal.move.move === 'request_call'
+      && agentTurnV2Commit.proposal.proposed_action.type === 'none'
+    if (needsCallAvailabilityCheckpoint
+      && !brainShadow
+      && !hasCallAvailabilityProposal) {
+      agentTurnV2Commit = {
+        schema_version: 2,
+        proposal: {
+          schema_version: 1,
+          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+          response: { messages: ['Perfecto. Puedes atender la llamada ahora?'], call_offer: null },
+          proposed_action: { type: 'none' },
+          course_mentions: [],
+          used_fact_ids: [], used_memory_ids: [], memory_candidates: [],
+          profile_updates: [], profile_requests: [], repair_of: null,
+        },
+      }
+      pipelineCommit = null
+      pipelineFailureDecision = null
+      pipelineMemoryCandidates = []
+      pipelineDecisionProvider = 'botpress'
+      pipelineDecisionModel = 'policy:call-availability-continuity'
+      pipelinePromptVersion = AGENT_A_BRAIN_PROMPT_VERSION
+    }
+
     // P:212/236: Agent A writes the normal confirmation. If generation or
     // repair is unavailable, retain only the already authorized request and a
     // minimal receipt. Even direct requests cross backend consent revalidation.

@@ -1,5 +1,9 @@
 import type { ClaimedTurn, Decision } from '../schemas/contracts'
 import { containsCompleteInternationalPhoneV1 } from '../../../src/shared/conversation/call-destination'
+import {
+  batchHasImmediateCallRequestV1,
+  classifyBatchSalesSignal,
+} from '../../../src/features/orchestration/domain/sales-signal'
 
 /**
  * Deterministic fast path for the call handoff.
@@ -11,7 +15,10 @@ import { containsCompleteInternationalPhoneV1 } from '../../../src/shared/conver
  * bounded classifier and exposes `deterministic_route`; Botpress renders the
  * route and keeps no duplicated regular-expression vocabulary.
  *
- *   - "llamame" with request_call_now allowed  → immediate v4 request.
+ *   - "llamame ahora" with request_call_now allowed → immediate v4 request.
+ *   - "llamame" after the persisted availability question → immediate v4 request.
+ *   - plain "llamame" before that checkpoint → null, so Agent A asks once
+ *     whether the customer can attend now.
  *   - exact "sí"/"dale" after the separate availability question and with
  *     request_call_now allowed → immediate v4 request (accepted_offer).
  *   - exact "sí" without an open offer → one clarification, never a call.
@@ -111,6 +118,19 @@ export function matchCallHandoffFastPath(claimed: ClaimedTurn): Decision | null 
   }
 
   if (claimed.deterministic_route === 'call_direct_request') {
+    const currentTexts = claimed.context.batch_messages.map((message) => message.content)
+    const state = claimed.conversation_state_v1
+    const pendingAvailabilitySignal = classifyBatchSalesSignal(currentTexts, { pendingCallReply: true }).type
+    const confirmsPersistedAvailability = state?.call_preference === 'call'
+      && state.call_offer_status === 'accepted'
+      && state.awaiting_reply === 'call_or_chat'
+      && (pendingAvailabilitySignal === 'call_acceptance'
+        || pendingAvailabilitySignal === 'direct_call_request')
+    const confirmsPostCallRetry = claimed.sales_context.last_call_result !== null
+      && classifyBatchSalesSignal(currentTexts).type === 'call_acceptance'
+    if (!batchHasImmediateCallRequestV1(currentTexts)
+      && !confirmsPersistedAvailability
+      && !confirmsPostCallRetry) return null
     if (hasRecentExplicitDestinationContextV1(claimed)) return null
     if (!allowed.includes('request_call_now') || !hasCompleteCallIdentity(claimed)) return null
     return callConfirmation('direct_request', course)

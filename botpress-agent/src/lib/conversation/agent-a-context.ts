@@ -4,7 +4,10 @@ import {
 } from '../../schemas/agent-a-brain';
 import type { ClaimedTurn } from '../../schemas/contracts';
 import type { ConversationMoveV1 } from '../../schemas/conversation-pipeline';
-import { classifyBatchSalesSignal } from '../../../../src/features/orchestration/domain/sales-signal';
+import {
+  batchHasImmediateCallRequestV1,
+  classifyBatchSalesSignal,
+} from '../../../../src/features/orchestration/domain/sales-signal';
 import { supportsChatPreferenceV1 } from './channel-preference-evidence';
 import { mayOfferCallV1 } from '../../../../src/shared/conversation/bonus-ladder';
 import { isBonusCheckoutStateV1 } from '../../../../src/shared/conversation/deterministic-sales-rules';
@@ -524,8 +527,8 @@ export function buildAgentAContextV1(
     && !currentCodeBelongsToPackage
     && state.stage === 'closed';
   const effectiveStage = startsFreshInterestCycle ? 'exploring' as const : state.stage;
-  const effectiveCallPreference = startsFreshInterestCycle ? 'unknown' as const : state.call_preference;
-  const effectiveCallOfferStatus = startsFreshInterestCycle ? 'not_offered' as const : state.call_offer_status;
+  const effectiveCallPreference = state.call_preference;
+  const effectiveCallOfferStatus = state.call_offer_status;
   const effectiveAwaitingReply = startsFreshInterestCycle ? 'none' as const : state.awaiting_reply;
   const effectivePaymentReported = startsFreshInterestCycle ? false : state.payment_reported === true;
   // Un turno vago no deja que una memoria vieja conteste por el cliente: de
@@ -590,9 +593,8 @@ export function buildAgentAContextV1(
           || fact.kind === 'offering_duration'
           || fact.kind === 'offering_modality' || fact.kind === 'offering_syllabus').slice(0, 4),
     }));
-  const callOfferCount = startsFreshInterestCycle
-    ? 0
-    : state.call_offer_count ?? (state.call_offer_status === 'not_offered' ? 0 : 1);
+  const callOfferCount = state.call_offer_count
+    ?? (state.call_offer_status === 'not_offered' ? 0 : 1);
   const selectedPlan = selectedCode === null ? null : state.selected_payment_plan;
   const suppressContactMemories = wanderingTurn;
   // El scoping gobierna qué memorias se muestran, nunca qué datos faltan.
@@ -621,7 +623,10 @@ export function buildAgentAContextV1(
     currentLogicalMessages.map((message) => message.content),
     { pendingCallReply: effectiveAwaitingReply === 'call_or_chat' },
   );
-  const currentCallAuthorization = currentSalesSignal.type === 'direct_call_request';
+  const currentCallRequest = currentSalesSignal.type === 'direct_call_request';
+  const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(
+    currentLogicalMessages.map((message) => message.content),
+  );
   const inputCapability = inputCapabilityV1(claimed);
   const hasReadableCurrentInput = inputCapability.status !== 'unreadable';
   const previousAgentReplies = previousAgentRepliesV1(claimed);
@@ -672,8 +677,7 @@ export function buildAgentAContextV1(
   const awaitingCallAvailability = effectiveCallPreference === 'call'
     && effectiveCallOfferStatus === 'accepted'
     && effectiveAwaitingReply === 'call_or_chat';
-  const availabilityConfirmed = currentSalesSignal.type === 'direct_call_request'
-    || currentSalesSignal.type === 'call_acceptance';
+  const availabilityConfirmed = currentSalesSignal.type === 'call_acceptance';
   const currentTurnChoosesChat = supportsChatPreferenceV1(
     currentLogicalMessages.map((message) => message.content).join('\n'),
     awaitingCallAvailability,
@@ -685,7 +689,7 @@ export function buildAgentAContextV1(
     && hasReadableCurrentInput
     && !claimed.contact.blocked
     && claimed.sales_context.active_call === null
-    && (currentCallAuthorization || (
+    && (currentImmediateCallAuthorization || (
       awaitingCallAvailability
       && availabilityConfirmed
     ))
@@ -694,11 +698,11 @@ export function buildAgentAContextV1(
   const callExecutionNextStep = mayRequestCallNow
     ? 'dispatch_authorized' as const
     : callIntentRemainsActive
-      && (currentCallAuthorization
+      && (currentCallRequest
         || (effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))
       && requiredContactFields.call.length > 0
       ? 'collect_contact_details' as const
-      : callIntentRemainsActive && awaitingCallAvailability
+      : callIntentRemainsActive && (currentCallRequest || awaitingCallAvailability)
         ? 'confirm_availability' as const
         : 'none' as const;
 

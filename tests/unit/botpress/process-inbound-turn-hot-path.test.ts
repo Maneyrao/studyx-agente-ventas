@@ -5903,7 +5903,7 @@ describe('processInboundTurn hot path', () => {
     });
   });
 
-  it('keeps a direct call request without a prior availability question as «Dale, te llamo ahora.» when the model is unavailable', async () => {
+  it('keeps the availability checkpoint when a plain direct call request meets a provider outage', async () => {
     const claimed = claimedResponse() as unknown as ClaimedTurn;
     claimed.features = {
       agent_loop_v3_mode: 'off',
@@ -5944,8 +5944,8 @@ describe('processInboundTurn hot path', () => {
     expect(actionSpies.commit.mock.calls[0]?.[0]?.input).toMatchObject({
       conversation_pipeline_v1: null,
       agent_turn_v2: { schema_version: 2, proposal: {
-        response: { messages: ['Dale, te llamo ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        response: { messages: ['Perfecto. Puedes atender la llamada ahora?'] },
+        proposed_action: { type: 'none' },
       } },
     });
   });

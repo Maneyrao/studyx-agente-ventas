@@ -133,6 +133,14 @@ describe('matchCallHandoffFastPath', () => {
     expect(decision!.response).not.toMatch(/conectad|en línea|sonando/i);
   });
 
+  it('does not dispatch a plain call request before the separate availability confirmation', () => {
+    expect(matchCallHandoffFastPath(claimed({
+      texts: ['Llamame'],
+      allowedActions: ['request_call_now'],
+      route: 'call_direct_request',
+    }))).toBeNull();
+  });
+
   it('lets the model bind an explicit alternate destination in the current batch', () => {
     expect(matchCallHandoffFastPath(claimed({
       texts: ['Llamame al +54 9 11 2533-4541'],
@@ -152,7 +160,7 @@ describe('matchCallHandoffFastPath', () => {
     }))).toBeNull();
   });
 
-  it('keeps only a receipt as outage continuity without claiming provider dispatch', () => {
+  it('does not treat accepting an invitation as the later availability confirmation', () => {
     const decision = matchCallHandoffFastPath(
       claimed({
         texts: ['Sí, llamame'],
@@ -162,7 +170,7 @@ describe('matchCallHandoffFastPath', () => {
       }),
     );
 
-    expect(decision?.response).toBe('Perfecto, te llamo ahora.');
+    expect(decision).toBeNull();
   });
 
   it('a direct request without policy permission falls through to the model', () => {
@@ -330,10 +338,10 @@ describe('matchCallHandoffFastPath', () => {
     ).toBeNull();
   });
 
-  it('trusts the backend route instead of maintaining a second text classifier', () => {
+  it('requires explicit present-time evidence before using the direct-call fast path', () => {
     const decision = matchCallHandoffFastPath(
       claimed({
-        texts: ['opaque backend-classified input'],
+        texts: ['Llamame ahora'],
         allowedActions: ['request_call_now'],
         route: 'call_direct_request',
       }),

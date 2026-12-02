@@ -505,7 +505,7 @@ describe('plannerless Agent A authority', () => {
     },
   );
 
-  it('starts a fresh exploratory sale and spends only its first call invitation before course selection', () => {
+  it('does not reopen proactive call invitations for a fresh course after chat was chosen', () => {
     const result = authorize({
       state: state({
         selected_offering_code: 'excel_integral',
@@ -535,23 +535,12 @@ describe('plannerless Agent A authority', () => {
     });
 
     expect(result).toMatchObject({
-      ok: true,
-      discussed_offering_code: 'redes_informaticas',
-      transition: {
-        selected_offering_code: null,
-        selected_payment_plan: null,
-        stage: 'exploring',
-        call_preference: 'unknown',
-        call_offer_status: 'offered',
-        call_offer_count: 1,
-        awaiting_reply: 'call_or_chat',
-        payment_reported: false,
-        reset_payment_reported: true,
-      },
+      ok: false,
+      reasons: expect.arrayContaining(['CALL_OFFER_NOT_AUTHORIZED']),
     });
   });
 
-  it('counts select-course plus call as the first invitation of the new sales cycle', () => {
+  it('does not reopen the conversation-wide call budget when the customer changes course', () => {
     const result = authorize({
       state: state({
         selected_offering_code: 'excel_integral',
@@ -579,13 +568,8 @@ describe('plannerless Agent A authority', () => {
     });
 
     expect(result).toMatchObject({
-      ok: true,
-      transition: {
-        selected_offering_code: 'redes_informaticas',
-        stage: 'course_selected',
-        call_offer_status: 'offered',
-        call_offer_count: 1,
-      },
+      ok: false,
+      reasons: expect.arrayContaining(['CALL_OFFER_NOT_AUTHORIZED']),
     });
   });
 
@@ -2302,7 +2286,7 @@ describe('plannerless Agent A authority', () => {
     } });
   });
 
-  it('allows one final call reminder after a soft preference to continue by chat', () => {
+  it('does not offer another call after the customer chose chat', () => {
     const result = authorize({
       customerText: 'Me parece caro y no sé cuál plan elegir.',
       state: state({
@@ -2322,15 +2306,12 @@ describe('plannerless Agent A authority', () => {
     });
 
     expect(result).toMatchObject({
-      ok: true,
-      transition: {
-        call_preference: 'chat', call_offer_count: 2,
-        call_offer_status: 'offered', awaiting_reply: 'call_or_chat',
-      },
+      ok: false,
+      reasons: expect.arrayContaining(['CALL_OFFER_NOT_AUTHORIZED']),
     });
   });
 
-  it('allows one later reminder after a prior call refusal', () => {
+  it('does not offer another call after a prior call refusal', () => {
     const result = authorize({
       customerText: '¿Cuál plan me conviene?',
       state: state({
@@ -2349,14 +2330,8 @@ describe('plannerless Agent A authority', () => {
     });
 
     expect(result).toMatchObject({
-      ok: true,
-      response_messages: [
-        'Te recomiendo empezar por la opción de menor cuota.',
-        'Si quieres, puedo llamarte y explicarte los planes.',
-      ],
-      transition: {
-        call_preference: 'chat', call_offer_count: 2, call_offer_status: 'offered',
-      },
+      ok: false,
+      reasons: expect.arrayContaining(['CALL_OFFER_NOT_AUTHORIZED']),
     });
   });
 

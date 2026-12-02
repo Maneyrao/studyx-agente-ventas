@@ -617,7 +617,7 @@ function containsCallDecline(claimed: ClaimedTurn): boolean {
 function containsCommercialDecline(claimed: ClaimedTurn): boolean {
   const patterns = [
     /\bno quiero (?:comprar|anotarme|inscribirme)\b/u,
-    /\bno (?:voy|me voy) a (?:comprar|anotarme|inscribirme)\b/u,
+    /\bno (?:voy|me voy) a (?:comprar|anotar(?:me)?|inscribir(?:me)?)\b/u,
     /\bno me interesa (?:comprar|anotarme|inscribirme|el curso|la oferta)\b/u,
     /\bel (?:curso|programa) no me convence\b/u,
   ]

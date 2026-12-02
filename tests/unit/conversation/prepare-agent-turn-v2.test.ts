@@ -702,8 +702,8 @@ describe('prepareAgentTurnV2', () => {
     expect(prepared.transition).toMatchObject({ call_offer_count: 1, call_offer_status: 'offered' });
   });
 
-  it('authorizes one later reminder after a prior call refusal when the new turn needs more detail', async () => {
-    const prepared = await prepareAgentTurnV2({
+  it('does not renew a call invitation after the customer chose chat', async () => {
+    const attempt = prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
       current_customer_messages: ['¿Qué incluye el curso? Quiero ver el temario completo.'],
@@ -735,12 +735,8 @@ describe('prepareAgentTurnV2', () => {
       now: () => Date.parse(index.as_of),
     });
 
-    expect(prepared.response_messages).toEqual([
-      'Te explico los contenidos principales de Redes Informáticas.',
-      'Recuerda que también puedo llamarte para orientarte con más detalle.',
-    ]);
-    expect(prepared.transition).toMatchObject({
-      call_preference: 'chat', call_offer_count: 2, call_offer_status: 'offered',
+    await expect(attempt).rejects.toMatchObject({
+      reasons: ['CALL_OFFER_NOT_AUTHORIZED'],
     });
   });
 
@@ -1225,7 +1221,7 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
-  it('executes a direct call request immediately when canonical call data is complete', async () => {
+  it('asks availability for a plain direct call request when canonical call data is complete', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
@@ -1234,7 +1230,7 @@ describe('prepareAgentTurnV2', () => {
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99,
         },
-        response: { messages: ['Dale. ¿Puedes atender si te llamamos ahora?'] },
+        response: { messages: ['Dale. Puedes atender si te llamamos ahora?'] },
         proposed_action: { type: 'request_call_now', reason: 'direct_request' },
       }),
     }, {
@@ -1245,14 +1241,14 @@ describe('prepareAgentTurnV2', () => {
 
     expect(prepared).toMatchObject({
       decision: {
-        response: 'Dale. ¿Puedes atender si te llamamos ahora?',
-        business_action: { type: 'request_call_now', reason: 'direct_request' },
+        response: 'Dale. Puedes atender si te llamamos ahora?',
+        business_action: null,
       },
       transition: {
         call_preference: 'call',
         call_offer_status: 'accepted',
-        awaiting_reply: 'none',
-        stage: 'handoff',
+        awaiting_reply: 'call_or_chat',
+        stage: 'exploring',
       },
     });
   });
