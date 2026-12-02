@@ -366,7 +366,10 @@ export async function prepareAgentTurnV2(input: {
   const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(currentCustomerMessages);
   const authorize = (proposal: AgentATurnProposalV1, effectsAllowed = input.conversation_only !== true,
     semanticRejections = input.semantic_rejections) => {
+    // A direct request confirms availability only after the persisted
+    // availability checkpoint. Before it, the same wording must ask once.
     const availabilityConfirmed = salesSignal.type === 'call_acceptance'
+      || (awaitingCallAvailability && currentCallRequest)
       || currentImmediateCallAuthorization;
     return authorizeAgentTurnV2({
     proposal,

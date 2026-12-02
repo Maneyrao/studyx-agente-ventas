@@ -1511,11 +1511,11 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
-  it('dispatches only after a later reply confirms availability', async () => {
+  it('dispatches after a later natural reply confirms availability', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: ['Sí'],
+      current_customer_messages: ['Sí, llamame'],
       proposal: proposal({
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.98,

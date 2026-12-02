@@ -677,7 +677,11 @@ export function buildAgentAContextV1(
   const awaitingCallAvailability = effectiveCallPreference === 'call'
     && effectiveCallOfferStatus === 'accepted'
     && effectiveAwaitingReply === 'call_or_chat';
-  const availabilityConfirmed = currentSalesSignal.type === 'call_acceptance';
+  // Once the durable checkpoint was actually asked, a natural reply such as
+  // "sí, llamame" confirms current availability too. The same words before
+  // that checkpoint remain only a request and still require the question.
+  const availabilityConfirmed = currentSalesSignal.type === 'call_acceptance'
+    || (awaitingCallAvailability && currentSalesSignal.type === 'direct_call_request');
   const currentTurnChoosesChat = supportsChatPreferenceV1(
     currentLogicalMessages.map((message) => message.content).join('\n'),
     awaitingCallAvailability,

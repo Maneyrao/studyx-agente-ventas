@@ -1398,6 +1398,7 @@ export const processInboundTurn = new Workflow({
       accountAgentAProviderRequest()
     }
     let agentAContinuationFailure: unknown = null
+    let agentAProviderFailureObserved = false
     let callOfferAudit: {
       readonly call_offer_count_before: 0 | 1 | 2
       readonly call_offer_count_after: 0 | 1 | 2
@@ -2095,6 +2096,7 @@ export const processInboundTurn = new Workflow({
                   failure_codes: [...new Set([...turnDiagnostics.failure_codes,
                     ...attemptFailureDiagnosticCodes(continuationFailure)])].slice(0, 8) }
                 if (isAgentAProviderFailure(continuationFailure)) {
+                  agentAProviderFailureObserved = true
                   pipelineFailureDecision = suppress('AGENT_A_CONTINUATION_REJECTED')
                 }
               }
@@ -2178,6 +2180,7 @@ export const processInboundTurn = new Workflow({
               })
             }
           } else {
+            agentAProviderFailureObserved = true
             // Owner P0 (2026-11-03): a provider outage answers from canonical
             // facts (price, plans, catalog), never with the generic clarification.
             // Owner D2 (2026-11-18): when the turn was a payment-link request that still lacks level
@@ -2345,11 +2348,12 @@ export const processInboundTurn = new Workflow({
     // call without the customer's current availability.
     const needsCallAvailabilityCheckpoint = owned.deterministic_route === 'call_direct_request'
       && agentABrainContext?.capabilities.call_execution?.next_step === 'confirm_availability'
-    const hasCallAvailabilityProposal = agentTurnV2Commit?.proposal.move.move === 'request_call'
-      && agentTurnV2Commit.proposal.proposed_action.type === 'none'
     if (needsCallAvailabilityCheckpoint
       && !brainShadow
-      && !hasCallAvailabilityProposal) {
+      && agentAProviderFailureObserved
+      && agentTurnV2Commit === null
+      && pipelineCommit === null
+      && pipelineFailureDecision !== null) {
       agentTurnV2Commit = {
         schema_version: 2,
         proposal: {

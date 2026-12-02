@@ -173,6 +173,25 @@ describe('matchCallHandoffFastPath', () => {
     expect(decision).toBeNull();
   });
 
+  it('treats a direct call reply as availability only after the persisted checkpoint', () => {
+    const pendingAvailability = claimed({
+      texts: ['Sí, llamame'],
+      allowedActions: ['request_call_now'],
+      acceptedOffer: true,
+      route: 'call_direct_request',
+      awaitingReply: 'call_or_chat',
+    });
+    Object.assign(pendingAvailability.conversation_state_v1!, {
+      call_preference: 'call',
+      call_offer_status: 'accepted',
+    });
+
+    expect(matchCallHandoffFastPath(pendingAvailability)).toMatchObject({
+      response_type: 'call_confirmation',
+      business_action: { type: 'request_call_now', reason: 'direct_request' },
+    });
+  });
+
   it('a direct request without policy permission falls through to the model', () => {
     expect(
       matchCallHandoffFastPath(claimed({
