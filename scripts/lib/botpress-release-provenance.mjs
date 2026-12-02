@@ -21,7 +21,7 @@ import ts from 'typescript';
 // and the 2026-12-02 explicit one-call PSTN destination override).
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = 'f08e6effc81ce869e0031efad148889f0f536cb1';
+export const BOT_RELEASE_BASE_SHA = '78ce802b291fd52e58dfb38b67fba839a8718feb';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v216';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v123';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
