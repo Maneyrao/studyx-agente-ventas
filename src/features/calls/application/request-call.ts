@@ -15,7 +15,7 @@ import { callIntakeRejectionReasonV1 } from '../domain/call-intake-readiness';
 import {
   CALL_DESTINATION_E164_PATTERN,
   callDestinationQuoteContainsPhoneV1,
-  containsCompleteInternationalPhoneV1,
+  completeInternationalPhonesV1,
   type CallDestinationV1,
 } from '@/shared/conversation/call-destination';
 
@@ -312,8 +312,20 @@ export async function reserveCallForDecision(
     if (newerInbound.length >= 25) {
       throw new CallRequestRejectedError('CALL_DESTINATION_STALE');
     }
-    if (newerInbound.some((message) => containsCompleteInternationalPhoneV1(message.content))) {
+    const laterPhones = newerInbound.flatMap((message) => completeInternationalPhonesV1(message.content));
+    if (laterPhones.some((phone) => phone !== requestedDestination.phone_e164)) {
       throw new CallRequestRejectedError('CALL_DESTINATION_SUPERSEDED');
+    }
+    const destinationWasCancelled = newerInbound.some((message) => {
+      const laterVerdict = evaluateVoiceConsent({
+        texts: [message.content],
+        now: nowIso,
+        openOffer: { decisionId: input.decision_id, offeredAt: source.created_at },
+      });
+      return !laterVerdict.allowed && laterVerdict.code === 'CALL_EXPLICITLY_DECLINED';
+    });
+    if (destinationWasCancelled) {
+      throw new CallRequestRejectedError('CALL_DESTINATION_STALE');
     }
     const consumed = await db<Array<{ id: string }>>`
       SELECT id

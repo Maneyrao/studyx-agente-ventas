@@ -10,18 +10,26 @@ export interface CallDestinationV1 {
   readonly source_quote: string;
 }
 
+/**
+ * Extract complete international phone tokens without accepting a requested
+ * number as a prefix of a longer, separator-formatted number.
+ */
+export function completeInternationalPhonesV1(text: string): string[] {
+  return [...text.matchAll(/\+[1-9][\d\s().-]*/gu)]
+    .map((match) => `+${match[0].replace(/\D/gu, '')}`)
+    .filter((phone) => CALL_DESTINATION_E164_PATTERN.test(phone));
+}
+
 export function callDestinationQuoteContainsPhoneV1(
   quote: string,
   phoneE164: string,
 ): boolean {
-  const phoneDigits = phoneE164.replace(/\D/gu, '');
-  if (phoneDigits.length < 8) return false;
-  const formattedPhone = phoneDigits.split('').join('[\\s().-]*');
-  return new RegExp(`\\+${formattedPhone}(?![\\d])`, 'u').test(quote);
+  const requested = `+${phoneE164.replace(/\D/gu, '')}`;
+  return completeInternationalPhonesV1(quote).includes(requested);
 }
 
 export function containsCompleteInternationalPhoneV1(text: string): boolean {
-  return /\+[1-9](?:[\s().-]*\d){7,14}(?!\d)/u.test(text);
+  return completeInternationalPhonesV1(text).length > 0;
 }
 
 type PhoneProfileUpdateV1 = {

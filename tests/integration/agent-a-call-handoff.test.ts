@@ -572,6 +572,32 @@ run('agent a call handoff — refusals reserve nothing', () => {
     }), 'CALL_DESTINATION_SUPERSEDED');
   });
 
+  it('keeps the original evidence valid when the customer repeats the same destination', async () => {
+    const identity = newIdentity();
+    const sourceText = 'Llamame al +54 9 11 2533-4541';
+    const sourceTurn = await seedTurn(identity, sourceText);
+    const repeatedTurn = await seedTurn(identity, 'Sí, llamame al +54 9 11 2533-4541');
+    const committed = await commit(repeatedTurn, callConfirmation('direct_request', {
+      phone_e164: '+5491125334541',
+      source_message_id: sourceTurn,
+      source_quote: sourceText,
+    }));
+    expect(committed.call_request).not.toBeNull();
+  });
+
+  it('does not carry an alternate destination across an explicit call cancellation', async () => {
+    const identity = newIdentity();
+    const sourceText = 'Llamame al +54 9 11 2533-4541';
+    const sourceTurn = await seedTurn(identity, sourceText);
+    await seedTurn(identity, 'Mejor no me llames');
+    const laterTurn = await seedTurn(identity, 'Ahora sí, llamame');
+    await expectRejected(laterTurn, callConfirmation('direct_request', {
+      phone_e164: '+5491125334541',
+      source_message_id: sourceTurn,
+      source_quote: sourceText,
+    }), 'CALL_DESTINATION_STALE');
+  });
+
   it('a bare "sí" without an open offer is rejected', async () => {
     const identity = newIdentity();
     const turnId = await seedTurn(identity, 'sí');

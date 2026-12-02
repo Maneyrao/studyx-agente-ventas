@@ -19,6 +19,10 @@ describe('one-call destination boundary', () => {
       'llamame al +54 9 11 2533-45410',
       destination.phone_e164,
     )).toBe(false);
+    expect(callDestinationQuoteContainsPhoneV1(
+      'llamame al +54 9 11 2533-4541-0',
+      destination.phone_e164,
+    )).toBe(false);
   });
 
   it('recognizes complete Argentina and United States numbers, not local fragments', () => {
