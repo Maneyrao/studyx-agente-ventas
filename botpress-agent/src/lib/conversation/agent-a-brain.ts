@@ -803,6 +803,28 @@ function proposalJsonSchema(context: AgentAContextV1, conversationOnly = false):
       },
     }),
     proposed_action: proposedAction,
+    call_destination: {
+      anyOf: [
+        closedObject({
+          phone_e164: {
+            type: 'string',
+            pattern: '^\\+[1-9]\\d{7,14}$',
+            description: 'Complete international number explicitly provided for this one line call.',
+          },
+          source_message_id: {
+            type: 'string',
+            format: 'uuid',
+            description: 'Exact inbound message id that explicitly requested this call destination.',
+          },
+          source_quote: {
+            type: 'string', minLength: 1, maxLength: 4_096,
+            description: 'Verbatim excerpt from that inbound message containing the complete number.',
+          },
+        }),
+        { type: 'null' },
+      ],
+      description: 'One-call PSTN destination evidence. Null unless the customer explicitly chose another number for this call. Never use it as a contact update.',
+    },
     course_mentions: {
       type: 'array', maxItems: 50,
       description: 'Declare the actual role of every named canonical course, including names in response.call_offer. Empty only when no course is named. Metadata never authorizes a course, gift or action; do not relabel a free benefit as an alternative or separate paid purchase.',

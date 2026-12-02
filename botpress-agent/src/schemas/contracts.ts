@@ -127,14 +127,19 @@ export const RetrievalUsedSchema = z.object({
 /**
  * Decision v4 call protocol, additive over v3. `call_offer` proposes a call
  * and waits; `call_confirmation` + `request_call_now` asks the backend for
- * one. The action never carries identity (phone, contact_id, call_id,
- * provider IDs, consent evidence) — `.strict()` rejects any such field, and
- * the backend derives all of it from the canonical turn.
+ * one. The action never carries contact identity, call/provider IDs or
+ * consent evidence. The sole phone-shaped exception is an evidence-backed
+ * destination for this PSTN call; it never updates the contact profile.
  */
 export const RequestCallNowActionSchema = z.object({
   type: z.literal('request_call_now'),
   reason: z.enum(['direct_request', 'accepted_offer']),
   course_of_interest: z.string().min(1).max(128).optional(),
+  call_destination: z.object({
+    phone_e164: z.string().regex(/^\+[1-9]\d{7,14}$/u),
+    source_message_id: z.string().uuid(),
+    source_quote: z.string().trim().min(1).max(4_096),
+  }).strict().optional(),
 }).strict()
 
 /**
@@ -305,6 +310,7 @@ export const DecisionSchema = z.object({
 export type Decision = z.infer<typeof DecisionSchema>
 
 export const RecentTurnSchema = z.object({
+  id: z.string().uuid().optional(),
   direction: z.enum(['inbound', 'outbound']),
   content: z.string(),
   created_at: z.string(),

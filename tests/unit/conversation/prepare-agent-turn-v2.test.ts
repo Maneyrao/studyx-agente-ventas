@@ -1257,6 +1257,37 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
+  it('binds the top-level one-call destination only when the call action becomes executable', async () => {
+    const callDestination = {
+      phone_e164: '+5491125334541',
+      source_message_id: '10000000-0000-4000-8000-000000000005',
+      source_quote: 'Llamame al +54 9 11 2533-4541',
+    } as const;
+    const prepared = await prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      current_customer_messages: ['Llamame ahora'],
+      proposal: proposal({
+        move: {
+          schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99,
+        },
+        response: { messages: ['Perfecto, te llamo ahora.'] },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        call_destination: callDestination,
+      }),
+    }, {
+      state_store: store(state()),
+      contact_intake: completeIntake,
+      now: () => Date.parse(index.as_of),
+    });
+
+    expect(prepared.decision.business_action).toEqual({
+      type: 'request_call_now',
+      reason: 'direct_request',
+      call_destination: callDestination,
+    });
+  });
+
   it('keeps call intent but rejects dispatch while a known voice email is not typed in WhatsApp', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },

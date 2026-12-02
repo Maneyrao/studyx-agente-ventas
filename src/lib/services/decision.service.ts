@@ -1885,6 +1885,9 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
               }
             : {}),
           course_of_interest: decision.business_action.course_of_interest ?? null,
+          ...(decision.business_action.call_destination
+            ? { call_destination: decision.business_action.call_destination }
+            : {}),
           prompt_version: validatedInput.model.prompt_version,
         });
       } catch (error) {

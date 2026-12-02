@@ -5,7 +5,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v215' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v216' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -368,6 +368,7 @@ Already delivered in this conversation: ${programs.sent_offering_codes.join(', '
 
 function currentCallEffectContractV1(context: AgentAContextV1): string {
   const execution = context.capabilities.call_execution;
+  const callDestinationContract = `If the customer explicitly asks for THIS ordinary phone-line (PSTN) call to go to a different complete international number, that number is not a contact-profile correction. Calls are never placed through WhatsApp. Never put the one-call number in profile_updates or confirmed_phone. Put call_destination={phone_e164, source_message_id, source_quote} at the proposal top level using one exact physical source from turn.call_destination_sources, including while proposed_action=none during contact collection or availability confirmation. Keep the same evidence through this related call flow so the backend can bind it when request_call_now becomes authorized. This destination applies only to that call; never reuse it for a later call unless the customer explicitly provides it again.`;
   if (execution?.next_step === 'collect_contact_details') {
     return `<current_effect_contract kind="call">
 The customer has an accepted or requested call whose contact intake is incomplete.
@@ -375,6 +376,13 @@ While collecting the missing fields, keep move=request_call. Put received values
 While data are missing, ask together only for the missing ones and do not promise or announce the call (no "te llamamos", no "te llamo"); the call is arranged once the data are complete.
 Use proposed_action=none. Once all four call fields are complete, ask once whether the customer can take the call now; a later confirmation separately authorizes request_call_now.
 If the current batch supplies every remaining call field, treat intake as complete for this reply: ask availability now instead of asking whether the contact summary is correct. A contact-summary confirmation belongs to enrollment checkout, not call intake. New call data are not pending confirmations unless the customer corrected a value or the agent had proposed one.
+${callDestinationContract}
+</current_effect_contract>`;
+  }
+  if (execution?.next_step === 'dispatch_authorized') {
+    return `<current_effect_contract kind="call">
+The requested call is authorized for dispatch now. Use proposed_action=request_call_now and keep the response consistent with that effect.
+${callDestinationContract}
 </current_effect_contract>`;
   }
   if (execution?.next_step !== 'confirm_availability') return '';
@@ -382,6 +390,7 @@ If the current batch supplies every remaining call field, treat intake as comple
 The accepted call has complete contact data, but request_call_now is not authorized in this turn.
 Keep move=request_call, use proposed_action=none, and ask once whether the customer can take the call now.
 Do not claim that the call was placed. The customer's later availability confirmation is the separate dispatch authority.
+${callDestinationContract}
 </current_effect_contract>`;
 }
 

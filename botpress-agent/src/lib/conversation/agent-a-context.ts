@@ -11,6 +11,7 @@ import { isBonusCheckoutStateV1 } from '../../../../src/shared/conversation/dete
 import { STUDYX_GENERAL_FACTS_V1 } from '../../../../src/shared/catalog/studyx-general-facts';
 import { currentFactualCourseReferencesV1, latestAgentTurnMessages,
   type FactualCourseReferenceV1 } from '../../../../src/features/orchestration/domain/course-focus';
+import { containsCompleteInternationalPhoneV1 } from '../../../../src/shared/conversation/call-destination';
 
 const MEMORY_TYPES = new Set([
   'study_goal', 'study_context', 'preference', 'constraint',
@@ -155,6 +156,22 @@ function inputCapabilityV1(claimed: ClaimedTurn): NonNullable<AgentAContextV1['t
     status: 'partially_understood',
     unavailable_message_count: unavailableMessageCount,
   };
+}
+
+function callDestinationSourcesV1(claimed: ClaimedTurn): ReadonlyArray<{ id: string; text: string }> {
+  const candidates = [
+    ...claimed.context.recent_turns.flatMap((turn) => (
+      turn.direction === 'inbound' && turn.id && containsCompleteInternationalPhoneV1(turn.content)
+        ? [{ id: turn.id, text: turn.content }]
+        : []
+    )),
+    ...claimed.context.batch_messages.flatMap((message) => (
+      containsCompleteInternationalPhoneV1(message.content)
+        ? [{ id: message.id, text: message.content }]
+        : []
+    )),
+  ];
+  return [...new Map(candidates.map((candidate) => [candidate.id, candidate])).values()].slice(-20);
 }
 
 function previousAgentRepliesV1(claimed: ClaimedTurn): readonly string[] {
@@ -744,6 +761,7 @@ export function buildAgentAContextV1(
         id: message.id,
         text: message.content,
       })),
+      call_destination_sources: callDestinationSourcesV1(claimed),
       input_capability: inputCapability,
       recent_turns: logicalHistory.slice(-LOGICAL_HISTORY_LIMIT).map((turn) => ({
         id: turn.id,

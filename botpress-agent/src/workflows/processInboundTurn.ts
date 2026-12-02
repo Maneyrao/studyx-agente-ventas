@@ -83,6 +83,7 @@ import {
 } from '../lib/conversation/agent-a-brain'
 import { claimsImmediatePaymentLinkDeliveryV1 } from '../../../src/shared/conversation/payment-link-claim'
 import { claimsProgramSendNowV1 } from '../../../src/shared/conversation/program-send-claim'
+import { excludeCallDestinationFromProfileV1 } from '../../../src/shared/conversation/call-destination'
 import {
   classifyAgentAAttemptFailure,
   isAgentAProviderFailure,
@@ -1470,8 +1471,15 @@ export const processInboundTurn = new Workflow({
     // generation, including a repair, must pass here before it can be used.
     const persistProfileProposal = async (proposal: AgentATurnProposalV1, rejection?: TurnRejectionV1) => {
       if (!plannerlessV2Enabled || brainShadow || !owned.contact_profile || !agentABrainContext) return
-      const updates = proposal.profile_updates ?? []
-      if (updates.length > 0 || proposal.confirmed_phone) {
+      const callDestination = proposal.call_destination
+      // A one-call destination is not a profile correction. Even if the
+      // model redundantly emits both shapes, only the call effect keeps it.
+      const { updates, confirmedPhone } = excludeCallDestinationFromProfileV1({
+        destination: callDestination ?? undefined,
+        updates: proposal.profile_updates ?? [],
+        confirmedPhone: proposal.confirmed_phone,
+      })
+      if (updates.length > 0 || confirmedPhone) {
         const expectedVersion = owned.contact_profile.version
         const phase = profileCapturePhase++
         const receipt = ContactProfileReceiptSchema.parse(await step(
@@ -1479,7 +1487,7 @@ export const processInboundTurn = new Workflow({
           () => captureContactProfile.execute({ client, input: {
             trace_id: input.trace_id, turn_id: owned.turn_id, batch_id: owned.batch.id,
             claim_token: owned.batch.claim_token, expected_version: expectedVersion, updates,
-            ...(proposal.confirmed_phone ? { confirmed_phone: proposal.confirmed_phone } : {}),
+            ...(confirmedPhone ? { confirmed_phone: confirmedPhone } : {}),
           } }), { maxAttempts: 1 },
         ))
         const currentProfile = receipt.contact_profile_snapshot
@@ -1501,7 +1509,7 @@ export const processInboundTurn = new Workflow({
         // recorded. Accumulated per turn, never persisted.
         const refused = receipt.rejections.flatMap(rejection => {
           const proposed = rejection.field === 'telefono' && rejection.code === 'PHONE_CONFIRMATION_NOT_AUTHORIZED'
-            ? proposal.confirmed_phone
+            ? confirmedPhone
             : updates.find(update => update.field === rejection.field)?.value
           return typeof proposed === 'string' && proposed.trim()
             ? [{ field: rejection.field, value: proposed.trim().slice(0, 320), code: rejection.code.slice(0, 64) }] : []

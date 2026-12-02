@@ -221,6 +221,30 @@ describe('buildAgentAContextV1', () => {
     } });
   });
 
+  it('exposes exact physical inbound phone sources across call-intake turns', () => {
+    const claimed = claimedTurn();
+    const sourceId = '10000000-0000-4000-8000-000000000099';
+    claimed.context.recent_turns = [
+      {
+        id: sourceId,
+        direction: 'inbound',
+        content: 'Para esta llamada usá +54 9 11 2533-4541',
+        created_at: '2026-08-28T11:58:00.000Z',
+      },
+      {
+        id: '10000000-0000-4000-8000-000000000098',
+        direction: 'outbound',
+        content: 'Perfecto, pasame tu correo.',
+        created_at: '2026-08-28T11:59:00.000Z',
+      },
+    ];
+
+    expect(buildAgentAContextV1(claimed)!.turn.call_destination_sources).toEqual([{
+      id: sourceId,
+      text: 'Para esta llamada usá +54 9 11 2533-4541',
+    }]);
+  });
+
   it('does not reuse another course confirmation or treat offered bonuses as delivered', () => {
     const claimed = claimedTurn();
     Object.assign(claimed, { negotiation_facts: { price_objection_count: 3,

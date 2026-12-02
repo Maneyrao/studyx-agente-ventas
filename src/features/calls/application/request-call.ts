@@ -12,6 +12,12 @@ import {
 import { splitFullName } from '@/lib/heuristics/contact-identity';
 import { CALL_START_TIMEOUT_SECONDS } from '../domain/call-timeouts';
 import { callIntakeRejectionReasonV1 } from '../domain/call-intake-readiness';
+import {
+  CALL_DESTINATION_E164_PATTERN,
+  callDestinationQuoteContainsPhoneV1,
+  containsCompleteInternationalPhoneV1,
+  type CallDestinationV1,
+} from '@/shared/conversation/call-destination';
 
 /**
  * Reserves exactly one call from a validated Decision v4 with
@@ -109,6 +115,8 @@ export interface ReserveCallInput {
   reserved_call_id?: string;
   /** Consent mode reserved by the caller; the ledger rejects a different observed signal. */
   expected_consent_mode?: 'direct_request' | 'accepted_offer';
+  /** Optional one-call PSTN destination, never persisted to the contact. */
+  call_destination?: CallDestinationV1;
   now?: () => Date;
 }
 
@@ -265,9 +273,75 @@ export async function reserveCallForDecision(
     throw new CallRequestRejectedError('CALL_PHONE_INVALID');
   }
 
+  let destinationPhone = callPhone;
+  let destinationSourceMessageId: string | null = null;
+  if (input.call_destination) {
+    const requestedDestination = input.call_destination;
+    if (!CALL_DESTINATION_E164_PATTERN.test(requestedDestination.phone_e164)) {
+      throw new CallRequestRejectedError('CALL_DESTINATION_INVALID');
+    }
+    const sources = await db<Array<{ id: string; content: string; created_at: string }>>`
+      SELECT id, content, created_at::text
+      FROM messages
+      WHERE id = ${requestedDestination.source_message_id}::uuid
+        AND conversation_id = ${input.conversation_id}::uuid
+        AND contact_id = ${input.contact_id}::uuid
+        AND direction = 'inbound'
+      LIMIT 1
+    `;
+    const source = sources[0];
+    const sourceQuote = requestedDestination.source_quote.trim();
+    if (
+      !source
+      || !source.content.includes(sourceQuote)
+      || !callDestinationQuoteContainsPhoneV1(sourceQuote, requestedDestination.phone_e164)
+    ) {
+      throw new CallRequestRejectedError('CALL_DESTINATION_EVIDENCE_INVALID');
+    }
+    const newerInbound = await db<Array<{ content: string }>>`
+      SELECT content
+      FROM messages
+      WHERE conversation_id = ${input.conversation_id}::uuid
+        AND contact_id = ${input.contact_id}::uuid
+        AND direction = 'inbound'
+        AND id <> ${source.id}::uuid
+        AND created_at > ${source.created_at}::timestamptz
+      ORDER BY created_at ASC, id ASC
+      LIMIT 25
+    `;
+    if (newerInbound.length >= 25) {
+      throw new CallRequestRejectedError('CALL_DESTINATION_STALE');
+    }
+    if (newerInbound.some((message) => containsCompleteInternationalPhoneV1(message.content))) {
+      throw new CallRequestRejectedError('CALL_DESTINATION_SUPERSEDED');
+    }
+    const consumed = await db<Array<{ id: string }>>`
+      SELECT id
+      FROM call_sessions
+      WHERE destination_source_message_id = ${source.id}::uuid
+        AND source_turn_id <> ${input.turn_id}::uuid
+      LIMIT 1
+    `;
+    if (consumed[0]) {
+      throw new CallRequestRejectedError('CALL_DESTINATION_ALREADY_USED');
+    }
+    const laterCall = await db<Array<{ id: string }>>`
+      SELECT id
+      FROM call_sessions
+      WHERE conversation_id = ${input.conversation_id}::uuid
+        AND requested_at > ${source.created_at}::timestamptz
+      LIMIT 1
+    `;
+    if (laterCall[0]) {
+      throw new CallRequestRejectedError('CALL_DESTINATION_STALE');
+    }
+    destinationPhone = requestedDestination.phone_e164;
+    destinationSourceMessageId = source.id;
+  }
+
   // A confirmation in this same turn already moved the profile phone.
   const { hasPendingPhoneCorrectionV1 } = await import('@/lib/repositories/pending-phone-correction.repository');
-  if (await hasPendingPhoneCorrectionV1(db, {
+  if (destinationSourceMessageId === null && await hasPendingPhoneCorrectionV1(db, {
     latest_message_id: input.consent_messages[input.consent_messages.length - 1]!.id, call_phone: callPhone,
   })) {
     throw new CallRequestRejectedError('CALL_PHONE_CONFIRMATION_PENDING');
@@ -440,7 +514,7 @@ export async function reserveCallForDecision(
     nombre_lead: sharedLead.nombreLead,
     apellido_lead: sharedLead.apellidoLead,
     curso_interes: sharedLead.courseOfInterest,
-    pais: inferCallCountryFromPhoneE164(callPhone),
+    pais: inferCallCountryFromPhoneE164(destinationPhone),
     email_lead: sharedLead.emailLead,
     ...(durablePlan === null ? {} : { plan_code: durablePlan }),
     ...(memoriaLead ? { memoria_lead: memoriaLead } : {}),
@@ -462,6 +536,8 @@ export async function reserveCallForDecision(
       provider,
       request_idempotency_key,
       status,
+      destination_phone_e164,
+      destination_source_message_id,
       consent_source_message_id,
       context_snapshot,
       context_hash,
@@ -478,6 +554,8 @@ export async function reserveCallForDecision(
       ${provider},
       ${`voice-call:turn:${input.turn_id}`},
       'requested',
+      ${destinationPhone},
+      ${destinationSourceMessageId}::uuid,
       ${consentSourceMessageId}::uuid,
       ${jsonbParam(db, context)},
       decode(${contextHashHex}, 'hex'),

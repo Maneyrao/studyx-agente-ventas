@@ -1,4 +1,5 @@
 import type { ClaimedTurn, Decision } from '../schemas/contracts'
+import { containsCompleteInternationalPhoneV1 } from '../../../src/shared/conversation/call-destination'
 
 /**
  * Deterministic fast path for the call handoff.
@@ -38,6 +39,13 @@ const RETRIEVAL_NONE = { kb: false, long_term_memory: false, summary_version: nu
 
 function hasCompleteCallIdentity(claimed: ClaimedTurn): boolean {
   return claimed.call_intake_readiness?.status === 'ready'
+}
+
+function hasRecentExplicitDestinationContextV1(claimed: ClaimedTurn): boolean {
+  return [
+    ...claimed.context.batch_messages.map((message) => message.content),
+    ...claimed.context.recent_turns.slice(-24).map((turn) => turn.content),
+  ].some(containsCompleteInternationalPhoneV1)
 }
 
 function callConfirmation(
@@ -103,11 +111,13 @@ export function matchCallHandoffFastPath(claimed: ClaimedTurn): Decision | null 
   }
 
   if (claimed.deterministic_route === 'call_direct_request') {
+    if (hasRecentExplicitDestinationContextV1(claimed)) return null
     if (!allowed.includes('request_call_now') || !hasCompleteCallIdentity(claimed)) return null
     return callConfirmation('direct_request', course)
   }
 
   if (claimed.deterministic_route === 'call_accepted_offer') {
+    if (hasRecentExplicitDestinationContextV1(claimed)) return null
     // An open invitation and a later availability question share the same
     // linguistic answer ("sí") but not the same durable state. Only the
     // accepted+awaiting combination proves the latter was actually asked.

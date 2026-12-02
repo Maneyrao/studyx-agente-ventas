@@ -104,14 +104,22 @@ async function seedTurn(identity: Identity, text: string): Promise<string> {
 
 const CONFIRMATION = 'Perfecto, te llamo ahora.';
 
-function callConfirmation(reason: 'direct_request' | 'accepted_offer') {
+function callConfirmation(
+  reason: 'direct_request' | 'accepted_offer',
+  callDestination?: { phone_e164: string; source_message_id: string; source_quote: string },
+) {
   return {
     schema_version: 4 as const,
     intent: 'commercial' as const,
     kind: 'reply' as const,
     response: CONFIRMATION,
     response_type: 'call_confirmation' as const,
-    business_action: { type: 'request_call_now' as const, reason, course_of_interest: 'Python' },
+    business_action: {
+      type: 'request_call_now' as const,
+      reason,
+      course_of_interest: 'Python',
+      ...(callDestination ? { call_destination: callDestination } : {}),
+    },
     memory_candidates: [],
     missing_information: [],
     next_state: 'completed' as const,
@@ -455,6 +463,54 @@ run('agent a call handoff — reservation', () => {
     expect(sessions).toHaveLength(1);
     expect(sessions[0].offered_by_decision_id).toBe(offered.decision_id);
   });
+
+  it('freezes an explicit alternate line destination for one call without changing the contact', async () => {
+    const identity = newIdentity();
+    const alternatePhone = '+5491125334541';
+    const text = 'Llamame al +54 9 11 2533-4541';
+    const firstTurn = await seedTurn(identity, text);
+    const first = await commit(firstTurn, callConfirmation('direct_request', {
+      phone_e164: alternatePhone,
+      source_message_id: firstTurn,
+      source_quote: text,
+    }));
+    expect(first.call_request).not.toBeNull();
+
+    const [contactBefore] = await db!<Array<{ phone: string; declared_phone: string | null }>>`
+      SELECT phone, declared_phone
+      FROM contacts
+      WHERE id = (SELECT contact_id FROM messages WHERE id = ${firstTurn}::uuid)
+    `;
+    const firstClaim = await new PostgresCallStore(db!).claimDispatch(
+      first.call_request!.call_id,
+      'vitest-alternate-destination',
+    );
+    expect(firstClaim.outcome).toBe('claimed');
+    if (firstClaim.outcome !== 'claimed') throw new Error('EXPECTED_CLAIMED_CALL');
+    expect(firstClaim.call.phoneE164).toBe(alternatePhone);
+
+    const [contactAfter] = await db!<Array<{ phone: string; declared_phone: string | null }>>`
+      SELECT phone, declared_phone
+      FROM contacts
+      WHERE id = (SELECT contact_id FROM messages WHERE id = ${firstTurn}::uuid)
+    `;
+    expect(contactAfter).toEqual(contactBefore);
+
+    await db!`
+      UPDATE call_sessions
+      SET status = 'completed', completed_at = now(), updated_at = now()
+      WHERE id = ${first.call_request!.call_id}::uuid
+    `;
+    const secondTurn = await seedTurn(identity, 'Llamame de nuevo');
+    const second = await commit(secondTurn, callConfirmation('direct_request'));
+    const secondClaim = await new PostgresCallStore(db!).claimDispatch(
+      second.call_request!.call_id,
+      'vitest-canonical-destination',
+    );
+    expect(secondClaim.outcome).toBe('claimed');
+    if (secondClaim.outcome !== 'claimed') throw new Error('EXPECTED_CLAIMED_CALL');
+    expect(secondClaim.call.phoneE164).not.toBe(alternatePhone);
+  });
 });
 
 run('agent a call handoff — refusals reserve nothing', () => {
@@ -468,6 +524,53 @@ run('agent a call handoff — refusals reserve nothing', () => {
     `;
     expect(committed).toHaveLength(0);
   }
+
+  it('rejects an alternate destination whose exact evidence names another phone', async () => {
+    const identity = newIdentity();
+    const text = 'Llamame al +54 9 11 2533-4541';
+    const turnId = await seedTurn(identity, text);
+    await expectRejected(turnId, callConfirmation('direct_request', {
+      phone_e164: '+5491125339999',
+      source_message_id: turnId,
+      source_quote: text,
+    }), 'CALL_DESTINATION_EVIDENCE_INVALID');
+  });
+
+  it('does not reuse one customer destination message for a later call', async () => {
+    const identity = newIdentity();
+    const text = 'Llamame al +54 9 11 2533-4541';
+    const firstTurn = await seedTurn(identity, text);
+    const destination = {
+      phone_e164: '+5491125334541',
+      source_message_id: firstTurn,
+      source_quote: text,
+    };
+    const first = await commit(firstTurn, callConfirmation('direct_request', destination));
+    await db!`
+      UPDATE call_sessions
+      SET status = 'completed', completed_at = now(), updated_at = now()
+      WHERE id = ${first.call_request!.call_id}::uuid
+    `;
+
+    const secondTurn = await seedTurn(identity, 'Llamame otra vez');
+    await expectRejected(
+      secondTurn,
+      callConfirmation('direct_request', destination),
+      'CALL_DESTINATION_ALREADY_USED',
+    );
+  });
+
+  it('rejects an older destination after the customer provides a newer international number', async () => {
+    const identity = newIdentity();
+    const sourceText = 'Llamame al +54 9 11 2533-4541';
+    const sourceTurn = await seedTurn(identity, sourceText);
+    const newerTurn = await seedTurn(identity, 'Mejor llamame al +54 9 11 2533-7777');
+    await expectRejected(newerTurn, callConfirmation('direct_request', {
+      phone_e164: '+5491125334541',
+      source_message_id: sourceTurn,
+      source_quote: sourceText,
+    }), 'CALL_DESTINATION_SUPERSEDED');
+  });
 
   it('a bare "sí" without an open offer is rejected', async () => {
     const identity = newIdentity();
@@ -674,6 +777,52 @@ run('agent a call handoff — refusals reserve nothing', () => {
     const claim = await new PostgresCallStore(db!).claimDispatch(committed.call_request!.call_id, 'vitest-worker');
     expect(JSON.stringify(claim)).toContain(corrected);
     expect(JSON.stringify(claim)).not.toContain(`"${identity.phone}"`);
+  });
+
+  it('an explicit one-call destination remains callable even when a delivered reply repeated it', async () => {
+    const identity = newIdentity();
+    const alternatePhone = `${identity.phone.slice(0, -4)}${identity.phone.slice(-4) === '4541' ? '1554' : '4541'}`;
+    const sourceText = `Para esta llamada usá ${alternatePhone}`;
+    const sourceTurn = await seedTurn(identity, sourceText);
+    const [source] = await db!<Array<{ conversation_id: string; contact_id: string; phone: string }>>`
+      SELECT m.conversation_id, m.contact_id, c.phone
+      FROM messages m
+      JOIN contacts c ON c.id = m.contact_id
+      WHERE m.id = ${sourceTurn}::uuid
+    `;
+    const [reply] = await db!<Array<{ id: string }>>`
+      INSERT INTO messages (conversation_id, contact_id, direction, content, in_reply_to)
+      VALUES (${source.conversation_id}::uuid, ${source.contact_id}::uuid, 'outbound',
+        ${`Perfecto, te llamo al ${alternatePhone}. ¿Podés atender ahora?`}, ${sourceTurn}::uuid)
+      RETURNING id
+    `;
+    await db!`
+      INSERT INTO outbound_deliveries (
+        message_id, conversation_id, contact_id, provider, integration_id,
+        channel, destination, idempotency_key, state, provider_message_id, submitted_at
+      ) VALUES (
+        ${reply.id}::uuid, ${source.conversation_id}::uuid, ${source.contact_id}::uuid,
+        'botpress', 'vitest-call-handoff', 'whatsapp', ${source.phone}, ${randomUUID()},
+        'submitted', ${randomUUID()}, now()
+      )
+    `;
+
+    const callTurn = await seedTurn(identity, 'Sí, llamame ahora');
+    const committed = await commit(callTurn, callConfirmation('direct_request', {
+      phone_e164: alternatePhone,
+      source_message_id: sourceTurn,
+      source_quote: sourceText,
+    }));
+    expect(committed.call_request).not.toBeNull();
+    const claim = await new PostgresCallStore(db!).claimDispatch(
+      committed.call_request!.call_id,
+      'vitest-explicit-destination',
+    );
+    expect(claim.outcome).toBe('claimed');
+    if (claim.outcome !== 'claimed') throw new Error('EXPECTED_CLAIMED_CALL');
+    expect(claim.call.phoneE164).toBe(alternatePhone);
+    expect((await db!`SELECT phone, declared_phone FROM contacts WHERE id = ${source.contact_id}::uuid`)[0])
+      .toMatchObject({ phone: identity.phone, declared_phone: null });
   });
 
   // Golden replay 7448925 c05–c07: the correction was proposed, the next reply asked

@@ -8,7 +8,7 @@ const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
 afterAll(async () => db?.end());
 
-async function fixture(input: { declaredPhone?: string } = {}) {
+async function fixture(input: { declaredPhone?: string; destinationPhone?: string } = {}) {
   const callId = randomUUID();
   const phone = `+999${Math.floor(10_000_000 + Math.random() * 89_999_999).toString().padStart(10, '0')}`;
   const contacts = await db!<Array<{ id: string }>>`
@@ -22,10 +22,11 @@ async function fixture(input: { declaredPhone?: string } = {}) {
   await db!`
     INSERT INTO call_sessions (
       id, source_turn_id, contact_id, conversation_id, provider, request_idempotency_key,
-      status, consent_source_message_id, context_snapshot, context_hash, prompt_version
+      status, destination_phone_e164, consent_source_message_id, context_snapshot, context_hash, prompt_version
     ) VALUES (
       ${callId}::uuid, ${messages[0].id}::uuid, ${contacts[0].id}::uuid, ${conversations[0].id}::uuid,
-      'telegram_sandbox', ${`voice-call:${callId}`}, 'requested', ${messages[0].id}::uuid,
+      'telegram_sandbox', ${`voice-call:${callId}`}, 'requested', ${input.destinationPhone ?? null},
+      ${messages[0].id}::uuid,
       ${db!.json(context)}, decode(${hashCallContext(context)}, 'hex'), 'agent-b-v1'
     )
   `;
@@ -42,6 +43,20 @@ run('PostgresCallStore', () => {
     expect(claim.outcome).toBe('claimed');
     if (claim.outcome !== 'claimed') throw new Error('EXPECTED_CLAIMED_CALL');
     expect(claim.call.phoneE164).toBe(declaredPhone);
+  });
+
+  it('dispatches to the frozen one-call destination even if the contact has another phone', async () => {
+    const destinationPhone = '+5491125334541';
+    const { callId } = await fixture({
+      declaredPhone: '+5491125331554',
+      destinationPhone,
+    });
+
+    const claim = await new PostgresCallStore(db!).claimDispatch(callId, 'worker-frozen-destination');
+
+    expect(claim.outcome).toBe('claimed');
+    if (claim.outcome !== 'claimed') throw new Error('EXPECTED_CLAIMED_CALL');
+    expect(claim.call.phoneE164).toBe(destinationPhone);
   });
 
   it('fences concurrent dispatch claims and returns the accepted replay', async () => {

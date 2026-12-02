@@ -213,6 +213,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
       opt_out_ack_eligible: boolean;
     };
     type JsonRecentTurn = {
+      id?: string;
       direction: 'inbound' | 'outbound';
       content: string;
       created_at: Date | string;
@@ -301,6 +302,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
         COALESCE((
           SELECT jsonb_agg(
             jsonb_build_object(
+              'id', recent.id,
               'direction', recent.direction,
               'content', recent.content,
               'created_at', recent.created_at,
@@ -529,6 +531,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
           updated_at: jsonIso(row.summary_updated_at),
         },
         recent_turns: (row.recent_turns ?? []).map((turn) => ({
+          ...(turn.id ? { id: turn.id } : {}),
           direction: turn.direction,
           content: turn.content,
           created_at: jsonIso(turn.created_at)!,
@@ -657,11 +660,12 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
     if (!row) return null;
 
     const recent = await this.db<Array<{
+      id: string;
       direction: 'inbound' | 'outbound';
       content: string;
       created_at: Date;
     }>>`
-      SELECT direction, content, created_at
+      SELECT id, direction, content, created_at
       FROM (
         SELECT direction, content, created_at, id, part_index,
           message_occurrence_v1(metadata, created_at) AS occurred_at
@@ -704,6 +708,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
         updated_at: row.summary_updated_at ? row.summary_updated_at.toISOString() : null,
       },
       recent_turns: recent.map((turn) => ({
+        id: turn.id,
         direction: turn.direction,
         content: turn.content,
         created_at: turn.created_at.toISOString(),

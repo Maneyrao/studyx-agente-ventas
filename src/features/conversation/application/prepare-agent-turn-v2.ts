@@ -155,6 +155,7 @@ function decisionFromAuthorizedTurn(input: {
     ? {
         type: 'request_call_now', reason: action.reason,
         ...(input.selected_offering_code ? { course_of_interest: input.selected_offering_code } : {}),
+        ...(input.proposal.call_destination ? { call_destination: input.proposal.call_destination } : {}),
       }
     : action.type === 'send_payment_link'
       ? {

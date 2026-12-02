@@ -72,6 +72,11 @@ const FactKindSchema = z.enum([
   'offering_modality', 'offering_syllabus', 'payment_plan_label', 'payment_plan_price',
 ]);
 const IdentifierSchema = z.string().trim().min(1).max(160);
+const CallDestinationV1Schema = z.object({
+  phone_e164: z.string().regex(/^\+[1-9]\d{7,14}$/u),
+  source_message_id: z.string().uuid(),
+  source_quote: z.string().trim().min(1).max(4_096),
+}).strict();
 const RecordedPriceOnlyBarrierV1Schema = z.union([
   z.object({ status: z.literal('unknown') }).strict(),
   z.object({
@@ -163,6 +168,10 @@ export const AgentAContextV1Schema = z.object({
       id: IdentifierSchema,
       text: z.string().trim().min(1).max(2_000),
     }).strict()).min(1).max(20),
+    call_destination_sources: z.array(z.object({
+      id: z.string().uuid(),
+      text: z.string().trim().min(1).max(2_000),
+    }).strict()).max(20).optional(),
     input_capability: z.object({
       status: z.enum(['understood', 'partially_understood', 'unreadable']),
       unavailable_message_count: z.number().int().min(0).max(20),
@@ -445,7 +454,10 @@ export const AgentAContextV1Schema = z.object({
 
 export const AgentAProposedActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
-  z.object({ type: z.literal('request_call_now'), reason: z.enum(['direct_request', 'accepted_offer']) }).strict(),
+  z.object({
+    type: z.literal('request_call_now'),
+    reason: z.enum(['direct_request', 'accepted_offer']),
+  }).strict(),
   z.object({
     type: z.literal('schedule_price_objection_checkin'),
     reason: z.literal('price_objection'),
@@ -526,6 +538,7 @@ export const AgentATurnProposalV1Schema = z.object({
     call_offer: CallOfferMessageSchema.nullable().optional(),
   }).strict(),
   proposed_action: AgentAProposedActionSchema,
+  call_destination: CallDestinationV1Schema.nullable().optional(),
   // Legacy wire omission stays empty; roles are never inferred from prose or actions.
   course_mentions: z.array(z.object({
     offering_code: IdentifierSchema, role: z.enum(COURSE_MENTION_ROLES_V1),

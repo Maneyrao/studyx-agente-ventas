@@ -22,6 +22,11 @@ const CustomerMessageSchema = z.string().trim().min(1).max(2_000).refine(
   'MODEL_RESPONSE_URL_FORBIDDEN',
 );
 const CallOfferMessageSchema = CustomerMessageSchema;
+const CallDestinationV1Schema = z.object({
+  phone_e164: z.string().regex(/^\+[1-9]\d{7,14}$/u),
+  source_message_id: z.string().uuid(),
+  source_quote: z.string().trim().min(1).max(4_096),
+}).strict();
 
 const AgentAMemorySchema = z.object({
   id: IdentifierSchema,
@@ -72,6 +77,10 @@ export const AgentAContextV1Schema = z.object({
       id: IdentifierSchema,
       text: z.string().trim().min(1).max(2_000),
     }).strict()).min(1).max(20),
+    call_destination_sources: z.array(z.object({
+      id: z.string().uuid(),
+      text: z.string().trim().min(1).max(2_000),
+    }).strict()).max(20).optional(),
     recent_turns: z.array(z.object({
       id: IdentifierSchema,
       direction: z.enum(['inbound', 'outbound']),
@@ -270,7 +279,10 @@ export const AgentAContextV1Schema = z.object({
 
 export const AgentAProposedActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
-  z.object({ type: z.literal('request_call_now'), reason: z.enum(['direct_request', 'accepted_offer']) }).strict(),
+  z.object({
+    type: z.literal('request_call_now'),
+    reason: z.enum(['direct_request', 'accepted_offer']),
+  }).strict(),
   z.object({
     type: z.literal('schedule_price_objection_checkin'),
     reason: z.literal('price_objection'),
@@ -348,6 +360,7 @@ export const AgentATurnProposalV1Schema = z.object({
     call_offer: CallOfferMessageSchema.nullable().optional(),
   }).strict(),
   proposed_action: AgentAProposedActionSchema,
+  call_destination: CallDestinationV1Schema.nullable().optional(),
   course_mentions: z.array(z.object({offering_code:IdentifierSchema,role:z.enum(COURSE_MENTION_ROLES_V1)}).strict()).max(50).default([]),
   confirmed_phone: z.string().regex(/^\+[1-9]\d{7,14}$/u).nullable().optional(),
   profile_updates: z.array(ContactProfileUpdateV1Schema).max(CONTACT_PROFILE_MAX_UPDATES_V1).optional(),
