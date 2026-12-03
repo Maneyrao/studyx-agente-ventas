@@ -8,6 +8,7 @@ import type { CallStatus } from '../domain/call-state';
 import type { PostCallFollowupStore, TerminalCallForFollowup } from '../ports/post-call-followup-store';
 import { synthesizeCallResultTurn } from '../application/synthesize-call-result-turn';
 import { withSerializableTransactionOn } from '@/lib/db/transaction';
+import { copyNamesCourseV1 } from '@/shared/conversation/course-bonus-claim';
 
 const TERMINAL_STATUSES: readonly CallStatus[] = [
   'completed',
@@ -27,6 +28,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       selected_offering_code: string | null; course_name: string | null;
       selected_payment_plan: string | null; failure_code: string | null;
       analysis: PostCallNarrativeContext['analysis'];
+      voice_package: { paid_course: string; bonuses: string[] } | null;
     }>>`
       SELECT
         workspace.display_name AS academy_name,
@@ -36,11 +38,14 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         state.selected_payment_plan,
         CASE WHEN cs.error_code ~ '^[A-Z][A-Z0-9_]{0,127}$' THEN cs.error_code ELSE NULL END AS failure_code,
         CASE WHEN analysis.payload IS NOT NULL THEN jsonb_build_object(
-          'summary', analysis.payload -> 'analysis' ->> 'call_summary',
+          'summary', COALESCE(NULLIF(analysis.payload -> 'analysis' ->> 'notas', ''),
+                              analysis.payload -> 'analysis' ->> 'call_summary'),
           'pending_commitment', analysis.payload -> 'analysis' ->> 'compromiso_pendiente',
-          'principal_objection', analysis.payload -> 'analysis' ->> 'objecion_principal',
+          'principal_objection', COALESCE(analysis.payload -> 'analysis' ->> 'objecion_principal',
+                                          analysis.payload -> 'analysis' ->> 'objecion'),
           'interest_level', analysis.payload -> 'analysis' ->> 'nivel_interes'
-        ) ELSE NULL END AS analysis
+        ) ELSE NULL END AS analysis,
+        voice_package.value AS voice_package
       FROM call_sessions AS cs
       JOIN workspaces AS workspace ON workspace.id = cs.workspace_id AND workspace.status = 'active'
       JOIN workspace_contacts AS wc ON wc.workspace_id = cs.workspace_id
@@ -55,11 +60,43 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         SELECT payload FROM call_events WHERE call_id = cs.id AND event_type = 'analyzed'
         ORDER BY sequence DESC, occurred_at DESC, id DESC LIMIT 1
       ) AS analysis ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT jsonb_build_object(
+          'paid_course', paid.display_name,
+          'bonuses', array_agg(bonus.display_name ORDER BY item.ordinality)
+        ) AS value
+        FROM voice_checkout_packages_v4 AS pack
+        JOIN payments AS payment ON payment.voice_checkout_package_id = pack.id
+          AND payment.workspace_id = pack.workspace_id AND payment.contact_id = pack.contact_id
+          AND payment.source_conversation_id = pack.conversation_id
+          AND payment.status IN ('reserved', 'pending', 'paid')
+        JOIN offerings AS paid ON paid.id = pack.paid_offering_id
+          AND paid.workspace_id = pack.workspace_id AND paid.status = 'active'
+        CROSS JOIN LATERAL unnest(pack.bonus_offering_ids) WITH ORDINALITY AS item(id, ordinality)
+        JOIN offerings AS bonus ON bonus.id = item.id
+          AND bonus.workspace_id = pack.workspace_id AND bonus.status = 'active'
+        WHERE pack.call_id = cs.id AND pack.workspace_id = cs.workspace_id
+          AND pack.contact_id = cs.contact_id AND pack.conversation_id = cs.conversation_id
+          AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions AS retired WHERE retired.payment_id = payment.id)
+        GROUP BY paid.display_name, pack.id, payment.id
+        HAVING count(*) = cardinality(pack.bonus_offering_ids)
+        ORDER BY payment.created_at DESC, payment.id DESC LIMIT 1
+      ) AS voice_package ON TRUE
       WHERE cs.id = ${call.call_id}::uuid AND cs.workspace_id = ${call.workspace_id}::uuid
         AND cs.contact_id = ${call.contact_id}::uuid AND cs.conversation_id = ${call.conversation_id}::uuid
     `;
     const row = rows[0];
     if (!row) throw new Error('FOLLOWUP_CONTEXT_UNRESOLVED');
+    const summary = row.analysis?.summary;
+    const catalog = summary ? await this.db<{ display_name: string }[]>`
+      SELECT DISTINCT display_name FROM offerings
+      WHERE workspace_id = ${call.workspace_id}::uuid AND status = 'active' AND offering_type = 'course'
+      ORDER BY display_name
+    ` : [];
+    const discussedCourses = catalog.filter(({ display_name }) => copyNamesCourseV1(summary!, display_name))
+      .map(({ display_name }) => display_name)
+      .filter((name, _, all) => !all.some((other) => other.length > name.length && copyNamesCourseV1(other, name)))
+      .slice(0, 4);
     const history = await this.db<Array<{ direction: 'inbound' | 'outbound'; text: string }>>`
       SELECT direction, left(content, 2000) AS text FROM messages
       WHERE conversation_id = ${call.conversation_id}::uuid AND contact_id = ${call.contact_id}::uuid
@@ -75,6 +112,9 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       history: history.reverse(),
       call_context: { course_interest: row.course_interest, conversation_summary: row.conversation_summary },
       analysis: row.analysis,
+      ...(row.voice_package || discussedCourses.length >= 2
+        ? { course_recap: { discussed_courses: discussedCourses, verified_package: row.voice_package } }
+        : {}),
       failure_code: row.failure_code,
     };
   }

@@ -954,6 +954,11 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           },
           workspace_slug: workspaceSlug,
           proposal: agentTurnProposal,
+          ...(agentTurnProposal.proposed_action.type === 'request_call_now' ? {
+            live_call_appointment: (await (await import('@/features/calls/adapters/postgres-call-appointments'))
+              .findLiveCallAppointment(db, { turn_id: turn.id, contact_id: turn.contact_id,
+                conversation_id: turn.conversation_id })) !== null,
+          } : {}),
           conversation_only: validatedInput.agent_turn_v2.conversation_only,
           requested_action: validatedInput.agent_turn_v2.requested_action,
           operational_continuity: validatedInput.agent_turn_v2.operational_continuity,

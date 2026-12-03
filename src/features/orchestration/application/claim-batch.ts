@@ -4,6 +4,7 @@ import { computeActionRequirementsV1, type ActionRequirementV1 } from '@/shared/
 import type { ContactProfileContextV1 } from '@/shared/conversation/contact-profile-contract';
 import type { RecordedNegotiationFactsV1 } from '@/shared/conversation/negotiation-facts';
 import { evaluateTurnPolicy, type TurnPolicy } from '../domain/turn-policy';
+import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '../domain/business-context';
 import type { SalesContextState } from '@/features/sales/domain/sales-context';
 import type { ConversationStateV1 } from '@/features/conversation/domain/conversation-pipeline';
@@ -129,6 +130,7 @@ export interface ClaimBatchDependencies {
   ) => Promise<CallIntakeReadinessV1>;
   /** A delivered reply proposed a corrected phone the customer has not confirmed. */
   readonly phoneCorrectionPending?: (input: { latest_message_id: string; call_phone: string }) => Promise<boolean>;
+  readonly liveCallAppointment?: (input: { turn_id: string; conversation_id: string; contact_id: string }) => Promise<boolean>;
   /** Canonical Stripe ledger projection; customer text never supplies it. */
   readonly paymentVerification?: (contactId: string, purchase?: {
     offering_code: string | null;
@@ -1064,10 +1066,15 @@ export async function claimBatch(
         loadConversationSessionConfig().sessionIdleMs,
       )
     : null;
+  const liveAppointment = await deps.liveCallAppointment?.({turn_id: facts.representative_turn_id,
+    conversation_id: claim.conversation_id!, contact_id: facts.contact.id}).catch(() => false) ?? false;
   const currentSalesSignal = classifyBatchSalesSignal(
     batchMessages.map((message) => message.content),
-    { pendingCallReply: effectivePersistedConversationState?.awaiting_reply === 'call_or_chat' },
+    { pendingCallReply: liveAppointment || effectivePersistedConversationState?.awaiting_reply === 'call_or_chat' },
   );
+  const confirmsAppointment = liveAppointment && policy.may_respond && !policy.blocked
+    && salesContext.active_call === null
+    && isLiveAppointmentAcceptance(batchMessages.map((message) => message.content));
   const currentCustomerResumesCommercialFlow = customerResumesCommercialFlowAfterCallV1(
     batchMessages.map((message) => message.content),
   );
@@ -1098,10 +1105,11 @@ export async function claimBatch(
           stage: currentSelection.offering_code === null && !mayInheritPersistedSelection
             ? 'exploring' as const
             : persistedConversationState.stage,
-          call_preference: persistedConversationState.call_preference,
-          call_offer_status: persistedConversationState.call_offer_status,
+          call_preference: confirmsAppointment ? 'call' as const : persistedConversationState.call_preference,
+          call_offer_status: confirmsAppointment ? 'accepted' as const : persistedConversationState.call_offer_status,
           call_offer_count: persistedConversationState.call_offer_count,
-          awaiting_reply: currentSelection.offering_code === null && !mayInheritPersistedSelection
+          awaiting_reply: confirmsAppointment ? 'call_or_chat' as const
+            : currentSelection.offering_code === null && !mayInheritPersistedSelection
             ? 'none' as const
             : persistedConversationState.awaiting_reply,
           payment_link_request: currentSelection.offering_code === null && !mayInheritPersistedSelection
@@ -1114,10 +1122,11 @@ export async function claimBatch(
           selected_offering_code: salesContext.offering_code,
           selected_payment_plan: salesContext.selected_payment_plan,
           stage: salesContext.stage,
-          call_preference: 'unknown' as const,
-          call_offer_status: salesContext.open_call_offer ? 'offered' as const : 'not_offered' as const,
+          call_preference: confirmsAppointment ? 'call' as const : 'unknown' as const,
+          call_offer_status: confirmsAppointment ? 'accepted' as const
+            : salesContext.open_call_offer ? 'offered' as const : 'not_offered' as const,
           call_offer_count: salesContext.open_call_offer ? 1 as const : 0 as const,
-          awaiting_reply: salesContext.open_call_offer ? 'call_or_chat' as const : 'none' as const,
+          awaiting_reply: confirmsAppointment || salesContext.open_call_offer ? 'call_or_chat' as const : 'none' as const,
           payment_link_request: null,
           payment_reported: false,
           version: 0,
@@ -1214,7 +1223,7 @@ export async function claimBatch(
     && salesContext.active_call === null
     && policy.may_respond
     && !policy.blocked;
-  if (resumesCustomerRequestedCall) {
+  if (resumesCustomerRequestedCall || (confirmsAppointment && callIntakeReadiness.status === 'ready')) {
     salesContext = {
       ...salesContext,
       allowed_actions: [...new Set([...salesContext.allowed_actions, 'request_call_now' as const])],

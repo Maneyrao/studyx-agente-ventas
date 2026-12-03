@@ -1,0 +1,88 @@
+import { APPOINTMENT_TEMPLATE_TEXT, appointmentReminderKey, appointmentTemplateConfig } from '../domain/call-appointments';
+import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
+import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
+import type { ComposePostCallFollowup } from '../ports/post-call-followup-composer';
+import type { AppointmentTemplateTarget } from '@/features/messaging/adapters/botpress-appointment-template.channel';
+
+export interface DueCallAppointment {
+  readonly id: string;
+  readonly revision: number;
+  readonly call_id: string;
+  readonly workspace_id: string;
+  readonly contact_id: string;
+  readonly conversation_id: string;
+  readonly destination: string;
+  readonly academy_name: string;
+  readonly contact_name: string | null;
+  readonly reminder_text: string | null;
+  readonly use_template: boolean;
+  readonly user_phone: string;
+  readonly bot_phone_number_id: string;
+}
+
+export interface CallAppointmentReminderStore {
+  expire(): Promise<void>;
+  claimDue(): Promise<DueCallAppointment[]>;
+  prepare(appointment: DueCallAppointment, text: string): Promise<boolean>;
+  finish(appointment: DueCallAppointment, result: { deliveryId: string | null; reason: string | null }): Promise<void>;
+}
+
+/** Never places a call. Only returns a WhatsApp question with one idempotency key per revision. */
+export async function sendCallAppointmentReminders(deps: {
+  store: CallAppointmentReminderStore;
+  compose: ComposePostCallFollowup;
+  sender(destination: string, template?: AppointmentTemplateTarget): ManagedOutboundSender;
+  template?: ReturnType<typeof appointmentTemplateConfig>;
+}): Promise<{ sent: number; blocked: number; retryable: number }> {
+  await deps.store.expire();
+  const work = await deps.store.claimDue();
+  const totals = { sent: 0, blocked: 0, retryable: 0 };
+  await Promise.all(work.map(async (appointment) => {
+    try {
+      const template = appointment.use_template && deps.template?.botPhoneNumberId === appointment.bot_phone_number_id
+        ? { ...deps.template, destination: appointment.destination, userPhone: appointment.user_phone } : undefined;
+      if (appointment.use_template && !template) {
+        await deps.store.finish(appointment, { deliveryId: null, reason: 'APPROVED_WHATSAPP_TEMPLATE_REQUIRED' });
+        totals.blocked += 1;
+        return;
+      }
+      const text = appointment.reminder_text ?? (template ? APPOINTMENT_TEMPLATE_TEXT : await deps.compose({
+        brief: { schema_version: 1, scenario: 'appointment_availability', objective: 'confirm_appointment_availability',
+          payment_state: 'not_applicable', allowed_next_steps: ['continue_chat'] },
+        call: { call_id: appointment.call_id, status: 'completed', result: null,
+          analysis_status: 'completed', disconnection_reason: null },
+        context: {
+          academy_name: appointment.academy_name,
+          customer: { contact_intake: { nombre: appointment.contact_name?.trim().split(/\s+/u)[0] ?? null,
+            apellido: null, correo: null, telefono: null } },
+          selected_course: null, selected_payment_plan: null, history: [],
+          call_context: { course_interest: null, conversation_summary: null }, analysis: null, failure_code: null,
+        },
+      }));
+      const authorizedEgress = buildAuthorizedEgress({ content: text, authorized_urls: [], protected_facts: [] });
+      if (!verifyAuthorizedEgress({content: text, manifest: authorizedEgress}).ok) throw new Error('UNSUPPORTED_REMINDER');
+      if (!await deps.store.prepare(appointment, text)) return;
+      const sent = await deps.sender(appointment.destination, template)({
+        workspaceId: appointment.workspace_id, contactId: appointment.contact_id,
+        conversationId: appointment.conversation_id, text, authorizedEgress,
+        idempotencyKey: appointmentReminderKey(appointment.id, appointment.revision),
+        preferredChannel: 'whatsapp', purpose: 'conversational',
+      });
+      const deliveryId = sent.outcome === 'sent' && sent.channel === 'whatsapp' ? sent.deliveryId : null;
+      if (sent.outcome === 'retryable' && sent.reason
+        && /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|DELIVERY_(?:IN_PROGRESS|LEASE_NOT_ACQUIRED))$/u.test(sent.reason)) {
+        // Confirmed failure/no attempt: keep the lease, immutable copy and key.
+        // An ambiguous provider send is *not* retried blindly.
+        totals.retryable += 1;
+        return;
+      }
+      await deps.store.finish(appointment, { deliveryId, reason: deliveryId ? null : sent.reason ?? 'NOT_SENT' });
+      if (deliveryId) totals.sent += 1;
+      else totals.blocked += 1;
+    } catch {
+      // Leave the bounded lease in place. A retry reuses the first authored text and the same send key.
+      totals.retryable += 1;
+    }
+  }));
+  return totals;
+}

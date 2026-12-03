@@ -309,3 +309,9 @@ Manual, 57 fichas e `indice_para_el_agente.csv`. Es conocimiento para el modelo,
 - Al aceptar o pedir una llamada, se solicitan juntos únicamente nombre, apellido y correo faltantes; el correo debe quedar escrito en WhatsApp. El teléfono del chat es el destino PSTN por defecto y nunca se pide para una llamada común. Un número alternativo explícito se conserva sólo como `call_destination` de esa llamada y no modifica el contacto.
 - Con datos completos, «llámame» prepara la llamada y pregunta una vez si puede atender ahora; el «sí» posterior autoriza `request_call_now`. Sólo una petición explícita de inmediatez como «llámame ahora» permite despachar en ese mismo turno. No se coordinan horarios todavía: si no puede atender, se sigue por chat.
 - Se conservan: no duplicar una llamada activa o pendiente, reintento o chat ante no atendida/buzón/interrupción, causa no inventada ante fallo, consentimiento, idempotencia y máximo técnico vigente.
+
+## Cita posllamada con confirmación (decisión del dueño, 2026-12-03)
+
+- Excepción acotada a «no se coordinan horarios todavía»: B puede proponer volver a llamar y registrar una cita sólo con fecha, hora, zona y aceptación explícita. La agenda no da permiso para marcar. Al llegar la hora, A escribe por WhatsApp con su voz y ofrece seguir por chat. Un recordatorio por revisión de la cita. Fuera de la ventana de WhatsApp, sólo plantilla aprobada del número autorizado.
+- Sólo una confirmación actual y vinculada al recordatorio del mismo chat permite la reserva normal. Silencio, rechazo, chat, cambio de horario, mensaje no enviado o cita vencida no autorizan llamar. Sin cambios de identidad del contacto, promociones, pagos o altas.
+- El resumen posllamada sale aunque no haya cita. Leer el resumen registrado por B, incluyendo el formato legado, y distinguir cursos conversados de un paquete efectivamente verificado. Una etiqueta o nota nunca constituye una cita, un pago ni un beneficio autorizado.

@@ -2,6 +2,12 @@ import type { ContactIntakeV1 } from '@/features/conversation/domain/conversatio
 import type { PostCallFollowupBriefV1 } from '../domain/post-call-followup';
 import type { TerminalCallForFollowup } from './post-call-followup-store';
 
+export interface PostCallCourseRecap {
+  readonly discussed_courses: readonly string[];
+  /** Only a current, call-bound checkout can attest the actual package. */
+  readonly verified_package: { readonly paid_course: string; readonly bonuses: readonly string[] } | null;
+}
+
 /** Durable, scoped data. Provider errors, transcripts and credentials are not part of this port. */
 export interface PostCallNarrativeContext {
   /** Canonical workspace identity, shared with the regular chat context. */
@@ -20,6 +26,7 @@ export interface PostCallNarrativeContext {
     readonly principal_objection: string | null;
     readonly interest_level: string | null;
   } | null;
+  readonly course_recap?: PostCallCourseRecap;
   readonly failure_code: string | null;
 }
 

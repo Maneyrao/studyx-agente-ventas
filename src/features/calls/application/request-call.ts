@@ -4,6 +4,8 @@ import type { DbClient } from '@/lib/db/types';
 import { jsonbParam } from '@/lib/db/json';
 import { CallEventSchema } from '@/lib/contracts/call-event';
 import { evaluateAuthorizedVoiceConsent, evaluateVoiceConsent } from '../domain/call-consent';
+import { consumeCallAppointment, findLiveCallAppointment } from '../adapters/postgres-call-appointments';
+import { isLiveAppointmentAcceptance } from '../domain/call-appointments';
 import {
   hashCallContext,
   inferCallCountryFromPhoneE164,
@@ -232,7 +234,13 @@ export async function reserveCallForDecision(
   if (input.authorized_conversation_move && authorizedIndex < 0) {
     throw new CallRequestRejectedError('CALL_CONFIRMATION_REQUIRED');
   }
-  const verdict = input.authorized_conversation_move
+  const appointmentTexts = input.consent_messages.map((message) => message.content);
+  const liveAppointment = isLiveAppointmentAcceptance(appointmentTexts)
+    ? await findLiveCallAppointment(db, input, true) : null;
+  const verdict = liveAppointment && input.authorized_conversation_move ? {
+    allowed: true as const, mode: input.authorized_conversation_move.mode, offeredByDecisionId: null,
+    sourceIndex: authorizedIndex,
+  } : input.authorized_conversation_move
     ? evaluateAuthorizedVoiceConsent({
         mode: input.authorized_conversation_move.mode,
         sourceIndex: authorizedIndex,
@@ -614,6 +622,8 @@ export async function reserveCallForDecision(
       decode(${payloadHashHex}, 'hex')
     )
   `;
+
+  if (liveAppointment) await consumeCallAppointment(db, liveAppointment);
 
   return { call_id: callId, status: 'requested' };
 }

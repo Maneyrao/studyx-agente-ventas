@@ -113,6 +113,7 @@ export interface RetellOrchestrationStore {
     readonly whenText: string;
     readonly channel: 'llamada' | 'whatsapp';
     readonly reason: string;
+    readonly confirmedByCustomer?: boolean;
   }): Promise<{
     readonly requestId: string;
     readonly scheduledAt: string | null;
@@ -120,6 +121,7 @@ export interface RetellOrchestrationStore {
     readonly whenText: string;
     readonly channel: 'llamada' | 'whatsapp';
     readonly reason: string;
+    readonly executable?: boolean;
   }>;
 }
 
@@ -328,6 +330,7 @@ const ToolArgsSchemas = {
     cuando: z.string().max(512).refine((value) => value.trim().length > 0),
     canal: z.enum(['llamada', 'whatsapp']),
     motivo: z.string().trim().min(1).max(2_048),
+    confirmado_por_cliente: z.literal(true).optional(),
   }).strict(),
 } as const;
 
@@ -838,19 +841,22 @@ async function runOrchestrationTool(
     whenText: args.cuando,
     channel: args.canal,
     reason: args.motivo,
+    ...(args.confirmado_por_cliente ? { confirmedByCustomer: true } : {}),
   });
+  const confirmed = result.executable === true;
   return Response.json({
     ok: true,
     seguimiento: {
-      agendado: result.scheduledAt !== null && !result.needsResolution,
-      confirmado: result.scheduledAt !== null && !result.needsResolution,
+      agendado: confirmed,
+      confirmado: confirmed,
       referencia: result.requestId,
       cuando: result.whenText,
       canal: result.channel,
       motivo: result.reason,
       needs_resolution: result.needsResolution,
-      ...(result.scheduledAt === null ? {} : { programado_para: result.scheduledAt }),
-      ...(result.scheduledAt === null ? {} : { fecha_hora_legible: result.scheduledAt }),
+      ...(confirmed && result.scheduledAt ? {
+        programado_para: result.scheduledAt, fecha_hora_legible: result.scheduledAt,
+      } : args.confirmado_por_cliente ? { motivo_no_confirmado: 'AGENDA_AUTOMATICA_NO_DISPONIBLE' } : {}),
     },
   });
 }

@@ -1,4 +1,5 @@
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
+import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '@/features/orchestration/domain/business-context';
 import type { DecisionV4 } from '@/features/orchestration/domain/decision-v4';
 import type { ProtectedFactRef } from '@/features/orchestration/domain/egress-guard';
@@ -223,6 +224,8 @@ export async function prepareAgentTurnV2(input: {
   readonly proposal: AgentATurnProposalV1;
   /** Retain semantic state while a model continuation cannot execute effects. */
   readonly conversation_only?: boolean;
+  /** Server-verified evidence of the latest appointment reminder, never from the model. */
+  readonly live_call_appointment?: boolean;
   /** Original explicit request, retained only as semantic evidence by a continuation. */
   readonly requested_action?: AgentAProposedActionV1;
   readonly operational_continuity?: 'call_consent_revoked';
@@ -300,7 +303,7 @@ export async function prepareAgentTurnV2(input: {
   const currentCustomerMessages = input.current_customer_messages ?? [];
   const salesSignal = classifyBatchSalesSignal(
     currentCustomerMessages,
-    { pendingCallReply: sessionState.awaiting_reply === 'call_or_chat' },
+    { pendingCallReply: input.live_call_appointment === true || sessionState.awaiting_reply === 'call_or_chat' },
   );
   if (input.operational_continuity === 'call_consent_revoked'
     && (salesSignal.type !== 'call_decline' || input.conversation_only !== true
@@ -317,9 +320,10 @@ export async function prepareAgentTurnV2(input: {
         current_customer_resumes_commercial_flow:
           customerResumesCommercialFlowAfterCallV1(currentCustomerMessages),
       });
-  const awaitingCallAvailability = state.call_preference === 'call'
+  const confirmsLiveAppointment = input.live_call_appointment === true && isLiveAppointmentAcceptance(currentCustomerMessages);
+  const awaitingCallAvailability = confirmsLiveAppointment || (state.call_preference === 'call'
     && state.call_offer_status === 'accepted'
-    && state.awaiting_reply === 'call_or_chat';
+    && state.awaiting_reply === 'call_or_chat');
   const paymentVerification = await deps.payment_verification?.({
     workspace_slug: input.workspace_slug, contact_id: input.turn.contact_id,
     offering_code: state.selected_offering_code, plan_code: state.selected_payment_plan,
@@ -508,7 +512,7 @@ export async function prepareAgentTurnV2(input: {
     || effectiveProposal.move.move === 'request_call'
     || (authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted')
   )) throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_revoked']);
-  if (state.call_offer_status === 'declined' && !currentCallRequest
+  if (state.call_offer_status === 'declined' && !currentCallRequest && !confirmsLiveAppointment
     && authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted') {
     throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_missing']);
   }

@@ -41,6 +41,8 @@ export interface MessageChannel {
   readonly integrationId: string;
   /** Longest text the provider accepts. Both current providers allow 4096. */
   readonly maxTextLength: number;
+  /** Only a sender bound to an approved template, not free-form WhatsApp. */
+  readonly approvedOutsideWindowTemplate?: true;
   sendText(input: SendTextInput): Promise<SendTextResult>;
 }
 

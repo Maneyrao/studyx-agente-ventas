@@ -20,6 +20,35 @@ const prose = 'Lucas, la llamada no llegó a iniciarse. Podemos seguir con Pytho
 function modelResponse(text = prose) { return Response.json({ output_text: JSON.stringify({ schema_version: 1, text }) }); }
 
 describe('Agent A post-call narrative', () => {
+  it('corrects a generic follow-up using the three discussed courses without creating an offer', async () => {
+    const discussed_courses = ['Real Estate', 'Decoración de Interiores', 'Fotografía Profesional'];
+    const recapInput: ComposePostCallFollowupInput = {
+      ...input,
+      brief: { ...input.brief, scenario: 'followup_scheduled' },
+      call: { ...input.call, status: 'completed', result: 'seguimiento_agendado', analysis_status: 'completed' },
+      context: {
+        ...input.context,
+        course_recap: { discussed_courses, verified_package: null },
+        analysis: {
+          summary: 'Próximo paso: enviar resumen por WhatsApp y esperar respuesta.',
+          pending_commitment: null, principal_objection: 'Consultar con la pareja', interest_level: 'alto',
+        },
+      },
+    };
+    const replies = [
+      'Si te quedaron dudas, las vemos por acá.',
+      'Para que lo charles con tu pareja, las opciones que vimos fueron Real Estate, Decoración de Interiores y Fotografía Profesional.',
+    ];
+    const fetch = vi.fn(async () => modelResponse(replies[fetch.mock.calls.length - 1]));
+    const compose = createAgentAPostCallComposer({ environment, fetch });
+    expect(await compose(recapInput)).toBe(replies[1]);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    const unsupported = createAgentAPostCallComposer({
+      environment, fetch: async () => modelResponse('Real Estate, Decoración de Interiores y Fotografía Profesional sin costo.'),
+    });
+    await expect(unsupported(recapInput)).rejects.toThrow('AGENT_A_FOLLOWUP_UNSUPPORTED_PACKAGE');
+  });
+
   it('uses the exact canonical voice and configured identity with actual facts, preserves model prose', async () => {
     let body: Record<string, unknown> | undefined;
     const compose = createAgentAPostCallComposer({ environment, fetch: async (url, options) => {

@@ -1,6 +1,8 @@
 import type postgres from 'postgres';
 import { acceptDirectCourseBonusByVoiceV1 } from '@/features/promotions/application/direct-course-bonus-service';
 import { loadCourseBonusFlowConfig } from '@/features/promotions/application/course-bonus-flow-config';
+import { appointmentTemplateConfig, callAppointmentsEnabled } from '../domain/call-appointments';
+import { loadBotpressManagedMessagingConfig } from '@/lib/config';
 import { cancelOpenCourseBonusOffersForCourseChangeV1, CourseChangeBlockedByPaymentError } from '@/features/promotions/application/commercial-followup-service';
 import {
   buildAuthorizedEgress,
@@ -762,6 +764,65 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     const workspace = await this.workspaceForContact(input.workspaceSlug, input.contactId, input.callId);
     if (!workspace) throw new Error('CONTACT_UNAVAILABLE');
     const scheduledAt = resolveRetellFollowupTimestamp(input.whenText);
+    if (input.confirmedByCustomer && input.channel === 'llamada' && callAppointmentsEnabled()
+      && scheduledAt && loadBotpressManagedMessagingConfig()) {
+      const template = appointmentTemplateConfig();
+      const [appointment] = await this.db<Array<{
+        id: string; scheduled_at: string; when_text: string; reason: string; appointment_state: string;
+      }>>`
+        INSERT INTO retell_followup_requests AS prior (
+          workspace_id, contact_id, call_id, when_text, channel, reason, scheduled_at,
+          needs_resolution, appointment_revision, appointment_state
+        )
+        SELECT ${workspace.id}::uuid, ${input.contactId}::uuid, cs.id, ${input.whenText},
+          'llamada', ${input.reason}, ${scheduledAt}::timestamptz, false, 1, 'planned'
+        FROM call_sessions cs
+        JOIN conversations conv ON conv.id = cs.conversation_id AND conv.contact_id = cs.contact_id
+          AND conv.channel = 'whatsapp' AND conv.status = 'open'
+        JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
+          AND thread.unusable_at IS NULL AND NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL
+        JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id
+          AND binding.workspace_id = cs.workspace_id AND binding.contact_id = cs.contact_id
+        JOIN contact_channel_permissions permission ON permission.contact_id = cs.contact_id
+          AND permission.channel = 'whatsapp' AND permission.consent_status <> 'revoked'
+        WHERE cs.id = ${input.callId}::uuid AND cs.workspace_id = ${workspace.id}::uuid
+          AND ${scheduledAt}::timestamptz > now()
+          AND (${scheduledAt}::timestamptz + interval '2 minutes' < permission.reply_window_expires_at
+            OR binding.bot_phone_number_id = ${template?.botPhoneNumberId ?? null})
+        ON CONFLICT (workspace_id, contact_id, call_id) DO UPDATE SET
+          when_text = EXCLUDED.when_text, channel = 'llamada', reason = EXCLUDED.reason,
+          scheduled_at = EXCLUDED.scheduled_at, needs_resolution = false,
+          appointment_revision = CASE WHEN prior.appointment_state <> 'legacy' AND prior.scheduled_at = EXCLUDED.scheduled_at
+            THEN prior.appointment_revision ELSE prior.appointment_revision + 1 END,
+          appointment_state = CASE WHEN prior.appointment_state <> 'legacy' AND prior.scheduled_at = EXCLUDED.scheduled_at
+            THEN prior.appointment_state ELSE 'planned' END,
+          reminder_text = CASE WHEN prior.scheduled_at = EXCLUDED.scheduled_at THEN prior.reminder_text ELSE NULL END,
+          reminder_uses_template = CASE WHEN prior.scheduled_at = EXCLUDED.scheduled_at THEN prior.reminder_uses_template ELSE NULL END,
+          reminder_delivery_id = CASE WHEN prior.scheduled_at = EXCLUDED.scheduled_at THEN prior.reminder_delivery_id ELSE NULL END,
+          appointment_reason = CASE WHEN prior.scheduled_at = EXCLUDED.scheduled_at THEN prior.appointment_reason ELSE NULL END,
+          updated_at = now()
+        WHERE COALESCE(prior.reminder_lease_until, '-infinity'::timestamptz) <= now()
+          AND prior.appointment_state <> 'reserved'
+        RETURNING id, scheduled_at::text, when_text, reason, appointment_state
+      `;
+      if (appointment) return {
+        requestId: appointment.id, scheduledAt, whenText: appointment.when_text,
+        channel: 'llamada' as const, reason: appointment.reason,
+        needsResolution: !['planned', 'reminded'].includes(appointment.appointment_state),
+        executable: ['planned', 'reminded'].includes(appointment.appointment_state),
+      };
+    }
+    if (input.confirmedByCustomer && callAppointmentsEnabled()) {
+      // A later confirmed channel/time supersedes the previous plan even if
+      // the new follow-up cannot be executed automatically in this environment.
+      await this.db`
+        UPDATE retell_followup_requests SET appointment_state = 'cancelled',
+          appointment_reason = 'REPLACED_WITHOUT_AUTOMATION', updated_at = now()
+        WHERE workspace_id = ${workspace.id}::uuid AND contact_id = ${input.contactId}::uuid
+          AND call_id = ${input.callId}::uuid AND appointment_state IN ('planned', 'reminded')
+          AND (scheduled_at IS DISTINCT FROM ${scheduledAt}::timestamptz OR channel <> ${input.channel})
+      `;
+    }
     const rows = await this.db<Array<{
       id: string;
       scheduled_at: string | null;
@@ -786,10 +847,11 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     return {
       requestId: rows[0].id,
       scheduledAt: rows[0].scheduled_at,
-      needsResolution: rows[0].needs_resolution,
+      needsResolution: rows[0].needs_resolution || input.confirmedByCustomer === true,
       whenText: rows[0].when_text,
       channel: rows[0].channel,
       reason: rows[0].reason,
+      executable: false,
     };
   }
 

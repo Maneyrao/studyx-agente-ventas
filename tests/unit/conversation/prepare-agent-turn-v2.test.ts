@@ -67,6 +67,27 @@ function store(current: ConversationStateV1 | null): ConversationStateStoreV1 {
   };
 }
 
+describe('appointment authority through the normal call path', () => {
+  it.each([
+    { texts: ['sí'], live: true, expected: 'request_call_now' },
+    { texts: ['sí'], live: false, expected: null },
+    { texts: ['sí', 'mejor mañana'], live: true, expected: null },
+    { texts: ['prefiero por chat'], live: true, expected: null },
+  ])('authorizes only a current consent to a live reminder: $texts, $live', async ({ texts, live, expected }) => {
+    const result = await prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      current_customer_messages: texts, live_call_appointment: live, semantic_rejections: 'advisory',
+      proposal: proposal({
+        move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: ['Seguimos con lo que charlamos.'] },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+      }),
+    }, { state_store: store(state()), contact_intake: completeIntake, now: () => Date.parse(index.as_of) });
+    expect(result.decision.business_action?.type ?? null).toBe(expected);
+  });
+});
+
 function proposal(overrides: Partial<AgentATurnProposalV1> = {}): AgentATurnProposalV1 {
   return {
     schema_version: 1,
