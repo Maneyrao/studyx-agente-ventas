@@ -18,9 +18,9 @@ const TECHNICAL_ANNEX = `## Anexo técnico
 `;
 
 describe('Agent A canonical sales prompt authority', () => {
-  it('changes only the owner-approved call section and appends the permitted technical adaptations', () => {
+  it('changes only the owner-approved call and chat follow-up section and appends the permitted technical adaptations', () => {
     // Authority: AGENTS.md, “Autoridad única”, “Adaptaciones técnicas permitidas”
-    // and the owner decision “Regla de llamadas de Gabi (2026-12-02)”.
+    // and the owner decisions on calls (2026-12-02) and scheduled WhatsApp follow-up (2026-12-03).
     const authority = readFileSync(AUTHORITY_PATH, 'utf8');
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
 
@@ -38,10 +38,11 @@ describe('Agent A canonical sales prompt authority', () => {
     expect(behavior.slice(behaviorCallStart, behaviorCallEnd)).toContain(
       'Un «llámame» sin esa inmediatez todavía requiere preguntar si puede atender ahora.',
     );
+    expect(behavior).toContain('Esto no es una cita de llamada ni autoriza a marcar.');
     expect(`## Anexo técnico\n${annex}`).toBe(TECHNICAL_ANNEX);
   });
 
-  it('keeps both generated modules byte-identical to the canonical source at v124', () => {
+  it('keeps both generated modules byte-identical to the canonical source at v126', () => {
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
     const generated = GENERATED_PATHS.map((path) => readFileSync(path, 'utf8'));
 
@@ -50,7 +51,7 @@ describe('Agent A canonical sales prompt authority', () => {
       `export const STUDYX_AGENT_A_CANONICAL_PROMPT = ${JSON.stringify(prompt)} as const;`,
     );
     expect(generated[0]).toContain(
-      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v125' as const;",
+      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v126' as const;",
     );
   });
 
@@ -65,7 +66,7 @@ describe('Agent A canonical sales prompt authority', () => {
   });
 });
 
-describe('Agent A canonical prompt v125 (Gabi manual integration)', () => {
+describe('Agent A canonical prompt v126 (Gabi manual integration)', () => {
   const prompt = readFileSync(PROMPT_PATH, 'utf8');
   const authority = readFileSync(AUTHORITY_PATH, 'utf8');
 
@@ -147,7 +148,7 @@ describe('Agent A canonical prompt v125 (Gabi manual integration)', () => {
 
   it('pins the canonical source in the generator', () => {
     const generator = readFileSync('scripts/generate-agent-a-prompt-module.mjs', 'utf8');
-    expect(generator).toContain('studyx-agent-a-canonical-v125');
+    expect(generator).toContain('studyx-agent-a-canonical-v126');
     expect(generator).toContain(`lineCount !== ${prompt.match(/\n/gu)!.length}`);
   });
 

@@ -573,6 +573,8 @@ function backendCommitTurnRejectionV1(input: {
           if (detailedSubjects.includes('call_consent_revoked')) {
             push('ACTION_NOT_AUTHORIZED', 'request_call_now')
             push('ACTION_NOT_AUTHORIZED', 'call_consent_revoked')
+          } else if (detailedSubjects.includes('chat_followup_not_confirmed')) {
+            push('ACTION_NOT_AUTHORIZED', 'chat_followup_not_confirmed')
           } else if (detailedSubjects.some(subject => subject.startsWith('program_send_not_executed'))) {
             // not_proposed: the material exists and was not sent; the repair may propose it.
             if (detailedSubjects.includes('send_course_program')) push('ACTION_NOT_AUTHORIZED', 'send_course_program')

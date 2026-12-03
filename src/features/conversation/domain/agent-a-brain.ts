@@ -1,3 +1,4 @@
+import type { ChatFollowupCapability, ChatFollowupProposal } from '@/shared/conversation/chat-followup';
 import type { CourseMentionV1 } from '@/shared/conversation/course-mentions';
 import type { CallDestinationV1 } from '@/shared/conversation/call-destination';
 import type { CourseBonusLadderV1 } from '../../../shared/conversation/bonus-ladder';
@@ -138,6 +139,7 @@ export interface AgentAContextV1 {
     }>;
   };
   readonly capabilities: {
+    readonly chat_followup?: ChatFollowupCapability;
     readonly may_reply: boolean;
     readonly may_offer_call: boolean;
     readonly may_request_call_now: boolean;
@@ -238,6 +240,7 @@ export interface AgentATurnProposalV1 {
   readonly proposed_action: AgentAProposedActionV1;
   /** Evidence-backed PSTN destination for this call flow, never contact identity. */
   readonly call_destination?: CallDestinationV1 | null;
+  readonly chat_followup?: ChatFollowupProposal | null;
   /** Model interpretation of the customer confirming the last delivered phone. */
   readonly confirmed_phone?: string | null;
   readonly profile_updates?: readonly ContactProfileUpdateV1[];

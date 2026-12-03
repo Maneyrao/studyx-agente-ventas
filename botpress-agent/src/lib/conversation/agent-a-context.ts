@@ -621,7 +621,7 @@ export function buildAgentAContextV1(
   const currentLogicalMessages = currentLogicalMessagesV1(claimed);
   const currentSalesSignal = classifyBatchSalesSignal(
     currentLogicalMessages.map((message) => message.content),
-    { pendingCallReply: effectiveAwaitingReply === 'call_or_chat' },
+    { pendingCallReply: !claimed.chat_followup?.reply_is_chat_only && effectiveAwaitingReply === 'call_or_chat' },
   );
   const currentCallRequest = currentSalesSignal.type === 'direct_call_request';
   const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(
@@ -674,7 +674,7 @@ export function buildAgentAContextV1(
         telefono: nonBlankOrNull(claimed.contact_intake.telefono),
       }
     : null;
-  const awaitingCallAvailability = effectiveCallPreference === 'call'
+  const awaitingCallAvailability = !claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call'
     && effectiveCallOfferStatus === 'accepted'
     && effectiveAwaitingReply === 'call_or_chat';
   // Once the durable checkpoint was actually asked, a natural reply such as
@@ -703,7 +703,7 @@ export function buildAgentAContextV1(
     ? 'dispatch_authorized' as const
     : callIntentRemainsActive
       && (currentCallRequest
-        || (effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))
+        || (!claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))
       && requiredContactFields.call.length > 0
       ? 'collect_contact_details' as const
       : callIntentRemainsActive && (currentCallRequest || awaitingCallAvailability)
@@ -951,6 +951,7 @@ export function buildAgentAContextV1(
             retention_used: claimed.course_bonus_capability.sales_flow.retention_used,
             promo_expires_at: claimed.course_bonus_capability.sales_flow.promo_expires_at } } }
         : {}),
+      ...(claimed.chat_followup ? { chat_followup: claimed.chat_followup } : {}),
       ...(claimed.course_programs ? { course_programs: claimed.course_programs } : {}),
       intake_status: intakeStatus,
       authorized_payment_plan: selectedPlan,

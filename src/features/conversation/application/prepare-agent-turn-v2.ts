@@ -226,6 +226,7 @@ export async function prepareAgentTurnV2(input: {
   readonly conversation_only?: boolean;
   /** Server-verified evidence of the latest appointment reminder, never from the model. */
   readonly live_call_appointment?: boolean;
+  readonly reply_to_chat_followup?: boolean;
   /** Original explicit request, retained only as semantic evidence by a continuation. */
   readonly requested_action?: AgentAProposedActionV1;
   readonly operational_continuity?: 'call_consent_revoked';
@@ -261,6 +262,7 @@ export async function prepareAgentTurnV2(input: {
   readonly authorized_offering_code: string | null;
   readonly authorized_payment_plan: 'monthly_12' | 'monthly_6' | 'one_time' | null;
   readonly authorized_protected_facts: readonly ProtectedFactRef[];
+  readonly chat_followup: NonNullable<AgentATurnProposalV1['chat_followup']> | null;
   readonly action_rejection: AgentActionRejectionV1 | null;
   readonly discussed_offering_code: string | null;
   readonly commercial_interest_offering_code: string | null;
@@ -303,7 +305,7 @@ export async function prepareAgentTurnV2(input: {
   const currentCustomerMessages = input.current_customer_messages ?? [];
   const salesSignal = classifyBatchSalesSignal(
     currentCustomerMessages,
-    { pendingCallReply: input.live_call_appointment === true || sessionState.awaiting_reply === 'call_or_chat' },
+    { pendingCallReply: !input.reply_to_chat_followup && (input.live_call_appointment === true || sessionState.awaiting_reply === 'call_or_chat') },
   );
   if (input.operational_continuity === 'call_consent_revoked'
     && (salesSignal.type !== 'call_decline' || input.conversation_only !== true
@@ -321,9 +323,9 @@ export async function prepareAgentTurnV2(input: {
           customerResumesCommercialFlowAfterCallV1(currentCustomerMessages),
       });
   const confirmsLiveAppointment = input.live_call_appointment === true && isLiveAppointmentAcceptance(currentCustomerMessages);
-  const awaitingCallAvailability = confirmsLiveAppointment || (state.call_preference === 'call'
+  const awaitingCallAvailability = !input.reply_to_chat_followup && (confirmsLiveAppointment || (state.call_preference === 'call'
     && state.call_offer_status === 'accepted'
-    && state.awaiting_reply === 'call_or_chat');
+    && state.awaiting_reply === 'call_or_chat'));
   const paymentVerification = await deps.payment_verification?.({
     workspace_slug: input.workspace_slug, contact_id: input.turn.contact_id,
     offering_code: state.selected_offering_code, plan_code: state.selected_payment_plan,
@@ -602,6 +604,12 @@ export async function prepareAgentTurnV2(input: {
       !== previousPurchaseCourse;
   const abandonsCourseBonusOffer = authority.action.type !== 'accept_promotion'
     && explicitlySelectsAnotherCourse;
+  const chatFollowup = effectiveProposal.chat_followup ?? null;
+  if (chatFollowup && (input.conversation_only || actionRejection
+    || authority.action.type !== 'none' || effectiveProposal.proposed_action.type !== 'none'
+    || effectiveProposal.response.call_offer)) {
+    throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['chat_followup_not_confirmed']);
+  }
   return {
     decision,
     response_messages: authority.response_messages,
@@ -620,6 +628,8 @@ export async function prepareAgentTurnV2(input: {
       }),
       ...catalogFacts,
     ]),
+    // This adjunct may not survive conversational recovery or a rejected action.
+    chat_followup: input.conversation_only ? null : chatFollowup,
     action_rejection: actionRejection,
     discussed_offering_code: authority.discussed_offering_code,
     commercial_interest_offering_code: commercialInterestOfferingCode,

@@ -104,6 +104,43 @@ const completeIntake = async () => ({
   nombre: 'Matía', apellido: 'Damonte', correo: 'matia@example.test', telefono: '+5491112345678',
 });
 
+describe('chat follow-up does not borrow call consent', () => {
+  const turn = { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact };
+  const at = '2026-09-02T20:00:00Z';
+  const chat = {
+    type: 'request' as const, scheduled_at: at, topic: 'Revisar el temario',
+    source_message_id: ids.turn, source_quote: 'Escríbeme a las cinco',
+  };
+  const base = { turn, workspace_slug: 'studyx', business_context: business, catalog_index: index, semantic_rejections: 'advisory' as const };
+  const awaitingCall = state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' });
+  const deps = { state_store: store(awaitingCall), contact_intake: completeIntake, now: () => Date.parse(index.as_of) };
+
+  it.each([['sí', null], ['llámame ahora', 'request_call_now']] as const)(
+    'does not use old phone consent when answering a delivered chat follow-up: %s', async (text, expected) => {
+      const result = await prepareAgentTurnV2({
+        ...base, current_customer_messages: [text], reply_to_chat_followup: true,
+        proposal: proposal({
+          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+          response: { messages: ['Seguimos con el temario.'] },
+          proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        }),
+      }, deps);
+      expect(result.decision.business_action?.type ?? null).toBe(expected);
+    },
+  );
+
+  it('never silently drops the side effect but retains the promise in conversational recovery', async () => {
+    const input = {
+      ...base, current_customer_messages: [chat.source_quote],
+      proposal: proposal({ response: { messages: ['Te escribo por acá a las cinco.'] }, chat_followup: chat }),
+    };
+    expect((await prepareAgentTurnV2(input, deps)).chat_followup).toEqual(chat);
+    await expect(prepareAgentTurnV2({ ...input, conversation_only: true }, deps)).rejects.toMatchObject({
+      reasons: ['ACTION_NOT_AUTHORIZED'], rejectionSubjects: ['chat_followup_not_confirmed'],
+    });
+  });
+});
+
 describe('prepareAgentTurnV2', () => {
   it.each(['current','history'] as const)('accepts the server-derived paid mention without persisting a purchase selection: %s',async source=>{
     const result=await prepareAgentTurnV2({

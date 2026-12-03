@@ -32,7 +32,7 @@ export type ManagedOutboundSender = (
  * channels.
  */
 export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?: string,
-  appointmentTemplate?: AppointmentTemplateTarget): ManagedOutboundSender {
+  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false): ManagedOutboundSender {
   const botpress = loadBotpressManagedMessagingConfig();
   const messaging = botpress ? null : loadMessagingChannelsConfig();
   const channels: Partial<Record<MessagingChannelName, MessageChannel>> = {};
@@ -50,7 +50,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
     channels.whatsapp = appointmentTemplate
       ? new BotpressAppointmentTemplateChannel(managed, appointmentTemplate)
       : new BotpressManagedChannel(managed, 'whatsapp');
-    if (!appointmentTemplate) channels.telegram = new BotpressManagedChannel(managed, 'telegram');
+    if (!appointmentTemplate && !whatsappOnly) channels.telegram = new BotpressManagedChannel(managed, 'telegram');
   } else {
     if (messaging?.whatsapp) {
       channels.whatsapp = new WhatsAppCloudChannel({
@@ -58,7 +58,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
         timeoutMs: messaging.whatsapp.requestTimeoutMs,
       });
     }
-    if (messaging?.telegram) {
+    if (messaging?.telegram && !whatsappOnly) {
       channels.telegram = new TelegramMessageChannel(
         new TelegramBotApiClient({
           token: messaging.telegram.botToken,

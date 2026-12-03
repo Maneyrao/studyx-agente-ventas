@@ -1,3 +1,4 @@
+import { chatFollowupsEnabled } from '@/shared/conversation/chat-followup';
 import { loadContactProfileContextV1 } from '@/lib/repositories/contact-profile-context.repository';
 import { callAppointmentsEnabled } from '@/features/calls/domain/call-appointments';
 import { NextRequest, NextResponse } from 'next/server';
@@ -144,6 +145,12 @@ export async function POST(
       {
         store: orchestrationStore,
         contactProfileContext: loadContactProfileContextV1,
+        ...(chatFollowupsEnabled() ? { chatFollowup: async (turn) => {
+          const [{ loadChatFollowupCapability }, { sql }] = await Promise.all([
+            import('@/features/conversation/adapters/postgres-chat-followups'), import('@/lib/db/orchestrator'),
+          ]);
+          return loadChatFollowupCapability(sql, { ...turn, workspace_slug: workspaceSlug });
+        } } : {}),
         ...(callAppointmentsEnabled() ? { liveCallAppointment: async (turn) => {
           const [{ findLiveCallAppointment }, { sql }] = await Promise.all([
             import('@/features/calls/adapters/postgres-call-appointments'), import('@/lib/db/orchestrator'),

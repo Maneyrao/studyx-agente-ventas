@@ -120,6 +120,7 @@ const DEEPSEEK_PROPOSAL_ROOT_FIELDS = new Set([
   'confidence',
   'response',
   'proposed_action',
+  'chat_followup',
   'course_mentions',
   'confirmed_phone',
   'profile_updates',
@@ -786,9 +787,29 @@ function proposalJsonSchema(context: AgentAContextV1, conversationOnly = false):
   if (conversationOnly) {
     proposedAction.anyOf = [closedObject({ type: { type: 'string', enum: ['none'] } })];
   }
+  const chatEvidence = {
+    source_message_id: { type: 'string', format: 'uuid' },
+    source_quote: { type: 'string', minLength: 1, maxLength: 4096 },
+  };
+  const chatSlot = {
+    scheduled_at: { type: 'string', format: 'date-time' },
+    topic: { type: 'string', minLength: 1, maxLength: 280 },
+  };
+  const chatType = (type: string) => ({ type: 'string', enum: [type] });
+  const chatFollowup = context.capabilities.chat_followup;
   return closedObject({
     schema_version: { type: 'integer', enum: [1] },
     move,
+    ...(chatFollowup && !conversationOnly ? { chat_followup: { anyOf: [
+      { type: 'null' },
+      closedObject({ type: chatType('offer'), ...chatSlot,
+        offer_message: { type: 'string', minLength: 1, maxLength: 2000 } }),
+      ...(chatFollowup.pending_offer ? [closedObject({ type: chatType('accept'),
+        offer_id: { type: 'string', enum: [chatFollowup.pending_offer.id] }, ...chatEvidence })] : []),
+      closedObject({ type: chatType('request'), ...chatSlot, ...chatEvidence }),
+      ...(chatFollowup.pending_offer || chatFollowup.scheduled_at
+        ? [closedObject({ type: chatType('cancel'), ...chatEvidence })] : []),
+    ] } } : {}),
     response: closedObject({
       messages: {
         type: 'array',
@@ -1064,6 +1085,13 @@ function normalizeStrictProposal(value: unknown, context: AgentAContextV1): unkn
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
   const proposal = value as Record<string, unknown>;
   const normalizedProposal = { ...proposal };
+  if (!context.capabilities.chat_followup) delete normalizedProposal.chat_followup;
+  else if (proposal.chat_followup && typeof proposal.chat_followup === 'object' && !Array.isArray(proposal.chat_followup)) {
+    const followup = proposal.chat_followup as Record<string, unknown>;
+    if (followup.type === 'offer' && typeof followup.offer_message === 'string') {
+      normalizedProposal.chat_followup = { ...followup, offer_message: normalizeCustomerFacingSpanishV1(followup.offer_message) };
+    }
+  }
   if (typeof proposal.confirmed_phone === 'string') {
     // Presentation separators do not change the asserted number. Preserve
     // every digit and let the canonical schema reject local/ambiguous values.

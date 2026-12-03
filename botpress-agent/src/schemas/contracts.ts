@@ -1,4 +1,4 @@
-import { ContactProfileContextV1Schema, RecordedNegotiationFactsV1Schema, CourseBonusLadderV1Schema, SalesProfileMemoriesV1Schema, ClaimFichaV1Schema } from './agent-a-brain'
+import { ChatFollowupCapabilitySchema, ContactProfileContextV1Schema, RecordedNegotiationFactsV1Schema, CourseBonusLadderV1Schema, SalesProfileMemoriesV1Schema, ClaimFichaV1Schema } from './agent-a-brain'
 import { z } from '@botpress/runtime'
 import { ConversationPipelineCommitV1Schema } from './conversation-pipeline'
 import { AgentATurnCommitV2Schema } from './agent-turn-v2'
@@ -693,6 +693,7 @@ export const ClaimedTurnSchema = z.object({
     candidate_offering_codes: z.array(z.string()).max(10).optional(),
   }).strict().optional(),
   catalog_fichas: z.array(ClaimFichaV1Schema).max(9).optional(),
+  chat_followup: ChatFollowupCapabilitySchema.optional(),
   course_programs: z.object({
     available_offering_codes: z.array(z.string().min(1).max(160)).max(60),
     sent_offering_codes: z.array(z.string().min(1).max(160)).max(60),

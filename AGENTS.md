@@ -315,3 +315,9 @@ Manual, 57 fichas e `indice_para_el_agente.csv`. Es conocimiento para el modelo,
 - Excepción acotada a «no se coordinan horarios todavía»: B puede proponer volver a llamar y registrar una cita sólo con fecha, hora, zona y aceptación explícita. La agenda no da permiso para marcar. Al llegar la hora, A escribe por WhatsApp con su voz y ofrece seguir por chat. Un recordatorio por revisión de la cita. Fuera de la ventana de WhatsApp, sólo plantilla aprobada del número autorizado.
 - Sólo una confirmación actual y vinculada al recordatorio del mismo chat permite la reserva normal. Silencio, rechazo, chat, cambio de horario, mensaje no enviado o cita vencida no autorizan llamar. Sin cambios de identidad del contacto, promociones, pagos o altas.
 - El resumen posllamada sale aunque no haya cita, **sólo si B se comprometió explícitamente a enviarlo** y registró `enviar_resumen_whatsapp=true` en `registrar_resultado` para esa llamada. Sin ese permiso, seguir con el mensaje posllamada habitual, sin mandar de oficio el pack. Leer el resumen registrado por B, incluyendo el formato legado, y distinguir cursos conversados de un paquete efectivamente verificado. Una etiqueta o nota nunca constituye esa autorización, una cita, un pago ni un beneficio autorizado.
+
+
+## Seguimiento acordado por chat (decisión del dueño, 2026-12-03)
+
+- Emma puede sugerir retomar por WhatsApp cuando le sirva al cliente en cualquier fase, sin obligar una nueva etapa. Agenda sólo ante una aceptación explícita del horario en el chat o un pedido explícito de escribir en un horario resoluble. No confirma una cita sin guardar el acuerdo junto con la respuesta.
+- A la hora acordada retoma el tema con sus propias palabras, una sola vez, en el mismo chat y dentro de la ventana abierta por el último WhatsApp entrante. No dispara, autoriza ni promete llamadas. No usa plantillas ni otro canal. Se conservan opt-out y los flujos de venta existentes.

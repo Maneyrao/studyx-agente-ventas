@@ -1,3 +1,4 @@
+import type { ChatFollowupCapability } from '@/shared/conversation/chat-followup';
 import { resolveCatalogFromSnapshot, latestAgentTurnMessages, deriveCourseSelection, activeSessionRecentTurns,
   currentFactualCourseReferencesV1, deriveCourseFamilyOfferingsV1 } from '../domain/course-focus';
 import { computeActionRequirementsV1, type ActionRequirementV1 } from '@/shared/conversation/action-requirements';
@@ -130,6 +131,7 @@ export interface ClaimBatchDependencies {
   ) => Promise<CallIntakeReadinessV1>;
   /** A delivered reply proposed a corrected phone the customer has not confirmed. */
   readonly phoneCorrectionPending?: (input: { latest_message_id: string; call_phone: string }) => Promise<boolean>;
+  readonly chatFollowup?: (input: { turn_id: string; conversation_id: string; contact_id: string }) => Promise<ChatFollowupCapability | null>;
   readonly liveCallAppointment?: (input: { turn_id: string; conversation_id: string; contact_id: string }) => Promise<boolean>;
   /** Canonical Stripe ledger projection; customer text never supplies it. */
   readonly paymentVerification?: (contactId: string, purchase?: {
@@ -240,6 +242,7 @@ export interface ClaimedTurn {
   readonly contact_profile?: ContactProfileContextV1 | null;
   readonly payment_verification: PaymentVerificationV1 | null;
   readonly course_bonus_capability?: CourseBonusCapabilityV1 | null;
+  readonly chat_followup?: ChatFollowupCapability;
   readonly course_programs?: { readonly available_offering_codes: readonly string[]; readonly sent_offering_codes: readonly string[] };
   readonly negotiation_facts?: RecordedNegotiationFactsV1 | null;
   /** Persisted commercial memories (latest per type/key), each with its source quote. */
@@ -1066,13 +1069,18 @@ export async function claimBatch(
         loadConversationSessionConfig().sessionIdleMs,
       )
     : null;
-  const liveAppointment = await deps.liveCallAppointment?.({turn_id: facts.representative_turn_id,
-    conversation_id: claim.conversation_id!, contact_id: facts.contact.id}).catch(() => false) ?? false;
+  const appointmentScope = { turn_id: facts.representative_turn_id,
+    conversation_id: claim.conversation_id!, contact_id: facts.contact.id };
+  const [liveAppointment, chatFollowup] = await Promise.all([
+    deps.liveCallAppointment?.(appointmentScope).catch(() => false) ?? false,
+    policy.may_respond && !policy.blocked
+      ? deps.chatFollowup?.(appointmentScope).catch(() => null) ?? null : null,
+  ]);
   const currentSalesSignal = classifyBatchSalesSignal(
     batchMessages.map((message) => message.content),
-    { pendingCallReply: liveAppointment || effectivePersistedConversationState?.awaiting_reply === 'call_or_chat' },
+    { pendingCallReply: !chatFollowup?.reply_is_chat_only && (liveAppointment || effectivePersistedConversationState?.awaiting_reply === 'call_or_chat') },
   );
-  const confirmsAppointment = liveAppointment && policy.may_respond && !policy.blocked
+  const confirmsAppointment = liveAppointment && !chatFollowup?.reply_is_chat_only && policy.may_respond && !policy.blocked
     && salesContext.active_call === null
     && isLiveAppointmentAcceptance(batchMessages.map((message) => message.content));
   const currentCustomerResumesCommercialFlow = customerResumesCommercialFlowAfterCallV1(
@@ -1271,6 +1279,7 @@ export async function claimBatch(
     payment_verification: paymentVerification,
     course_bonus_capability: courseBonusCapability,
     ...(courseProgramsCapability ? { course_programs: courseProgramsCapability } : {}),
+    ...(chatFollowup ? { chat_followup: chatFollowup } : {}),
     negotiation_facts: negotiationFacts,
     sales_profile: salesProfile,
     action_requirements: computeActionRequirementsV1({

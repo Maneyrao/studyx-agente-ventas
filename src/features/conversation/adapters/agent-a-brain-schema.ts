@@ -1,3 +1,4 @@
+import { CHAT_FOLLOWUP_TOPIC_MAX } from '@/shared/conversation/chat-followup';
 import { COURSE_MENTION_ROLES_V1 } from '@/shared/conversation/course-mentions';
 import { z } from 'zod';
 import { TurnRejectionV1Schema } from './turn-rejection-schema';
@@ -13,6 +14,34 @@ import {
   CONTACT_PROFILE_MAX_REQUESTS_V1,
   CONTACT_PROFILE_MAX_UPDATES_V1,
 } from '../../../shared/conversation/contact-profile-contract';
+
+const ChatFollowupTimeSchema = z.string().datetime({ offset: true });
+export const ChatFollowupCapabilitySchema = z.object({
+  now: ChatFollowupTimeSchema,
+  before: ChatFollowupTimeSchema,
+  pending_offer: z.object({
+    id: z.string().uuid(),
+    scheduled_at: ChatFollowupTimeSchema,
+    topic: z.string().min(1).max(CHAT_FOLLOWUP_TOPIC_MAX),
+  }).strict().nullable(),
+  scheduled_at: ChatFollowupTimeSchema.nullable(),
+  reply_is_chat_only: z.boolean(),
+}).strict();
+const chatFollowupEvidence = {
+  source_message_id: z.string().uuid(),
+  source_quote: z.string().trim().min(1).max(4096),
+};
+const chatFollowupTimeAndTopic = {
+  scheduled_at: ChatFollowupTimeSchema,
+  topic: z.string().trim().min(1).max(CHAT_FOLLOWUP_TOPIC_MAX),
+};
+const ChatFollowupProposalSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('offer'), ...chatFollowupTimeAndTopic,
+    offer_message: z.string().trim().min(1).max(2000) }).strict(),
+  z.object({ type: z.literal('accept'), offer_id: z.string().uuid(), ...chatFollowupEvidence }).strict(),
+  z.object({ type: z.literal('request'), ...chatFollowupTimeAndTopic, ...chatFollowupEvidence }).strict(),
+  z.object({ type: z.literal('cancel'), ...chatFollowupEvidence }).strict(),
+]);
 
 const PaymentPlanSchema = z.enum(['monthly_12', 'monthly_6', 'one_time']);
 const MemoryTypeSchema = z.enum(AGENT_A_MEMORY_TYPES_V1);
@@ -216,6 +245,7 @@ export const AgentAContextV1Schema = z.object({
     may_present_payment_options: z.boolean(),
     may_send_payment_link: z.boolean(),
     authorized_payment_plan: PaymentPlanSchema.nullable(),
+    chat_followup: ChatFollowupCapabilitySchema.optional(),
     course_programs: z.object({
       available_offering_codes: z.array(IdentifierSchema).max(60),
       sent_offering_codes: z.array(IdentifierSchema).max(60),
@@ -361,6 +391,7 @@ export const AgentATurnProposalV1Schema = z.object({
   }).strict(),
   proposed_action: AgentAProposedActionSchema,
   call_destination: CallDestinationV1Schema.nullable().optional(),
+  chat_followup: ChatFollowupProposalSchema.nullable().optional(),
   course_mentions: z.array(z.object({offering_code:IdentifierSchema,role:z.enum(COURSE_MENTION_ROLES_V1)}).strict()).max(50).default([]),
   confirmed_phone: z.string().regex(/^\+[1-9]\d{7,14}$/u).nullable().optional(),
   profile_updates: z.array(ContactProfileUpdateV1Schema).max(CONTACT_PROFILE_MAX_UPDATES_V1).optional(),

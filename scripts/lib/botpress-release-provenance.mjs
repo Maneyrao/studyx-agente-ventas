@@ -3,7 +3,7 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 
-// Last reviewed commit that changed deployable code (brain v217, prompt v125,
+// Last reviewed commit that changed deployable code (brain v218, prompt v126,
 // owner-only WhatsApp typing presence with bounded start/stop, natural
 // multipart cadence, the active StudyX WhatsApp release destination, and the
 // 2026-11-10 course switch / checkout revision / effect-rejection fixes, and the
@@ -25,8 +25,8 @@ import ts from 'typescript';
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
 export const BOT_RELEASE_BASE_SHA = '6301f083a20c13c19254e676441ae712de0c4ec6';
-export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v217';
-export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v125';
+export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v218';
+export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v126';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
 export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
   'botpress-agent/src/lib/observability/persist-turn-evidence.ts',
@@ -35,7 +35,7 @@ export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
 ]);
 const REVIEWED_SOURCE_HASHES = Object.freeze({
   [BOT_RELEASE_SOURCE_PATHS[0]]: 'c1a85e1d95000cd56f885e02d3cf900d7900ea5102b08ed51910500387c2de93',
-  [BOT_RELEASE_SOURCE_PATHS[1]]: '85ce4fb652a70a9ee81ddcb59d4558aef17bce701d9cf5127e725f84e4414206',
+  [BOT_RELEASE_SOURCE_PATHS[1]]: '391385794d340ef0e25bc3264be971b0e90c9ded25e744b06e4cb735fa5e12a9',
   [BOT_RELEASE_SOURCE_PATHS[2]]: '77809dcfbf8e605affe2eeb746f56bcf5ce91ca07ef05726ec5fe20111c07fd2',
 });
 // Paths that may change after the pinned base without altering what is deployed.
