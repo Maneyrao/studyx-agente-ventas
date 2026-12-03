@@ -3,6 +3,7 @@ import type { PostCallFollowupBriefV1 } from '../domain/post-call-followup';
 import type { TerminalCallForFollowup } from './post-call-followup-store';
 
 export interface PostCallCourseRecap {
+  readonly commitment: 'send_whatsapp_summary';
   readonly discussed_courses: readonly string[];
   /** Only a current, call-bound checkout can attest the actual package. */
   readonly verified_package: { readonly paid_course: string; readonly bonuses: readonly string[] } | null;

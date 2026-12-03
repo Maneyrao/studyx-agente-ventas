@@ -50,12 +50,11 @@ function outputText(payload: unknown): string | null {
 
 function recapCourseNames(input: ComposePostCallFollowupInput): readonly string[] {
   const recap = input.context.course_recap;
-  if (!recap || input.call.status !== 'completed') return [];
-  if (recap.verified_package && ['followup_scheduled', 'payment_pending'].includes(input.brief.scenario)) {
+  if (recap?.commitment !== 'send_whatsapp_summary' || input.call.status !== 'completed') return [];
+  if (recap.verified_package) {
     return [recap.verified_package.paid_course, ...recap.verified_package.bonuses];
   }
-  return input.brief.scenario === 'followup_scheduled' || input.call.result === 'no_es_buen_momento'
-    ? recap.discussed_courses : [];
+  return recap.discussed_courses;
 }
 
 function validateNarrative(payload: unknown, input: ComposePostCallFollowupInput): string {
@@ -138,7 +137,7 @@ brief.scenario is a routing label, not evidence of the cause. context.failure_co
 Missing analysis is unknown, and only brief.payment_state=verified proves payment. No URLs or internal failure codes.
 Use the selected course, intake and conversation history for continuity; ask only if useful and preserve the customer's intent.
 Followup_scheduled is a recorded outcome label, not appointment evidence. Never assert a future contact or time from that label or from free-text notes alone.
-When course_recap applies to the followup, give the recap in this message, not a promise to send it later. Use the frame of what you discussed, not a fresh sales offer, availability claim, price quote or link. Name every required course by its canonical name: the paid course and all bonuses in verified_package, or all discussed_courses in followup_scheduled or no_es_buen_momento when no package is verified. Only a verified_package authorizes saying its specific bonus courses are included. Otherwise say these are the options discussed, without saying there is an approved promo or a discount. If they want to consult somebody, recap what will help them decide without treating that as a sale or an appointment.
+Only course_recap.commitment=send_whatsapp_summary on a completed call authorizes delivering a promised WhatsApp recap. Without it, do the ordinary post-call follow-up without summarizing the call or listing a pack, even if the history or notes mention courses. With it, give the recap in this message, not a promise to send it later. Use what was discussed, not a fresh sales offer, availability claim, price quote or link. Name the paid course and all bonuses in verified_package, or all discussed_courses when there is no verified package. Only a verified_package authorizes saying its specific bonus courses are included. Otherwise say these are the options discussed, not an approved promo or a discount. If they want to consult somebody, recap what will help them decide without treating that as a sale or an appointment.
 Return only {"schema_version":1,"text":"your complete message"}; this narrative contract replaces the turn-proposal output contract for this invocation.
 <canonical_sales_behavior version="${STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION}">
 ${canonical}</canonical_sales_behavior>`;

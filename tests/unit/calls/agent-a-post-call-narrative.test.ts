@@ -28,7 +28,7 @@ describe('Agent A post-call narrative', () => {
       call: { ...input.call, status: 'completed', result: 'seguimiento_agendado', analysis_status: 'completed' },
       context: {
         ...input.context,
-        course_recap: { discussed_courses, verified_package: null },
+        course_recap: { commitment: 'send_whatsapp_summary', discussed_courses, verified_package: null },
         analysis: {
           summary: 'Próximo paso: enviar resumen por WhatsApp y esperar respuesta.',
           pending_commitment: null, principal_objection: 'Consultar con la pareja', interest_level: 'alto',

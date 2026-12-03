@@ -28,6 +28,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       selected_offering_code: string | null; course_name: string | null;
       selected_payment_plan: string | null; failure_code: string | null;
       analysis: PostCallNarrativeContext['analysis'];
+      recap_committed: boolean;
       voice_package: { paid_course: string; bonuses: string[] } | null;
     }>>`
       SELECT
@@ -45,6 +46,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
                                           analysis.payload -> 'analysis' ->> 'objecion'),
           'interest_level', analysis.payload -> 'analysis' ->> 'nivel_interes'
         ) ELSE NULL END AS analysis,
+        COALESCE(analysis.recap_committed, false) AS recap_committed,
         voice_package.value AS voice_package
       FROM call_sessions AS cs
       JOIN workspaces AS workspace ON workspace.id = cs.workspace_id AND workspace.status = 'active'
@@ -57,8 +59,13 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         ON offering.workspace_id = cs.workspace_id AND offering.code = state.selected_offering_code
         AND offering.status = 'active'
       LEFT JOIN LATERAL (
-        SELECT payload FROM call_events WHERE call_id = cs.id AND event_type = 'analyzed'
-        ORDER BY sequence DESC, occurred_at DESC, id DESC LIMIT 1
+        SELECT payload, COALESCE(
+          event_id = 'retell:tool:call_analyzed:' || cs.provider_call_id
+          AND payload #> '{analysis,enviar_resumen_whatsapp}' = 'true'::jsonb,
+          false
+        ) AS recap_committed
+        FROM call_events WHERE call_id = cs.id AND event_type = 'analyzed'
+        ORDER BY recap_committed DESC, sequence DESC, occurred_at DESC, id DESC LIMIT 1
       ) AS analysis ON TRUE
       LEFT JOIN LATERAL (
         SELECT jsonb_build_object(
@@ -81,19 +88,19 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         GROUP BY paid.display_name, pack.id, payment.id
         HAVING count(*) = cardinality(pack.bonus_offering_ids)
         ORDER BY payment.created_at DESC, payment.id DESC LIMIT 1
-      ) AS voice_package ON TRUE
+      ) AS voice_package ON analysis.recap_committed IS TRUE
       WHERE cs.id = ${call.call_id}::uuid AND cs.workspace_id = ${call.workspace_id}::uuid
         AND cs.contact_id = ${call.contact_id}::uuid AND cs.conversation_id = ${call.conversation_id}::uuid
     `;
     const row = rows[0];
     if (!row) throw new Error('FOLLOWUP_CONTEXT_UNRESOLVED');
-    const summary = row.analysis?.summary;
+    const summary = [row.analysis?.summary, row.analysis?.pending_commitment].filter(Boolean).join('\n');
     const catalog = summary ? await this.db<{ display_name: string }[]>`
       SELECT DISTINCT display_name FROM offerings
       WHERE workspace_id = ${call.workspace_id}::uuid AND status = 'active' AND offering_type = 'course'
       ORDER BY display_name
     ` : [];
-    const discussedCourses = catalog.filter(({ display_name }) => copyNamesCourseV1(summary!, display_name))
+    const discussedCourses = catalog.filter(({ display_name }) => copyNamesCourseV1(summary, display_name))
       .map(({ display_name }) => display_name)
       .filter((name, _, all) => !all.some((other) => other.length > name.length && copyNamesCourseV1(other, name)))
       .slice(0, 4);
@@ -111,9 +118,13 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       selected_payment_plan: row.selected_payment_plan,
       history: history.reverse(),
       call_context: { course_interest: row.course_interest, conversation_summary: row.conversation_summary },
-      analysis: row.analysis,
-      ...(row.voice_package || discussedCourses.length >= 2
-        ? { course_recap: { discussed_courses: discussedCourses, verified_package: row.voice_package } }
+      // Keep normal call context, but do not give the ordinary message a raw
+      // multi-course recap that it could replay without the voice commitment.
+      analysis: !row.recap_committed && row.analysis && discussedCourses.length > 1
+        ? { ...row.analysis, summary: null, pending_commitment: null } : row.analysis,
+      ...(row.recap_committed && call.status === 'completed'
+        ? { course_recap: { commitment: 'send_whatsapp_summary' as const,
+          discussed_courses: discussedCourses, verified_package: row.voice_package } }
         : {}),
       failure_code: row.failure_code,
     };

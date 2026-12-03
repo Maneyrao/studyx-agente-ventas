@@ -188,7 +188,7 @@ const PromotionCodeSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/
 const PromotionalCoursesSchema = z.array(CourseTextSchema).max(3);
 const RETELL_NON_ANALYSIS_RESULT_KEYS = new Set([
   'resultado', 'resumen', 'objeciones', 'proximo_paso', 'nivel_interes', 'curso',
-  'curso_seleccionado', 'plan_code', 'cursos_promocionales',
+  'curso_seleccionado', 'plan_code', 'cursos_promocionales', 'enviar_resumen_whatsapp',
 ]);
 
 function hasRetellExtendedResultFields(value: Record<string, unknown>): boolean {
@@ -265,6 +265,7 @@ const ToolArgsSchemas = {
     pidio_no_contactar: z.boolean().optional(),
     pregunto_si_es_ia: z.boolean().optional(),
     compromiso_pendiente: z.string().trim().min(1).max(1_024).optional(),
+    enviar_resumen_whatsapp: z.boolean().optional(),
     curso_seleccionado: CourseTextSchema.optional(),
     plan_code: z.string().trim().min(1).max(64).optional(),
     cursos_promocionales: PromotionalCoursesSchema.optional(),
@@ -699,6 +700,7 @@ async function recordResult(
         nivel_interes: args.nivel_interes === 'nulo' ? null : (args.nivel_interes ?? null),
         objecion: args.objeciones?.join(', ') ?? null,
         notas: notes,
+        ...(args.enviar_resumen_whatsapp === true ? { enviar_resumen_whatsapp: true as const } : {}),
         ...(extended ? {
           resultado: args.resultado,
           ...(args.call_summary === undefined ? {} : { call_summary: args.call_summary }),
