@@ -21,10 +21,10 @@ import ts from 'typescript';
 // the 2026-12-02 explicit one-call PSTN destination override, and the
 // 2026-12-02 owner-approved call invitation and availability policy, including
 // consistent post-checkpoint authorization and provider-only continuity, plus
-// voice-to-WhatsApp recap consent and appointment confirmation).
+// voice-to-WhatsApp recap consent, appointment confirmation and voice scheduling deadline).
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = 'f5239086427d4e535b7ae46313d75856a7fb2bb7';
+export const BOT_RELEASE_BASE_SHA = '6301f083a20c13c19254e676441ae712de0c4ec6';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v217';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v125';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
