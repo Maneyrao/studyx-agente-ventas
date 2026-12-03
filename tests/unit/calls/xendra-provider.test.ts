@@ -97,6 +97,17 @@ describe('XendraVoiceProvider.placeCall', () => {
     });
   });
 
+  it('forwards the WhatsApp deadline through Xendra as an optional Agent B variable', async () => {
+    const request = { ...input(), whatsappAppointmentDeadline: '2026-12-04T15:53:00.000Z' };
+    const fetchImpl = vi.fn<typeof fetch>(async () => json({ ok: true, call_id: 'call_with_cutoff' }));
+    await provider(fetchImpl).placeCall(request);
+    const [, init] = fetchImpl.mock.calls[0];
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      telefono: request.phoneE164,
+      variables: { whatsapp_agenda_hasta: '2026-12-04T15:53:00.000Z' },
+    });
+  });
+
   it('omits unknown optional lead values and tells Agent B which fields are missing', async () => {
     const request = input();
     request.context = {

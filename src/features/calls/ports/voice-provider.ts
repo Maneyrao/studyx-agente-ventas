@@ -7,6 +7,8 @@ export interface PlaceVoiceCallInput {
   phoneE164: string;
   context: CallContextV1;
   idempotencyKey: string;
+  /** Live channel eligibility, not part of the immutable voice context or permission to call. */
+  whatsappAppointmentDeadline?: string;
 }
 
 export interface VoiceProvider {

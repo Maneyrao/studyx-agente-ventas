@@ -70,6 +70,28 @@ describe('dispatchCall', () => {
     expect(store.attachProviderCall).toHaveBeenCalledWith(call.id, 'telegram:77', '2026-08-16T12:00:00.000Z');
   });
 
+  it('reads the live WhatsApp deadline for the canonical call after claiming dispatch', async () => {
+    const { call, store, provider } = harness(async () => ({ providerCallId: 'test-call', acceptedAt: '2026-12-03T16:00:00Z' }));
+    const deadline = '2026-12-04T15:53:00.000Z';
+    const loadWhatsAppAppointmentDeadline = vi.fn(async () => deadline);
+    await dispatchCall({ callId: call.id, workerId: 'worker-1' }, { store, provider, loadWhatsAppAppointmentDeadline });
+    expect(loadWhatsAppAppointmentDeadline).toHaveBeenCalledExactlyOnceWith(call.id);
+    expect(provider.placeCall).toHaveBeenCalledWith(expect.objectContaining({
+      whatsappAppointmentDeadline: deadline, context: call.context,
+    }));
+  });
+
+  it('omits the optional deadline if unavailable and still dispatches the ordinary call', async () => {
+    const { call, store, provider } = harness(async () => ({ providerCallId: 'test-call', acceptedAt: '2026-12-03T16:00:00Z' }));
+    const result = await dispatchCall({ callId: call.id, workerId: 'worker-1' }, {
+      store, provider, loadWhatsAppAppointmentDeadline: async () => { throw new Error('temporary read failure'); },
+    });
+    expect(result.status).toBe('provider_accepted');
+    expect(provider.placeCall).not.toHaveBeenCalledWith(expect.objectContaining({
+      whatsappAppointmentDeadline: expect.anything(),
+    }));
+  });
+
   it('persists timeout ambiguity and does not claim that dispatch failed', async () => {
     const { call, store, provider } = harness(async () => { throw new AmbiguousVoiceProviderError(); });
     await expect(dispatchCall({ callId: call.id, workerId: 'worker-1' }, { store, provider }))

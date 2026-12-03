@@ -1,6 +1,8 @@
 import { classifyDeterministicSalesSignal } from '@/features/orchestration/domain/sales-signal';
 
 export const CALL_APPOINTMENT_GRACE_MINUTES = 15;
+/** Leave time for the minute scheduler and outbound send before the free-form window shuts. */
+export const CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES = 2;
 export const APPOINTMENT_TEMPLATE_TEXT =
   'Hola, habíamos quedado en retomar a esta hora. Podés atender una llamada ahora? Si preferís, seguimos por chat.';
 

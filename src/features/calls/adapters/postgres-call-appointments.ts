@@ -1,10 +1,37 @@
 import type { DbClient } from '@/lib/db/types';
-import { CALL_APPOINTMENT_GRACE_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
+import { CALL_APPOINTMENT_GRACE_MINUTES, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
 import type { CallAppointmentReminderStore, DueCallAppointment } from '../application/send-call-appointment-reminders';
 
 export interface LiveCallAppointment {
   readonly id: string;
   readonly revision: number;
+}
+
+/** Exclusive upper bound for free-form reminders in the same WhatsApp thread as the voice handoff. */
+export async function loadWhatsAppAppointmentDeadline(db: DbClient, callId: string): Promise<string | null> {
+  const [row] = await db<{ cutoff: Date }[]>`
+    SELECT permission.reply_window_expires_at - make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES}) AS cutoff
+    FROM call_sessions AS cs
+    JOIN workspaces AS workspace ON workspace.id = cs.workspace_id AND workspace.status = 'active'
+    JOIN contacts AS contact ON contact.id = cs.contact_id AND contact.deleted_at IS NULL
+      AND contact.lifecycle_status = 'active' AND contact.status <> 'inactivo'
+    JOIN workspace_contacts AS member ON member.workspace_id = cs.workspace_id AND member.contact_id = cs.contact_id
+      AND member.lifecycle_status = 'active'
+    JOIN conversations AS conv ON conv.id = cs.conversation_id AND conv.contact_id = cs.contact_id
+      AND conv.channel = 'whatsapp' AND conv.status = 'open'
+    JOIN channel_threads AS thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
+      AND thread.unusable_at IS NULL AND NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL
+    JOIN channel_account_thread_bindings AS binding ON binding.canonical_thread_id = thread.id
+      AND binding.workspace_id = cs.workspace_id AND binding.contact_id = cs.contact_id
+    JOIN contact_channel_permissions AS permission ON permission.contact_id = cs.contact_id AND permission.channel = 'whatsapp'
+    WHERE cs.id = ${callId}::uuid AND cs.provider = 'retell'
+      AND permission.reply_window_expires_at > now() + make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES})
+      AND NOT EXISTS (
+        SELECT 1 FROM contact_channel_permissions AS denied WHERE denied.contact_id = cs.contact_id
+          AND denied.consent_status = 'revoked'
+      )
+  `;
+  return row?.cutoff?.toISOString() ?? null;
 }
 
 /** Scope to this intervention after the most recent real, provider-accepted reminder. */

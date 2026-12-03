@@ -1,7 +1,7 @@
 import type postgres from 'postgres';
 import { acceptDirectCourseBonusByVoiceV1 } from '@/features/promotions/application/direct-course-bonus-service';
 import { loadCourseBonusFlowConfig } from '@/features/promotions/application/course-bonus-flow-config';
-import { appointmentTemplateConfig, callAppointmentsEnabled } from '../domain/call-appointments';
+import { appointmentTemplateConfig, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
 import { loadBotpressManagedMessagingConfig } from '@/lib/config';
 import { cancelOpenCourseBonusOffersForCourseChangeV1, CourseChangeBlockedByPaymentError } from '@/features/promotions/application/commercial-followup-service';
 import {
@@ -777,6 +777,8 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
         SELECT ${workspace.id}::uuid, ${input.contactId}::uuid, cs.id, ${input.whenText},
           'llamada', ${input.reason}, ${scheduledAt}::timestamptz, false, 1, 'planned'
         FROM call_sessions cs
+        JOIN contacts contact ON contact.id = cs.contact_id AND contact.deleted_at IS NULL
+          AND contact.lifecycle_status = 'active' AND contact.status <> 'inactivo'
         JOIN conversations conv ON conv.id = cs.conversation_id AND conv.contact_id = cs.contact_id
           AND conv.channel = 'whatsapp' AND conv.status = 'open'
         JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
@@ -787,7 +789,11 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
           AND permission.channel = 'whatsapp' AND permission.consent_status <> 'revoked'
         WHERE cs.id = ${input.callId}::uuid AND cs.workspace_id = ${workspace.id}::uuid
           AND ${scheduledAt}::timestamptz > now()
-          AND (${scheduledAt}::timestamptz + interval '2 minutes' < permission.reply_window_expires_at
+          AND NOT EXISTS (
+            SELECT 1 FROM contact_channel_permissions AS denied WHERE denied.contact_id = cs.contact_id
+              AND denied.consent_status = 'revoked'
+          )
+          AND (${scheduledAt}::timestamptz + make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES}) < permission.reply_window_expires_at
             OR binding.bot_phone_number_id = ${template?.botPhoneNumberId ?? null})
         ON CONFLICT (workspace_id, contact_id, call_id) DO UPDATE SET
           when_text = EXCLUDED.when_text, channel = 'llamada', reason = EXCLUDED.reason,
