@@ -68,6 +68,32 @@ describe('Agent A post-call narrative', () => {
     expect(prompt).not.toContain('No pudimos completar la llamada');
   });
 
+  it('treats missing action receipts as backend facts for the post-call continuation', async () => {
+    let body: Record<string, unknown> | undefined;
+    const compose = createAgentAPostCallComposer({ environment, fetch: async (_url, options) => {
+      body = JSON.parse(String(options?.body));
+      return modelResponse('Lucas, el link todavía quedó pendiente. Si querés, seguimos por acá con Python.');
+    } });
+
+    const text = await compose({
+      ...input,
+      call: { ...input.call, status: 'completed', analysis_status: 'completed' },
+      context: {
+        ...input.context,
+        operational_status: {
+          reported_result: 'link_enviado_sin_pago',
+          payment_link: 'not_sent',
+          followup: 'not_scheduled',
+        },
+      },
+    });
+
+    expect(text).toContain('link todavía quedó pendiente');
+    expect(String(body?.instructions)).toContain('operational_status');
+    expect(String(body?.instructions)).toContain('backend-verified');
+    expect(String(body?.input)).toContain('"payment_link":"not_sent"');
+  });
+
   it('records successful A authorship with provider/model/prompt attribution and no customer text or secrets', async () => {
     const events: Record<string, unknown>[] = [];
     const compose = createAgentAPostCallComposer({

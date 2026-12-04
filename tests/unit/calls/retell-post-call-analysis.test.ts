@@ -326,6 +326,8 @@ describe('bounded Retell post-call analysis', () => {
     }), callId);
     const toolSource = { ...tool, event_id: `retell:tool:call_analyzed:${providerCallId}` };
     const toolAnalysis = (tool.payload as Extract<typeof tool.payload, { event_type: 'analyzed' }>).analysis;
+    toolAnalysis.call_summary = 'Resumen temprano de la herramienta.';
+    toolAnalysis.compromiso_pendiente = 'Compromiso temprano.';
     const webhook = { ...tool, event_id: `retell:webhook:call_analyzed:${providerCallId}`, payload: {
       event_type: 'analyzed' as const,
       analysis: {
@@ -334,6 +336,8 @@ describe('bounded Retell post-call analysis', () => {
         resultado: 'no_interesado' as const,
         email_capturado: 'webhook@example.test',
         pidio_no_contactar: true,
+        call_summary: 'Resumen final enriquecido del webhook.',
+        compromiso_pendiente: 'Compromiso final enriquecido.',
       },
     } };
     const mergedForward = mergeCallAnalyses([toolSource, webhook]);
@@ -344,6 +348,8 @@ describe('bounded Retell post-call analysis', () => {
       resultado: 'seguimiento_agendado',
       email_capturado: 'webhook@example.test',
       pidio_no_contactar: true,
+      call_summary: 'Resumen final enriquecido del webhook.',
+      compromiso_pendiente: 'Compromiso final enriquecido.',
     });
     const optOutTool = {
       ...toolSource,

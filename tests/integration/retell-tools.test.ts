@@ -163,7 +163,9 @@ function dependencies(
     business: new PostgresBusinessContextStore(database),
     contacts: new PostgresRetellContactToolStore(database),
     sheets: { spreadsheetId: ids.spreadsheetId, tabName: 'Leads' },
-    orchestration: new PostgresRetellOrchestrationStore(database),
+    orchestration: new PostgresRetellOrchestrationStore(database, {
+      callEvents: new PostgresCallStore(database),
+    }),
     now: () => new Date(nowMs),
   };
 }
@@ -266,6 +268,97 @@ run('Retell P0 tools with PostgreSQL', () => {
     `).resolves.toEqual([{ result: 'venta_confirmada' }]);
   });
 
+  it.each([
+    ['link_enviado_sin_pago', 'PAYMENT_LINK_NOT_VERIFIED'],
+    ['seguimiento_agendado', 'FOLLOWUP_NOT_VERIFIED'],
+  ] as const)('keeps %s out of the canonical result without its durable receipt', async (resultado, code) => {
+    const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
+
+    const result = await callTool(ids, 'registrar_resultado', {
+      resultado,
+      resumen: 'La voz declaró una acción que el backend no confirmó.',
+    });
+
+    expect(result.body).toMatchObject({ ok: false, error: { code } });
+    await expect(db!<Array<{ result: string | null }>>`
+      SELECT result FROM call_sessions WHERE id = ${ids.callId}::uuid
+    `).resolves.toEqual([{ result: null }]);
+  });
+
+  it('does not use a delivered link for an older course as the receipt for the current selection', async () => {
+    const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
+    const oldOffering = await db!<Array<{ id: string }>>`
+      INSERT INTO offerings (
+        workspace_id, code, display_name, offering_type, status, description,
+        price_type, price_amount, currency
+      ) VALUES (
+        ${ids.workspaceId}::uuid, 'fotografia_profesional', 'Fotografía Profesional',
+        'course', 'active', 'Curso anterior.', 'fixed', '360.00', 'USD'
+      ) RETURNING id
+    `;
+    await db!`
+      UPDATE conversation_sales_context_states_v1
+      SET selected_offering_code = 'fotografia_profesional',
+          selected_payment_plan = 'monthly_12'
+      WHERE workspace_id = ${ids.workspaceId}::uuid
+        AND conversation_id = ${ids.conversationId}::uuid
+    `;
+    await db!`
+      INSERT INTO payments (
+        workspace_id, contact_id, offering_id, amount, currency, status,
+        provider, environment, checkout_mode, idempotency_key,
+        source_conversation_id, plan_code, checkout_url
+      ) VALUES (
+        ${ids.workspaceId}::uuid, ${ids.contactId}::uuid, ${oldOffering[0].id}::uuid,
+        360, 'USD', 'reserved', 'fake', 'test', 'subscription',
+        ${`retell-payment-link:${ids.workspaceId}:${ids.callId}`},
+        ${ids.conversationId}::uuid, 'monthly_12', 'https://buy.stripe.com/old'
+      )
+    `;
+    const outbound = await db!<Array<{ id: string }>>`
+      INSERT INTO messages (conversation_id, contact_id, direction, content)
+      VALUES (${ids.conversationId}::uuid, ${ids.contactId}::uuid, 'outbound', 'Link anterior')
+      RETURNING id
+    `;
+    await db!`
+      INSERT INTO outbound_deliveries (
+        message_id, conversation_id, contact_id, provider, integration_id,
+        channel, destination, idempotency_key, state, provider_message_id, submitted_at
+      ) VALUES (
+        ${outbound[0].id}::uuid, ${ids.conversationId}::uuid, ${ids.contactId}::uuid,
+        'botpress', 'retell-receipt-test', 'whatsapp', ${ids.phone},
+        ${`agent-a:retell-payment-link:${ids.callId}`}, 'submitted', ${randomUUID()}, now()
+      )
+    `;
+    const original = await callTool(ids, 'registrar_resultado', {
+      revision: 1,
+      resultado: 'link_enviado_sin_pago',
+      resumen: 'El link anterior sí fue entregado para Fotografía Profesional.',
+    });
+    expect(original.body).toEqual({ ok: true, recorded: true });
+    await db!`
+      UPDATE conversation_sales_context_states_v1
+      SET selected_offering_code = 'reparacion_celulares',
+          selected_payment_plan = 'monthly_6'
+      WHERE workspace_id = ${ids.workspaceId}::uuid
+        AND conversation_id = ${ids.conversationId}::uuid
+    `;
+
+    const result = await callTool(ids, 'registrar_resultado', {
+      revision: 2,
+      resultado: 'link_enviado_sin_pago',
+      resumen: 'La persona eligió otro curso, pero no recibió un link nuevo.',
+    });
+
+    expect(result.body).toMatchObject({
+      ok: false,
+      error: { code: 'PAYMENT_LINK_NOT_VERIFIED' },
+    });
+    await expect(db!<Array<{ result: string | null }>>`
+      SELECT result FROM call_sessions WHERE id = ${ids.callId}::uuid
+    `).resolves.toEqual([{ result: null }]);
+  });
+
   it('persists a confirmed in-call course and plan once and projects them to the same Sheet lead', async () => {
     const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
     await db!`
@@ -278,7 +371,7 @@ run('Retell P0 tools with PostgreSQL', () => {
       )
     `;
     const args = {
-      resultado: 'seguimiento_agendado',
+      resultado: 'no_interesado',
       resumen: 'La persona confirmó Fotografía Profesional y doce cuotas.',
       curso_seleccionado: 'fotografia_profesional',
       plan_code: 'monthly_12',
@@ -336,6 +429,83 @@ run('Retell P0 tools with PostgreSQL', () => {
     `).resolves.toEqual([{ count: '1' }]);
   });
 
+  it('rolls back a selection change when the same result revision conflicts', async () => {
+    const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
+    await db!`
+      INSERT INTO offerings (
+        workspace_id, code, display_name, offering_type, status, description,
+        price_type, price_amount, currency
+      ) VALUES (
+        ${ids.workspaceId}::uuid, 'fotografia_profesional', 'Fotografía Profesional',
+        'course', 'active', 'Curso canónico.', 'fixed', '360.00', 'USD'
+      )
+    `;
+    const first = await callTool(ids, 'registrar_resultado', {
+      revision: 1,
+      resultado: 'no_interesado',
+      resumen: 'Estado compartido por ambas solicitudes.',
+      curso_seleccionado: 'fotografia_profesional',
+      plan_code: 'monthly_12',
+    });
+    expect(first.body).toEqual({ ok: true, recorded: true });
+
+    const conflict = await callTool(ids, 'registrar_resultado', {
+      revision: 1,
+      resultado: 'no_interesado',
+      resumen: 'Estado compartido por ambas solicitudes.',
+      curso_seleccionado: 'reparacion_celulares',
+      plan_code: 'monthly_6',
+    });
+
+    expect(conflict.body).toMatchObject({
+      ok: false,
+      error: { code: 'RESULT_REVISION_CONFLICT' },
+    });
+    await expect(db!<Array<{ selected_offering_code: string; selected_payment_plan: string }>>`
+      SELECT selected_offering_code, selected_payment_plan
+      FROM conversation_sales_context_states_v1
+      WHERE workspace_id = ${ids.workspaceId}::uuid
+        AND conversation_id = ${ids.conversationId}::uuid
+    `).resolves.toEqual([{
+      selected_offering_code: 'fotografia_profesional',
+      selected_payment_plan: 'monthly_12',
+    }]);
+    await expect(db!<Array<{ count: string }>>`
+      SELECT count(*)::text AS count FROM call_events
+      WHERE call_id = ${ids.callId}::uuid AND event_type = 'analyzed'
+    `).resolves.toEqual([{ count: '1' }]);
+
+    const correction = await callTool(ids, 'registrar_resultado', {
+      revision: 2,
+      resultado: 'no_interesado',
+      resumen: 'La selección vigente cambió a Reparación de Celulares.',
+      curso_seleccionado: 'reparacion_celulares',
+      plan_code: 'monthly_6',
+    });
+    expect(correction.body).toEqual({ ok: true, recorded: true });
+
+    const staleReplay = await callTool(ids, 'registrar_resultado', {
+      revision: 1,
+      resultado: 'no_interesado',
+      resumen: 'Estado compartido por ambas solicitudes.',
+      curso_seleccionado: 'fotografia_profesional',
+      plan_code: 'monthly_12',
+    });
+    expect(staleReplay.body).toMatchObject({
+      ok: false,
+      error: { code: 'RESULT_REVISION_STALE' },
+    });
+    await expect(db!<Array<{ selected_offering_code: string; selected_payment_plan: string }>>`
+      SELECT selected_offering_code, selected_payment_plan
+      FROM conversation_sales_context_states_v1
+      WHERE workspace_id = ${ids.workspaceId}::uuid
+        AND conversation_id = ${ids.conversationId}::uuid
+    `).resolves.toEqual([{
+      selected_offering_code: 'reparacion_celulares',
+      selected_payment_plan: 'monthly_6',
+    }]);
+  });
+
   it('preserves the prior selection when registrar_resultado omits selection fields', async () => {
     const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
     await db!`
@@ -346,7 +516,7 @@ run('Retell P0 tools with PostgreSQL', () => {
     `;
 
     const result = await callTool(ids, 'registrar_resultado', {
-      resultado: 'seguimiento_agendado',
+      resultado: 'no_interesado',
       resumen: 'La persona pidió continuar luego.',
     });
 
@@ -365,18 +535,22 @@ run('Retell P0 tools with PostgreSQL', () => {
   it.each([
     [{ curso_seleccionado: 'curso_inexistente' }, 'COURSE_UNAVAILABLE'],
     [{ plan_code: 'weekly_99' }, 'PAYMENT_PLAN_UNAVAILABLE'],
-  ])('records the call result but returns a structured selection error for %j', async (selection, code) => {
+  ])('rolls back the call result when the confirmed selection is invalid for %j', async (selection, code) => {
     const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
     const result = await callTool(ids, 'registrar_resultado', {
-      resultado: 'seguimiento_agendado',
-      resumen: 'El resultado de la llamada sigue siendo durable.',
+      resultado: 'no_interesado',
+      resumen: 'El resultado no debe quedar escrito a medias.',
       ...selection,
     });
 
     expect(result.body).toMatchObject({ ok: false, error: { code } });
     await expect(db!<Array<{ result: string | null }>>`
       SELECT result FROM call_sessions WHERE id = ${ids.callId}::uuid
-    `).resolves.toEqual([{ result: 'seguimiento_agendado' }]);
+    `).resolves.toEqual([{ result: null }]);
+    await expect(db!<Array<{ count: string }>>`
+      SELECT count(*)::text AS count FROM call_events
+      WHERE call_id = ${ids.callId}::uuid AND event_type = 'analyzed'
+    `).resolves.toEqual([{ count: '0' }]);
   });
 
   it('merges the correlated contact and converges one exact eight-field outbox row', async () => {
@@ -985,7 +1159,7 @@ run('Retell P0 tools with PostgreSQL', () => {
     expect((await callTool(ids, 'guardar_datos_contacto', { email: 'old@example.test' })).body)
       .toEqual({ ok: true, saved: false, projected: true });
     const tool = await callTool(ids, 'registrar_resultado', {
-      resultado: 'seguimiento_agendado',
+      resultado: 'no_interesado',
       call_summary: 'La persona revisará la propuesta.',
       user_sentiment: 'positive',
       curso_ofrecido: 'Reparación de Celulares',
@@ -1041,7 +1215,7 @@ run('Retell P0 tools with PostgreSQL', () => {
     `).resolves.toEqual([{ email: 'webhook@example.test' }]);
     await expect(db!<Array<{ result: string | null }>>`
       SELECT result FROM call_sessions WHERE id = ${ids.callId}::uuid
-    `).resolves.toEqual([{ result: 'seguimiento_agendado' }]);
+    `).resolves.toEqual([{ result: 'no_interesado' }]);
   });
 
   it('does not let a stale analysis email cross the newer Agent A Sheet fence', async () => {
@@ -1062,7 +1236,7 @@ run('Retell P0 tools with PostgreSQL', () => {
       traceId: ids.callId,
     }, { sql: db! });
     const response = await callTool(ids, 'registrar_resultado', {
-      resultado: 'seguimiento_agendado',
+      resultado: 'no_interesado',
       call_summary: 'Análisis atrasado.',
       email_capturado: 'stale@example.test',
       curso_ofrecido: 'Reparación de Celulares',

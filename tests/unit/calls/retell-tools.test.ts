@@ -7,6 +7,7 @@ import {
   handleRetellToolRequest,
   RETELL_TOOL_MAX_BODY_BYTES,
   type RetellContactToolStore,
+  type RetellToolDependencies,
 } from '@/features/calls/application/retell-tools';
 
 const apiKey = 'retell-tool-api-key';
@@ -164,7 +165,11 @@ function dependencies() {
   };
 }
 
-async function invoke(name: Parameters<typeof handleRetellToolRequest>[1], body: unknown, deps = dependencies()) {
+async function invoke(
+  name: Parameters<typeof handleRetellToolRequest>[1],
+  body: unknown,
+  deps: RetellToolDependencies = dependencies(),
+) {
   const response = await handleRetellToolRequest(request(body), name, deps);
   return { response, body: await response.json(), deps };
 }
@@ -432,6 +437,31 @@ describe('Retell P0 tool boundary', () => {
     expect(result.body).toMatchObject({ ok: false, error: { code: 'COURSE_UNAVAILABLE' } });
   });
 
+  it('logs the bounded lookup branch for COURSE_UNAVAILABLE without persisting transcript data', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const result = await invoke('consultar_curso', envelope('consultar_curso', {
+      curso: 'Fotografía Profesional',
+      academia: 'Academia Creativa',
+    }));
+
+    expect(result.body).toMatchObject({ ok: false, error: { code: 'COURSE_UNAVAILABLE' } });
+    const diagnostics = log.mock.calls
+      .map(([entry]) => JSON.parse(String(entry)) as Record<string, unknown>)
+      .filter((entry) => entry.event === 'retell.course_lookup.unavailable');
+    expect(diagnostics).toEqual([expect.objectContaining({
+      reason: 'NO_CANONICAL_MATCH',
+      call_id: internalCallId,
+      provider_call_id: providerCallId,
+      requested_course: 'fotografia profesional',
+      requested_academy: 'academia creativa',
+      catalog_as_of: '2026-09-09T15:00:00.000Z',
+    })]);
+    expect(JSON.stringify(diagnostics)).not.toContain('must be discarded');
+    expect(JSON.stringify(diagnostics)).not.toContain('recording_url');
+    log.mockRestore();
+  });
+
   it('uses an exact academy filter to disambiguate canonical homonyms', async () => {
     const deps = dependencies();
     const south = { ...offering, metadata: { ...offering.metadata, academy: 'Academia Sur' } };
@@ -650,7 +680,61 @@ describe('Retell P0 tool boundary', () => {
     }));
   });
 
-  it.each([true, false, undefined])('records a WhatsApp recap only for an explicit true (%s)', async (committed) => {
+  it('persists an explicit result revision under a distinct idempotency key', async () => {
+    const deps = dependencies();
+    const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
+      revision: 2,
+      resultado: 'no_interesado',
+      resumen: 'Corrección final de la llamada.',
+    }), deps);
+
+    expect(result.body).toEqual({ ok: true, recorded: true });
+    expect(deps.calls.appendEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event_id: `retell:tool:call_analyzed:${providerCallId}:revision:2`,
+      payload: expect.objectContaining({ event_type: 'analyzed', revision: 2 }),
+    }));
+  });
+
+  it('records the confirmed selection and analyzed result through one atomic boundary', async () => {
+    const deps = dependencies();
+    const recordAnalyzedResult = vi.fn(async () => ({
+      recorded: true,
+      projection: {
+        status: 'in_progress' as const,
+        analysisStatus: 'completed' as const,
+        result: 'no_interesado' as const,
+      },
+    }));
+    const recordConfirmedSelection = vi.fn(async () => ({ recorded: true }));
+
+    const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
+      revision: 1,
+      resultado: 'no_interesado',
+      resumen: 'Eligió Fotografía Profesional pero no avanzó con el pago.',
+      curso_seleccionado: 'fotografia_profesional',
+      plan_code: 'monthly_12',
+    }), {
+      ...deps,
+      orchestration: { recordAnalyzedResult, recordConfirmedSelection } as never,
+    });
+
+    expect(result.body).toEqual({ ok: true, recorded: true });
+    expect(recordAnalyzedResult).toHaveBeenCalledWith(expect.objectContaining({
+      callId: internalCallId,
+      contactId,
+      conversationId,
+      workspaceSlug: 'studyx',
+      course: 'fotografia_profesional',
+      paymentPlan: 'monthly_12',
+      event: expect.objectContaining({
+        event_id: `retell:tool:call_analyzed:${providerCallId}:revision:1`,
+      }),
+    }));
+    expect(deps.calls.appendEvent).not.toHaveBeenCalled();
+    expect(recordConfirmedSelection).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false, undefined])('preserves an explicit WhatsApp recap decision (%s)', async (committed) => {
     const deps = dependencies();
     const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
       resultado: 'no_es_buen_momento', resumen: 'Se discutieron tres cursos.',
@@ -664,13 +748,19 @@ describe('Retell P0 tool boundary', () => {
       }),
     });
     if (committed === true) expect(deps.calls.appendEvent).toHaveBeenCalledWith(hasCommitment);
+    else if (committed === false) expect(deps.calls.appendEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event_type: 'analyzed',
+      payload: expect.objectContaining({
+        analysis: expect.objectContaining({ enviar_resumen_whatsapp: false }),
+      }),
+    }));
     else expect(deps.calls.appendEvent).not.toHaveBeenCalledWith(hasCommitment);
   });
 
   it('persists promotional courses from registrar_resultado as informational analysis only', async () => {
     const deps = dependencies();
     const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
-      resultado: 'link_enviado_sin_pago',
+      resultado: 'no_interesado',
       resumen: 'Aceptó el pack durante la llamada.',
       cursos_promocionales: ['redes_informaticas', 'marketing_digital'],
     }), deps);
@@ -699,5 +789,25 @@ describe('Retell P0 tool boundary', () => {
 
     expect(result.response.status).toBe(200);
     expect(result.body).toMatchObject({ ok: false, error: { code: 'PAYMENT_NOT_VERIFIED' } });
+  });
+
+  it.each([
+    ['link_enviado_sin_pago', 'PAYMENT_LINK_NOT_VERIFIED'],
+    ['seguimiento_agendado', 'FOLLOWUP_NOT_VERIFIED'],
+  ] as const)('rejects %s when the durable action receipt is missing', async (resultado, code) => {
+    const deps = dependencies();
+    deps.calls.recomputeProjection.mockResolvedValue({
+      status: 'in_progress',
+      analysisStatus: 'completed',
+      result: null,
+    } as never);
+
+    const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
+      resultado,
+      resumen: 'La acción fue declarada por voz, pero no tiene recibo durable.',
+    }), deps);
+
+    expect(result.response.status).toBe(200);
+    expect(result.body).toMatchObject({ ok: false, error: { code } });
   });
 });

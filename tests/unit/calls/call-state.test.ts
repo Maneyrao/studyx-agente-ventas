@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import type { CallEvent } from '@/lib/contracts/call-event';
-import { projectCallState } from '@/features/calls/domain/call-state';
+import { mergeCallAnalyses, projectCallState } from '@/features/calls/domain/call-state';
 
 const callId = randomUUID();
 const at = '2026-08-16T12:00:00.000Z';
@@ -42,5 +42,57 @@ describe('call state projection', () => {
     expect(projectCallState({ providerAccepted: true, cancelledAt: null, events: [event('analyzed')] })).toEqual({
       status: 'provider_accepted', analysisStatus: 'completed', result: 'venta_confirmada',
     });
+  });
+
+  it('uses the highest explicit tool revision regardless of delivery order', () => {
+    const toolResult = (revision: number, result: 'no_interesado' | 'seguimiento_agendado'): CallEvent => ({
+      schema_version: 1,
+      event_id: `retell:tool:call_analyzed:provider:revision:${revision}`,
+      call_id: callId,
+      event_type: 'analyzed',
+      sequence: 3,
+      occurred_at: at,
+      provider: 'retell',
+      payload: {
+        event_type: 'analyzed',
+        revision,
+        analysis: { result, nivel_interes: null, objecion: null, notas: `revision ${revision}` },
+      } as never,
+    });
+    const first = toolResult(1, 'no_interesado');
+    const correction = toolResult(2, 'seguimiento_agendado');
+
+    expect(projectCallState({ providerAccepted: true, cancelledAt: null, events: [first, correction] }).result)
+      .toBe('seguimiento_agendado');
+    expect(projectCallState({ providerAccepted: true, cancelledAt: null, events: [correction, first] }).result)
+      .toBe('seguimiento_agendado');
+  });
+
+  it('lets a newer tool revision withdraw an earlier WhatsApp recap commitment', () => {
+    const recap = (revision: number, committed: boolean): CallEvent => ({
+      schema_version: 1,
+      event_id: `retell:tool:call_analyzed:provider:revision:${revision}`,
+      call_id: callId,
+      event_type: 'analyzed',
+      sequence: 3,
+      occurred_at: at,
+      provider: 'retell',
+      payload: {
+        event_type: 'analyzed',
+        revision,
+        analysis: {
+          result: 'no_interesado',
+          nivel_interes: null,
+          objecion: null,
+          notas: null,
+          enviar_resumen_whatsapp: committed,
+        },
+      } as never,
+    });
+    const promised = recap(1, true);
+    const withdrawn = recap(2, false);
+
+    expect(mergeCallAnalyses([promised, withdrawn]).enviar_resumen_whatsapp).toBe(false);
+    expect(mergeCallAnalyses([withdrawn, promised]).enviar_resumen_whatsapp).toBe(false);
   });
 });

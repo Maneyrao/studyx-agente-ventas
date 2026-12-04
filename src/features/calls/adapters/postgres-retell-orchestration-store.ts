@@ -35,6 +35,16 @@ import {
 } from '@/features/fulfillment/central-carga/config';
 import { isCentralCargaBonusEnabledForStoredContact } from '@/features/fulfillment/central-carga/bonus-contact-permission';
 import { reserveVoicePromotionCheckoutV4 } from '../application/reserve-voice-promotion-checkout-v4';
+import type { CallEvent } from '@/lib/contracts/call-event';
+import type { CallProjection } from '../domain/call-state';
+
+type SqlExecutor = postgres.Sql | postgres.TransactionSql;
+
+class RetellAnalyzedResultError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+  }
+}
 
 export type RetellOutboundSender = (
   input: Parameters<typeof sendOutboundMessage>[0],
@@ -43,6 +53,20 @@ export type RetellOutboundSender = (
 export interface PostgresRetellOrchestrationStoreOptions {
   readonly paymentLinkResolver?: PaymentLinkResolver;
   readonly sendOutbound?: RetellOutboundSender;
+  readonly callEvents?: {
+    inspectEventInTransaction(
+      tx: postgres.TransactionSql,
+      event: CallEvent,
+    ): Promise<'new' | 'duplicate'>;
+    appendEventInTransaction(
+      tx: postgres.TransactionSql,
+      event: CallEvent,
+    ): Promise<{ readonly persistence: 'recorded' | 'duplicate'; readonly projection: CallProjection }>;
+    recomputeProjectionInTransaction(
+      tx: postgres.TransactionSql,
+      callId: string,
+    ): Promise<CallProjection>;
+  };
 }
 
 /**
@@ -327,6 +351,99 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     } catch (error) {
       // A processing, paid, reconciling or uncertain checkout keeps its course; the whole selection rolls back.
       if (error instanceof CourseChangeBlockedByPaymentError) return { recorded: false, reason: 'COURSE_CHANGE_BLOCKED_BY_CHECKOUT' };
+      throw error;
+    }
+  }
+
+  async recordAnalyzedResult(input: Parameters<RetellOrchestrationStore['recordAnalyzedResult']>[0]) {
+    const callEvents = this.options.callEvents;
+    if (!callEvents) return { recorded: false, reason: 'TOOL_UNAVAILABLE' };
+    try {
+      return await this.db.begin(async (tx) => {
+        const workspace = await this.workspaceForContact(
+          input.workspaceSlug,
+          input.contactId,
+          input.callId,
+          tx,
+        );
+        if (!workspace) throw new RetellAnalyzedResultError('CONTACT_UNAVAILABLE');
+        if (workspace.conversation_id !== input.conversationId) {
+          throw new RetellAnalyzedResultError('CONVERSATION_MISMATCH');
+        }
+        // Keep the same state -> call lock order as checkout creation. Event
+        // append reuses this call lock later in the transaction.
+        const state = await tx<Array<{ locked: boolean }>>`
+          SELECT TRUE AS locked
+          FROM conversation_sales_context_states_v1
+          WHERE workspace_id = ${workspace.id}::uuid
+            AND contact_id = ${input.contactId}::uuid
+            AND conversation_id = ${input.conversationId}::uuid
+          FOR UPDATE
+        `;
+        if (!state[0]?.locked) throw new RetellAnalyzedResultError('CALL_UNAVAILABLE');
+        const call = await tx<Array<{ id: string }>>`
+          SELECT id FROM call_sessions WHERE id = ${input.callId}::uuid FOR UPDATE
+        `;
+        if (!call[0]) throw new RetellAnalyzedResultError('CALL_UNAVAILABLE');
+        const eventRevision = input.event.payload.event_type === 'analyzed'
+          ? input.event.payload.revision ?? 0
+          : 0;
+        const latest = await tx<Array<{ revision: number }>>`
+          SELECT COALESCE(MAX(
+            CASE WHEN payload ->> 'revision' ~ '^[1-9][0-9]{0,2}$'
+              THEN (payload ->> 'revision')::integer ELSE 0 END
+          ), -1)::integer AS revision
+          FROM call_events
+          WHERE call_id = ${input.callId}::uuid
+            AND provider = 'retell'
+            AND event_type = 'analyzed'
+            AND event_id LIKE 'retell:tool:call_analyzed:%'
+        `;
+        if (eventRevision < (latest[0]?.revision ?? -1)) {
+          throw new RetellAnalyzedResultError('RESULT_REVISION_STALE');
+        }
+        const eventState = await callEvents.inspectEventInTransaction(tx, input.event);
+        if (eventState === 'duplicate') {
+          return {
+            recorded: true,
+            projection: await callEvents.recomputeProjectionInTransaction(tx, input.callId),
+          };
+        }
+        if (
+          input.paymentPlan !== undefined
+          && !(['monthly_12', 'monthly_6', 'one_time'] as const)
+            .includes(input.paymentPlan as PaymentPlanCode)
+        ) {
+          throw new RetellAnalyzedResultError('PAYMENT_PLAN_UNAVAILABLE');
+        }
+        if (input.course !== undefined) {
+          const offerings = await tx<Array<{ code: string }>>`
+            SELECT code FROM offerings
+            WHERE workspace_id = ${workspace.id}::uuid
+              AND code = ${input.course}
+              AND status = 'active'
+            LIMIT 1
+          `;
+          if (!offerings[0]) throw new RetellAnalyzedResultError('COURSE_UNAVAILABLE');
+        }
+
+        const selection = await this.recordConfirmedSelectionInTransaction(tx, workspace, input);
+        if (!selection.recorded && selection.reason) {
+          throw new RetellAnalyzedResultError(selection.reason);
+        }
+        const event = await callEvents.appendEventInTransaction(tx, input.event);
+        return { recorded: true, projection: event.projection };
+      });
+    } catch (error) {
+      if (error instanceof RetellAnalyzedResultError) {
+        return { recorded: false, reason: error.code };
+      }
+      if (error instanceof CourseChangeBlockedByPaymentError) {
+        return { recorded: false, reason: 'COURSE_CHANGE_BLOCKED_BY_CHECKOUT' };
+      }
+      if (error instanceof Error && error.message === 'CALL_EVENT_REPLAY_CONFLICT') {
+        return { recorded: false, reason: 'RESULT_REVISION_CONFLICT' };
+      }
       throw error;
     }
   }
@@ -861,8 +978,13 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     };
   }
 
-  private async workspaceForContact(workspaceSlug: string, contactId: string, callId: string) {
-    const rows = await this.db<Array<{
+  private async workspaceForContact(
+    workspaceSlug: string,
+    contactId: string,
+    callId: string,
+    db: SqlExecutor = this.db,
+  ) {
+    const rows = await db<Array<{
       id: string;
       slug: string;
       metadata: Record<string, unknown> | null;

@@ -15,6 +15,7 @@ import { loadBusinessWorkspaceConfig, loadSheetsProjectionConfig } from '@/lib/c
 import { resolveRetellProjectionTarget } from '../domain/retell-final-review-policy';
 import { applyStructuredVoiceContactProfileV1, contactProfileValuesV1, isAgentOwnedContactProfileV1,
   loadContactProfileV1, type StoredContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { loadRetellActionReceipts } from './retell-action-receipts';
 
 export { resolveRetellProjectionTarget } from '../domain/retell-final-review-policy';
 
@@ -469,10 +470,45 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
   }
 
   async appendEvent(rawEvent: CallEvent): Promise<'recorded' | 'duplicate'> {
+    const outcome = await this.db.begin((tx) => this.appendEventInTransaction(tx, rawEvent));
+    return outcome.persistence;
+  }
+
+  async inspectEventInTransaction(
+    tx: postgres.TransactionSql,
+    rawEvent: CallEvent,
+  ): Promise<'new' | 'duplicate'> {
+    const event = CallEventSchema.parse(rawEvent);
+    const existing = await tx<Array<{ call_id: string; payload_hash_hex: string }>>`
+      SELECT call_id, encode(payload_hash, 'hex') AS payload_hash_hex
+      FROM call_events
+      WHERE provider = ${event.provider} AND event_id = ${event.event_id}
+      LIMIT 1
+    `;
+    if (!existing[0]) return 'new';
+    if (
+      existing[0].call_id !== event.call_id
+      || existing[0].payload_hash_hex !== eventPayloadHash(event)
+    ) {
+      throw new Error('CALL_EVENT_REPLAY_CONFLICT');
+    }
+    return 'duplicate';
+  }
+
+  async recomputeProjectionInTransaction(
+    tx: postgres.TransactionSql,
+    callId: string,
+  ): Promise<CallProjection> {
+    return this.recomputeProjectionOnTransaction(tx, callId);
+  }
+
+  async appendEventInTransaction(
+    tx: postgres.TransactionSql,
+    rawEvent: CallEvent,
+  ): Promise<{ readonly persistence: 'recorded' | 'duplicate'; readonly projection: CallProjection }> {
     const event = CallEventSchema.parse(rawEvent);
     const payloadHash = eventPayloadHash(event);
-    return this.db.begin(async (tx) => {
-      const locked = await tx<Array<{ id: string; contact_id: string; conversation_id: string }>>`
+    const locked = await tx<Array<{ id: string; contact_id: string; conversation_id: string }>>`
         SELECT id, contact_id, conversation_id
         FROM call_sessions WHERE id = ${event.call_id}::uuid FOR UPDATE
       `;
@@ -546,9 +582,8 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
       // The public recordCallEvent API may perform a redundant recompute after
       // this transaction; it is then an idempotent read/repair, never the first
       // visible projection of an already-persisted webhook.
-      await this.recomputeProjectionOnTransaction(tx, event.call_id);
-      return persistence;
-    });
+    const projection = await this.recomputeProjectionOnTransaction(tx, event.call_id);
+    return { persistence, projection };
   }
 
   /**
@@ -808,6 +843,14 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
           ) AS exists
         `;
         if (!payment[0]?.exists) canonicalResult = null;
+      }
+      if (canonicalResult === 'link_enviado_sin_pago') {
+        const receipts = await loadRetellActionReceipts(tx, callId);
+        if (!receipts.paymentLinkSent) canonicalResult = null;
+      }
+      if (canonicalResult === 'seguimiento_agendado') {
+        const receipts = await loadRetellActionReceipts(tx, callId);
+        if (!receipts.followupScheduled) canonicalResult = null;
       }
       await tx`
         UPDATE call_sessions

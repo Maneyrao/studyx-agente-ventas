@@ -96,6 +96,13 @@ const AVAILABILITY_ACCEPTANCE_PATTERNS: RegExp[] = [
   /\by\s+ahora\s+puedo(?:\s+(?:atender|hablar))?\b/,
 ];
 
+// Real WhatsApp typing can split the last syllable ("si llamam e"). It is
+// safe only as the answer to the durable availability checkpoint; outside
+// that context the same malformed text remains model-owned and cannot dial.
+const PENDING_AVAILABILITY_ACCEPTANCE_PATTERNS: RegExp[] = [
+  /^si\s+llama(?:me|m\s+e)$/,
+];
+
 // Only an exact short reply counts — the moment the customer adds words
 // ("sí, contame más") the affirmative is no longer unambiguous on its own,
 // so it falls through to `model_required`.
@@ -167,6 +174,13 @@ export function classifyDeterministicSalesSignal(
   }
 
   if (AVAILABILITY_ACCEPTANCE_PATTERNS.some((pattern) => pattern.test(phrase))) {
+    return { type: 'call_acceptance' };
+  }
+
+  if (
+    context.pendingCallReply === true
+    && PENDING_AVAILABILITY_ACCEPTANCE_PATTERNS.some((pattern) => pattern.test(phrase))
+  ) {
     return { type: 'call_acceptance' };
   }
 

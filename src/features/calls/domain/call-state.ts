@@ -37,6 +37,12 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
   }
 
   const output: Record<string, unknown> = {};
+  const toolRevision = (event: CallEvent): number => (
+    event.event_id.startsWith('retell:tool:')
+      && event.payload.event_type === 'analyzed'
+      ? event.payload.revision ?? 0
+      : 0
+  );
   const keys: readonly (keyof CallAnalysis)[] = [
     'result', 'resultado', 'nivel_interes', 'objecion', 'notas', 'call_summary',
     'user_sentiment', 'curso_ofrecido', 'precio_ofrecido', 'objecion_principal',
@@ -50,7 +56,9 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
       if (event.event_id.startsWith('retell:call_analyzed:')) return 1;
       return 2;
     };
-    return sourceRank(left) - sourceRank(right);
+    return sourceRank(left) - sourceRank(right)
+      || toolRevision(right) - toolRevision(left)
+      || left.event_id.localeCompare(right.event_id);
   });
   const operationalOrder = [...analyzed].sort((left, right) => {
     const sourceRank = (event: CallEvent): number => {
@@ -58,7 +66,9 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
       if (event.event_id.startsWith('retell:webhook:')) return 1;
       return 2;
     };
-    return sourceRank(left) - sourceRank(right);
+    return sourceRank(left) - sourceRank(right)
+      || toolRevision(right) - toolRevision(left)
+      || left.event_id.localeCompare(right.event_id);
   });
   for (const key of keys) {
     const ordered = key === 'result' || key === 'resultado' || key === 'enviar_resumen_whatsapp'

@@ -192,6 +192,33 @@ describe('matchCallHandoffFastPath', () => {
     });
   });
 
+  it('accepts Gabi\'s split-key reply only after the persisted availability checkpoint', () => {
+    const pendingAvailability = claimed({
+      texts: ['si llamam e'],
+      allowedActions: ['request_call_now'],
+      acceptedOffer: true,
+      route: 'call_direct_request',
+      awaitingReply: 'call_or_chat',
+    });
+    Object.assign(pendingAvailability.conversation_state_v1!, {
+      call_preference: 'call',
+      call_offer_status: 'accepted',
+    });
+
+    expect(matchCallHandoffFastPath(pendingAvailability)).toMatchObject({
+      response_type: 'call_confirmation',
+      business_action: { type: 'request_call_now', reason: 'direct_request' },
+    });
+  });
+
+  it('does not accept Gabi\'s split-key reply outside the availability checkpoint', () => {
+    expect(matchCallHandoffFastPath(claimed({
+      texts: ['si llamam e'],
+      allowedActions: ['request_call_now'],
+      route: 'call_direct_request',
+    }))).toBeNull();
+  });
+
   it('a direct request without policy permission falls through to the model', () => {
     expect(
       matchCallHandoffFastPath(claimed({

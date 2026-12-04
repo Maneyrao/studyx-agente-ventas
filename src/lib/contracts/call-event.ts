@@ -91,13 +91,20 @@ export const CallAnalysisSchema = z.object({
   pidio_no_contactar: z.boolean().optional(),
   pregunto_si_es_ia: z.boolean().optional(),
   compromiso_pendiente: z.string().trim().min(1).max(1024).optional(),
-  enviar_resumen_whatsapp: z.literal(true).optional(),
+  enviar_resumen_whatsapp: z.boolean().optional(),
   cursos_promocionales: z.array(z.string().trim().min(1).max(128)).max(3).optional(),
   voice_memory_candidates: z.array(VoiceMemoryCandidateSchema).max(10).optional(),
 }).strict();
 
 export const CallAnalyzedPayloadSchema = z.object({
   event_type: z.literal('analyzed'),
+  revision: z.number().int().min(1).max(100).optional(),
+  agreement: z.object({
+    course: z.string().trim().min(1).max(128).optional(),
+    payment_plan: z.string().trim().min(1).max(64).optional(),
+  }).strict().refine(
+    (value) => value.course !== undefined || value.payment_plan !== undefined,
+  ).optional(),
   analysis: CallAnalysisSchema,
 }).strict();
 

@@ -16,6 +16,8 @@ import { recordCallEvent } from './record-call-event';
 import type { PaymentPlanCode } from '@/features/payments/domain/payment-link';
 import { constantTimeSecretEqual } from '@/lib/security/shared-secret';
 import { logger } from '@/lib/observability/structured-log';
+import type { CallEvent } from '@/lib/contracts/call-event';
+import type { CallProjection } from '../domain/call-state';
 
 export type RetellPaymentPlanRequest = PaymentPlanCode | 'cuotas';
 
@@ -57,6 +59,19 @@ export interface RetellOrchestrationStore {
   }): Promise<{
     readonly recorded: boolean;
     readonly reason?: string;
+  }>;
+  recordAnalyzedResult(input: {
+    readonly event: CallEvent;
+    readonly callId: string;
+    readonly contactId: string;
+    readonly conversationId: string;
+    readonly workspaceSlug: string;
+    readonly course?: string;
+    readonly paymentPlan?: string;
+  }): Promise<{
+    readonly recorded: boolean;
+    readonly reason?: string;
+    readonly projection?: CallProjection;
   }>;
   requestAgentAPaymentLink(input: {
     readonly callId: string;
@@ -189,6 +204,7 @@ const PromotionalCoursesSchema = z.array(CourseTextSchema).max(3);
 const RETELL_NON_ANALYSIS_RESULT_KEYS = new Set([
   'resultado', 'resumen', 'objeciones', 'proximo_paso', 'nivel_interes', 'curso',
   'curso_seleccionado', 'plan_code', 'cursos_promocionales', 'enviar_resumen_whatsapp',
+  'revision',
 ]);
 
 function hasRetellExtendedResultFields(value: Record<string, unknown>): boolean {
@@ -222,6 +238,7 @@ const ToolArgsSchemas = {
       || value.email !== undefined,
   ),
   registrar_resultado: z.object({
+    revision: z.number().int().min(1).max(100).optional(),
     resultado: z.enum([
       'venta_confirmada',
       'link_enviado_sin_pago',
@@ -359,6 +376,10 @@ const RETELL_TOOL_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   PAYMENT_UNAVAILABLE: 'No pude preparar el link de pago en este momento.',
   PAYMENT_NOT_FOUND: 'El pago todavía no figura en el sistema.',
   PAYMENT_NOT_VERIFIED: 'El pago todavía no figura verificado en el sistema.',
+  PAYMENT_LINK_NOT_VERIFIED: 'El envío del link todavía no figura confirmado en el sistema.',
+  FOLLOWUP_NOT_VERIFIED: 'El seguimiento todavía no figura agendado en el sistema.',
+  RESULT_REVISION_CONFLICT: 'Esa revisión contradice otra ya registrada con el mismo número.',
+  RESULT_REVISION_STALE: 'Esa revisión es anterior a otra ya registrada.',
   MATERIAL_UNAVAILABLE: 'No pude encontrar o enviar ese material en este momento.',
   OUTBOUND_UNAVAILABLE: 'No pude entregar el mensaje al canal original.',
   CONTACT_UNAVAILABLE: 'No pude confirmar el contacto asociado a esta llamada.',
@@ -567,15 +588,35 @@ function resolveCourse(
 
 async function consultCourse(
   args: z.infer<typeof ToolArgsSchemas.consultar_curso>,
+  correlation: { readonly callId: string; readonly providerCallId: string },
   dependencies: RetellToolDependencies,
 ): Promise<Response> {
+  const unavailable = (
+    reason: 'INDEX_UNAVAILABLE' | 'INDEX_UNSAFE' | 'INDEX_INCOMPLETE'
+      | 'NO_CANONICAL_MATCH' | 'DETAIL_UNAVAILABLE' | 'DETAIL_UNSAFE' | 'DETAIL_INCOMPLETE',
+    catalogAsOf: string | null = null,
+  ): Response => {
+    logger.warn({
+      event: 'retell.course_lookup.unavailable',
+      reason,
+      call_id: correlation.callId,
+      provider_call_id: correlation.providerCallId,
+      requested_course: normalizedCatalogIdentity(args.curso).slice(0, 128),
+      requested_academy: args.academia
+        ? normalizedCatalogIdentity(args.academia).slice(0, 128)
+        : null,
+      catalog_as_of: catalogAsOf,
+    });
+    return resultError('COURSE_UNAVAILABLE');
+  };
   const rawIndex = await dependencies.business.loadCompleteIndex(dependencies.workspaceSlug);
-  if (!rawIndex || !rawCatalogIdentitiesAreSafe(rawIndex)) return resultError('COURSE_UNAVAILABLE');
+  if (!rawIndex) return unavailable('INDEX_UNAVAILABLE');
+  if (!rawCatalogIdentitiesAreSafe(rawIndex)) return unavailable('INDEX_UNSAFE', rawIndex.as_of);
   const index = buildCatalogIndexView(rawIndex);
-  if (
-    index.injection_suspected_count > 0
-    || index.offerings_total !== index.offerings.length
-  ) return resultError('COURSE_UNAVAILABLE');
+  if (index.injection_suspected_count > 0) return unavailable('INDEX_UNSAFE', rawIndex.as_of);
+  if (index.offerings_total !== index.offerings.length) {
+    return unavailable('INDEX_INCOMPLETE', rawIndex.as_of);
+  }
   const matches = resolveCourseCandidates(args.curso, args.academia, index.offerings);
   if (matches.length > 1) {
     return Response.json({
@@ -588,17 +629,21 @@ async function consultCourse(
     });
   }
   const code = matches[0]?.code ?? null;
-  if (!code) return resultError('COURSE_UNAVAILABLE');
+  if (!code) return unavailable('NO_CANONICAL_MATCH', rawIndex.as_of);
 
   const rawDetail = await dependencies.business.loadByCode(dependencies.workspaceSlug, code);
-  if (!rawDetail || !rawCatalogIdentitiesAreSafe(rawDetail)) return resultError('COURSE_UNAVAILABLE');
+  if (!rawDetail) return unavailable('DETAIL_UNAVAILABLE', rawIndex.as_of);
+  if (!rawCatalogIdentitiesAreSafe(rawDetail)) return unavailable('DETAIL_UNSAFE', rawDetail.as_of);
   const detail = buildBusinessContextView(rawDetail, {
     ...DEFAULT_BUSINESS_CONTEXT_LIMITS,
     maxOfferings: 1,
   });
   const course = detail.offerings.find((candidate) => candidate.code === code);
   if (!course || detail.offerings_truncated > 0 || detail.injection_suspected_count > 0) {
-    return resultError('COURSE_UNAVAILABLE');
+    return unavailable(
+      detail.injection_suspected_count > 0 ? 'DETAIL_UNSAFE' : 'DETAIL_INCOMPLETE',
+      rawDetail.as_of,
+    );
   }
   return Response.json({
     ok: true,
@@ -685,9 +730,11 @@ async function recordResult(
     args.curso ? `Curso: ${args.curso}` : null,
   ].filter((value): value is string => value !== null).join('\n');
   const extended = hasRetellExtendedResultFields(args as Record<string, unknown>);
-  const recorded = await recordCallEvent({
+  const event: CallEvent = {
     schema_version: 1,
-    event_id: `retell:tool:call_analyzed:${envelope.call.call_id}`,
+    event_id: args.revision === undefined
+      ? `retell:tool:call_analyzed:${envelope.call.call_id}`
+      : `retell:tool:call_analyzed:${envelope.call.call_id}:revision:${args.revision}`,
     call_id: callId,
     event_type: 'analyzed',
     sequence: 3,
@@ -695,12 +742,21 @@ async function recordResult(
     provider: 'retell',
     payload: {
       event_type: 'analyzed',
+      ...(args.revision === undefined ? {} : { revision: args.revision }),
+      ...(args.curso_seleccionado === undefined && args.plan_code === undefined
+        ? {}
+        : { agreement: {
+            ...(args.curso_seleccionado === undefined ? {} : { course: args.curso_seleccionado }),
+            ...(args.plan_code === undefined ? {} : { payment_plan: args.plan_code }),
+          } }),
       analysis: {
         result: args.resultado,
         nivel_interes: args.nivel_interes === 'nulo' ? null : (args.nivel_interes ?? null),
         objecion: args.objeciones?.join(', ') ?? null,
         notas: notes,
-        ...(args.enviar_resumen_whatsapp === true ? { enviar_resumen_whatsapp: true as const } : {}),
+        ...(args.enviar_resumen_whatsapp === undefined
+          ? {}
+          : { enviar_resumen_whatsapp: args.enviar_resumen_whatsapp }),
         ...(extended ? {
           resultado: args.resultado,
           ...(args.call_summary === undefined ? {} : { call_summary: args.call_summary }),
@@ -722,13 +778,12 @@ async function recordResult(
           : { cursos_promocionales: args.cursos_promocionales }),
       },
     },
-  }, { store: dependencies.calls });
-  if (args.resultado === 'venta_confirmada' && recorded.projection.result !== 'venta_confirmada') {
-    return resultError('PAYMENT_NOT_VERIFIED');
-  }
+  };
+  let projection: CallProjection;
   if (args.curso_seleccionado !== undefined || args.plan_code !== undefined) {
     if (!dependencies.orchestration) return resultError('TOOL_UNAVAILABLE');
-    const selection = await dependencies.orchestration.recordConfirmedSelection({
+    const recorded = await dependencies.orchestration.recordAnalyzedResult({
+      event,
       callId,
       contactId: identity.contactId,
       conversationId: identity.conversationId,
@@ -736,12 +791,34 @@ async function recordResult(
       ...(args.curso_seleccionado === undefined ? {} : { course: args.curso_seleccionado }),
       ...(args.plan_code === undefined ? {} : { paymentPlan: args.plan_code }),
     });
-    if (!selection.recorded && selection.reason) return resultError(selection.reason);
-    await dependencies.contacts.saveCorrelatedContact({
-      callId,
-      workspaceSlug: dependencies.workspaceSlug,
-      sheets: dependencies.sheets,
-    });
+    if (!recorded.recorded || !recorded.projection) {
+      return resultError(recorded.reason ?? 'TOOL_UNAVAILABLE');
+    }
+    projection = recorded.projection;
+    try {
+      await dependencies.contacts.saveCorrelatedContact({
+        callId,
+        workspaceSlug: dependencies.workspaceSlug,
+        sheets: dependencies.sheets,
+      });
+    } catch {
+      logger.warn({
+        event: 'retell.result.contact_projection_failed',
+        call_id: callId,
+        provider_call_id: envelope.call.call_id,
+      });
+    }
+  } else {
+    projection = (await recordCallEvent(event, { store: dependencies.calls })).projection;
+  }
+  if (args.resultado === 'venta_confirmada' && projection.result !== 'venta_confirmada') {
+    return resultError('PAYMENT_NOT_VERIFIED');
+  }
+  if (args.resultado === 'link_enviado_sin_pago' && projection.result !== 'link_enviado_sin_pago') {
+    return resultError('PAYMENT_LINK_NOT_VERIFIED');
+  }
+  if (args.resultado === 'seguimiento_agendado' && projection.result !== 'seguimiento_agendado') {
+    return resultError('FOLLOWUP_NOT_VERIFIED');
   }
   return Response.json({ ok: true, recorded: true });
 }
@@ -993,6 +1070,7 @@ export async function handleRetellToolRequest(
     if (expectedName === 'consultar_curso') {
       response = await consultCourse(
         envelope.args as z.infer<typeof ToolArgsSchemas.consultar_curso>,
+        { callId, providerCallId: envelope.call.call_id },
         dependencies,
       );
     } else if (expectedName === 'consultar_oferta') {

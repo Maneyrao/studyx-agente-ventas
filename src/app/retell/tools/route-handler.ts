@@ -73,7 +73,10 @@ export async function handleRetellToolRoute(
       business: new business.PostgresBusinessContextStore(database.sql),
       contacts: new contacts.PostgresRetellContactToolStore(database.sql),
       sheets: loadSheetsProjectionConfig(),
-      orchestration: new PostgresRetellOrchestrationStore(database.sql, { sendOutbound }),
+      orchestration: new PostgresRetellOrchestrationStore(database.sql, {
+        sendOutbound,
+        callEvents: callStore,
+      }),
     });
   } catch {
     return Response.json(

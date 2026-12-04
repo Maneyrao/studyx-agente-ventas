@@ -7,6 +7,11 @@ import {
 } from '@/features/orchestration/domain/sales-signal';
 
 describe('classifyDeterministicSalesSignal', () => {
+  it('recognizes a split-key call confirmation only while availability is pending', () => {
+    expect(classifyDeterministicSalesSignal('si llamam e')).toEqual({ type: 'model_required' });
+    expect(classifyDeterministicSalesSignal('si llamam e', { pendingCallReply: true }))
+      .toEqual({ type: 'call_acceptance' });
+  });
   it.each([
     ['Llamame', false],
     ['Me puedes llamar?', false],

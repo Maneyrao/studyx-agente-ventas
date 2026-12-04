@@ -1,6 +1,7 @@
 import type { ContactIntakeV1 } from '@/features/conversation/domain/conversation-planner';
 import type { PostCallFollowupBriefV1 } from '../domain/post-call-followup';
 import type { TerminalCallForFollowup } from './post-call-followup-store';
+import type { CallResult } from '@/lib/contracts/call-event';
 
 export interface PostCallCourseRecap {
   readonly commitment: 'send_whatsapp_summary';
@@ -27,6 +28,12 @@ export interface PostCallNarrativeContext {
     readonly principal_objection: string | null;
     readonly interest_level: string | null;
   } | null;
+  /** Backend-verified action receipts for continuity after voice. */
+  readonly operational_status?: {
+    readonly reported_result: CallResult | null;
+    readonly payment_link: 'sent' | 'not_sent';
+    readonly followup: 'scheduled' | 'not_scheduled';
+  };
   readonly course_recap?: PostCallCourseRecap;
   readonly failure_code: string | null;
 }

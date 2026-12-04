@@ -69,6 +69,11 @@ function dependencies(overrides: Partial<RetellOrchestrationStore> = {}) {
   } satisfies CallStore & RetellToolCallCorrelationStore;
   const orchestration: RetellOrchestrationStore = {
     recordConfirmedSelection: vi.fn(async () => ({ recorded: true })),
+    recordAnalyzedResult: vi.fn(async () => ({ recorded: true, projection: {
+      status: 'in_progress' as const,
+      analysisStatus: 'completed' as const,
+      result: 'no_interesado' as const,
+    } })),
     requestAgentAPaymentLink: vi.fn(async () => ({
       sent: true,
       reference: 'delivery_1',
