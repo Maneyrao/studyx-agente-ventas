@@ -1,5 +1,52 @@
 export const CALL_DESTINATION_E164_PATTERN = /^\+[1-9]\d{7,14}$/u;
 
+// ITU-T E.164 country codes that are one or two digits long; every other
+// assigned code is three digits. Zone 1 (NANP) and 7 are the one-digit codes.
+const TWO_DIGIT_COUNTRY_CODES = new Set([
+  '20', '27', '30', '31', '32', '33', '34', '36', '39', '40', '41', '43', '44',
+  '45', '46', '47', '48', '49', '51', '52', '53', '54', '55', '56', '57', '58',
+  '60', '61', '62', '63', '64', '65', '66', '81', '82', '84', '86', '90', '91',
+  '92', '93', '94', '95', '98',
+]);
+
+// NANP area codes outside the US and Canada. They share +1 but bill as
+// international calls and are the classic toll-fraud ("one ring") ranges.
+const NANP_NON_DOMESTIC_AREA_CODES = new Set([
+  '242', '246', '264', '268', '284', '340', '345', '441', '473', '649', '658',
+  '664', '670', '671', '684', '721', '758', '767', '784', '787', '809', '829',
+  '849', '868', '869', '876', '939',
+]);
+
+export function countryCallingCodeV1(phoneE164: string): string {
+  const digits = phoneE164.replace(/\D/gu, '');
+  if (digits.startsWith('1') || digits.startsWith('7')) return digits.slice(0, 1);
+  if (TWO_DIGIT_COUNTRY_CODES.has(digits.slice(0, 2))) return digits.slice(0, 2);
+  return digits.slice(0, 3);
+}
+
+/**
+ * A customer-supplied one-call destination may only differ from the verified
+ * contact phone within the same country (and, inside +1, the same NANP
+ * jurisdiction class). This keeps a chat message from steering a paid PSTN
+ * call to premium, satellite or foreign ranges.
+ */
+export function callDestinationWithinVerifiedCountryV1(
+  destinationE164: string,
+  verifiedE164: string,
+): boolean {
+  if (!CALL_DESTINATION_E164_PATTERN.test(destinationE164)) return false;
+  if (!CALL_DESTINATION_E164_PATTERN.test(verifiedE164)) return false;
+  const code = countryCallingCodeV1(destinationE164);
+  if (code !== countryCallingCodeV1(verifiedE164)) return false;
+  if (code !== '1') return true;
+  const destinationArea = destinationE164.slice(2, 5);
+  const verifiedArea = verifiedE164.slice(2, 5);
+  if (!NANP_NON_DOMESTIC_AREA_CODES.has(destinationArea)) {
+    return !NANP_NON_DOMESTIC_AREA_CODES.has(verifiedArea);
+  }
+  return destinationArea === verifiedArea;
+}
+
 /**
  * A one-call destination selected by Agent A from an explicit customer
  * message. It is evidence for the call effect, not a contact-profile update.

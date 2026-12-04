@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   callDestinationQuoteContainsPhoneV1,
+  callDestinationWithinVerifiedCountryV1,
+  countryCallingCodeV1,
   containsCompleteInternationalPhoneV1,
   excludeCallDestinationFromProfileV1,
 } from '@/shared/conversation/call-destination';
@@ -59,5 +61,40 @@ describe('one-call destination boundary', () => {
       updates: [correction],
       confirmedPhone: '+5491125339999',
     })).toEqual({ updates: [correction], confirmedPhone: '+5491125339999' });
+  });
+});
+
+describe('one-call destination country guard', () => {
+  it('derives E.164 country calling codes of one, two and three digits', () => {
+    expect(countryCallingCodeV1('+12125550123')).toBe('1');
+    expect(countryCallingCodeV1('+5491125334541')).toBe('54');
+    expect(countryCallingCodeV1('+59899123456')).toBe('598');
+    expect(countryCallingCodeV1('+88216123456')).toBe('882');
+  });
+
+  it('accepts another number in the same country as the verified phone', () => {
+    expect(callDestinationWithinVerifiedCountryV1('+5491125334541', '+5491133330000')).toBe(true);
+    expect(callDestinationWithinVerifiedCountryV1('+541143210000', '+5491133330000')).toBe(true);
+    expect(callDestinationWithinVerifiedCountryV1('+13055550123', '+12125550123')).toBe(true);
+    expect(callDestinationWithinVerifiedCountryV1('+14165550123', '+12125550123')).toBe(true);
+  });
+
+  it('rejects foreign, premium and satellite destinations', () => {
+    expect(callDestinationWithinVerifiedCountryV1('+59899123456', '+5491133330000')).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+12125550123', '+5491133330000')).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+88216123456', '+5491133330000')).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+5491125334541', '+12125550123')).toBe(false);
+  });
+
+  it('rejects non-domestic NANP ranges unless the verified phone is in that same area', () => {
+    expect(callDestinationWithinVerifiedCountryV1('+18765550123', '+12125550123')).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+18095550123', '+12125550123')).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+12125550123', '+18765550123')).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+18765550999', '+18765550123')).toBe(true);
+  });
+
+  it('rejects malformed numbers on either side', () => {
+    expect(callDestinationWithinVerifiedCountryV1('5491125334541', '+5491133330000')).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+5491125334541', '')).toBe(false);
   });
 });

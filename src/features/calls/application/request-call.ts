@@ -17,6 +17,7 @@ import { callIntakeRejectionReasonV1 } from '../domain/call-intake-readiness';
 import {
   CALL_DESTINATION_E164_PATTERN,
   callDestinationQuoteContainsPhoneV1,
+  callDestinationWithinVerifiedCountryV1,
   completeInternationalPhonesV1,
   type CallDestinationV1,
 } from '@/shared/conversation/call-destination';
@@ -285,7 +286,10 @@ export async function reserveCallForDecision(
   let destinationSourceMessageId: string | null = null;
   if (input.call_destination) {
     const requestedDestination = input.call_destination;
-    if (!CALL_DESTINATION_E164_PATTERN.test(requestedDestination.phone_e164)) {
+    if (
+      !CALL_DESTINATION_E164_PATTERN.test(requestedDestination.phone_e164)
+      || !callDestinationWithinVerifiedCountryV1(requestedDestination.phone_e164, callPhone)
+    ) {
       throw new CallRequestRejectedError('CALL_DESTINATION_INVALID');
     }
     const sources = await db<Array<{ id: string; content: string; created_at: string }>>`

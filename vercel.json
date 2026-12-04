@@ -32,6 +32,10 @@
       "schedule": "50 3 * * *"
     },
     {
+      "path": "/api/cron/call-appointments",
+      "schedule": "* * * * *"
+    },
+    {
       "path": "/api/cron/central-carga-enrollment",
       "schedule": "0 4 * * *"
     }

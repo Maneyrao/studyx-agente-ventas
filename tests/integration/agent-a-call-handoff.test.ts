@@ -536,6 +536,17 @@ run('agent a call handoff — refusals reserve nothing', () => {
     }), 'CALL_DESTINATION_EVIDENCE_INVALID');
   });
 
+  it('rejects a customer destination outside the verified phone country', async () => {
+    const identity = newIdentity();
+    const text = 'Llamame al +882 16 123 456';
+    const turnId = await seedTurn(identity, text);
+    await expectRejected(turnId, callConfirmation('direct_request', {
+      phone_e164: '+88216123456',
+      source_message_id: turnId,
+      source_quote: text,
+    }), 'CALL_DESTINATION_INVALID');
+  });
+
   it('does not reuse one customer destination message for a later call', async () => {
     const identity = newIdentity();
     const text = 'Llamame al +54 9 11 2533-4541';
