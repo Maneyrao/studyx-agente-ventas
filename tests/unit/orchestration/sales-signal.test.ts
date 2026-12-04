@@ -3,9 +3,19 @@ import {
   classifyBatchSalesSignal,
   classifyBatchSalesSignalWithIndex,
   classifyDeterministicSalesSignal,
+  isImmediateCallRequestV1,
 } from '@/features/orchestration/domain/sales-signal';
 
 describe('classifyDeterministicSalesSignal', () => {
+  it.each([
+    ['Llamame', false],
+    ['Me puedes llamar?', false],
+    ['Llamame ahora', true],
+    ['Me puedes llamar en este momento?', true],
+  ] as const)('separates a call request from explicit availability now: %s', (text, expected) => {
+    expect(isImmediateCallRequestV1(text)).toBe(expected);
+  });
+
   it('recognizes a direct request to be called', () => {
     expect(classifyDeterministicSalesSignal('Llamame ahora')).toEqual({
       type: 'direct_call_request',

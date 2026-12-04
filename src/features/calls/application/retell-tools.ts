@@ -113,6 +113,7 @@ export interface RetellOrchestrationStore {
     readonly whenText: string;
     readonly channel: 'llamada' | 'whatsapp';
     readonly reason: string;
+    readonly confirmedByCustomer?: boolean;
   }): Promise<{
     readonly requestId: string;
     readonly scheduledAt: string | null;
@@ -120,6 +121,7 @@ export interface RetellOrchestrationStore {
     readonly whenText: string;
     readonly channel: 'llamada' | 'whatsapp';
     readonly reason: string;
+    readonly executable?: boolean;
   }>;
 }
 
@@ -186,7 +188,7 @@ const PromotionCodeSchema = z.string().trim().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/
 const PromotionalCoursesSchema = z.array(CourseTextSchema).max(3);
 const RETELL_NON_ANALYSIS_RESULT_KEYS = new Set([
   'resultado', 'resumen', 'objeciones', 'proximo_paso', 'nivel_interes', 'curso',
-  'curso_seleccionado', 'plan_code', 'cursos_promocionales',
+  'curso_seleccionado', 'plan_code', 'cursos_promocionales', 'enviar_resumen_whatsapp',
 ]);
 
 function hasRetellExtendedResultFields(value: Record<string, unknown>): boolean {
@@ -263,6 +265,7 @@ const ToolArgsSchemas = {
     pidio_no_contactar: z.boolean().optional(),
     pregunto_si_es_ia: z.boolean().optional(),
     compromiso_pendiente: z.string().trim().min(1).max(1_024).optional(),
+    enviar_resumen_whatsapp: z.boolean().optional(),
     curso_seleccionado: CourseTextSchema.optional(),
     plan_code: z.string().trim().min(1).max(64).optional(),
     cursos_promocionales: PromotionalCoursesSchema.optional(),
@@ -328,6 +331,7 @@ const ToolArgsSchemas = {
     cuando: z.string().max(512).refine((value) => value.trim().length > 0),
     canal: z.enum(['llamada', 'whatsapp']),
     motivo: z.string().trim().min(1).max(2_048),
+    confirmado_por_cliente: z.literal(true).optional(),
   }).strict(),
 } as const;
 
@@ -696,6 +700,7 @@ async function recordResult(
         nivel_interes: args.nivel_interes === 'nulo' ? null : (args.nivel_interes ?? null),
         objecion: args.objeciones?.join(', ') ?? null,
         notas: notes,
+        ...(args.enviar_resumen_whatsapp === true ? { enviar_resumen_whatsapp: true as const } : {}),
         ...(extended ? {
           resultado: args.resultado,
           ...(args.call_summary === undefined ? {} : { call_summary: args.call_summary }),
@@ -838,19 +843,22 @@ async function runOrchestrationTool(
     whenText: args.cuando,
     channel: args.canal,
     reason: args.motivo,
+    ...(args.confirmado_por_cliente ? { confirmedByCustomer: true } : {}),
   });
+  const confirmed = result.executable === true;
   return Response.json({
     ok: true,
     seguimiento: {
-      agendado: result.scheduledAt !== null && !result.needsResolution,
-      confirmado: result.scheduledAt !== null && !result.needsResolution,
+      agendado: confirmed,
+      confirmado: confirmed,
       referencia: result.requestId,
       cuando: result.whenText,
       canal: result.channel,
       motivo: result.reason,
       needs_resolution: result.needsResolution,
-      ...(result.scheduledAt === null ? {} : { programado_para: result.scheduledAt }),
-      ...(result.scheduledAt === null ? {} : { fecha_hora_legible: result.scheduledAt }),
+      ...(confirmed && result.scheduledAt ? {
+        programado_para: result.scheduledAt, fecha_hora_legible: result.scheduledAt,
+      } : args.confirmado_por_cliente ? { motivo_no_confirmado: 'AGENDA_AUTOMATICA_NO_DISPONIBLE' } : {}),
     },
   });
 }

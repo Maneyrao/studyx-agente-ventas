@@ -83,6 +83,7 @@ import {
 } from '../lib/conversation/agent-a-brain'
 import { claimsImmediatePaymentLinkDeliveryV1 } from '../../../src/shared/conversation/payment-link-claim'
 import { claimsProgramSendNowV1 } from '../../../src/shared/conversation/program-send-claim'
+import { excludeCallDestinationFromProfileV1 } from '../../../src/shared/conversation/call-destination'
 import {
   classifyAgentAAttemptFailure,
   isAgentAProviderFailure,
@@ -572,6 +573,8 @@ function backendCommitTurnRejectionV1(input: {
           if (detailedSubjects.includes('call_consent_revoked')) {
             push('ACTION_NOT_AUTHORIZED', 'request_call_now')
             push('ACTION_NOT_AUTHORIZED', 'call_consent_revoked')
+          } else if (detailedSubjects.includes('chat_followup_not_confirmed')) {
+            push('ACTION_NOT_AUTHORIZED', 'chat_followup_not_confirmed')
           } else if (detailedSubjects.some(subject => subject.startsWith('program_send_not_executed'))) {
             // not_proposed: the material exists and was not sent; the repair may propose it.
             if (detailedSubjects.includes('send_course_program')) push('ACTION_NOT_AUTHORIZED', 'send_course_program')
@@ -1397,6 +1400,7 @@ export const processInboundTurn = new Workflow({
       accountAgentAProviderRequest()
     }
     let agentAContinuationFailure: unknown = null
+    let agentAProviderFailureObserved = false
     let callOfferAudit: {
       readonly call_offer_count_before: 0 | 1 | 2
       readonly call_offer_count_after: 0 | 1 | 2
@@ -1470,8 +1474,15 @@ export const processInboundTurn = new Workflow({
     // generation, including a repair, must pass here before it can be used.
     const persistProfileProposal = async (proposal: AgentATurnProposalV1, rejection?: TurnRejectionV1) => {
       if (!plannerlessV2Enabled || brainShadow || !owned.contact_profile || !agentABrainContext) return
-      const updates = proposal.profile_updates ?? []
-      if (updates.length > 0 || proposal.confirmed_phone) {
+      const callDestination = proposal.call_destination
+      // A one-call destination is not a profile correction. Even if the
+      // model redundantly emits both shapes, only the call effect keeps it.
+      const { updates, confirmedPhone } = excludeCallDestinationFromProfileV1({
+        destination: callDestination ?? undefined,
+        updates: proposal.profile_updates ?? [],
+        confirmedPhone: proposal.confirmed_phone,
+      })
+      if (updates.length > 0 || confirmedPhone) {
         const expectedVersion = owned.contact_profile.version
         const phase = profileCapturePhase++
         const receipt = ContactProfileReceiptSchema.parse(await step(
@@ -1479,7 +1490,7 @@ export const processInboundTurn = new Workflow({
           () => captureContactProfile.execute({ client, input: {
             trace_id: input.trace_id, turn_id: owned.turn_id, batch_id: owned.batch.id,
             claim_token: owned.batch.claim_token, expected_version: expectedVersion, updates,
-            ...(proposal.confirmed_phone ? { confirmed_phone: proposal.confirmed_phone } : {}),
+            ...(confirmedPhone ? { confirmed_phone: confirmedPhone } : {}),
           } }), { maxAttempts: 1 },
         ))
         const currentProfile = receipt.contact_profile_snapshot
@@ -1501,7 +1512,7 @@ export const processInboundTurn = new Workflow({
         // recorded. Accumulated per turn, never persisted.
         const refused = receipt.rejections.flatMap(rejection => {
           const proposed = rejection.field === 'telefono' && rejection.code === 'PHONE_CONFIRMATION_NOT_AUTHORIZED'
-            ? proposal.confirmed_phone
+            ? confirmedPhone
             : updates.find(update => update.field === rejection.field)?.value
           return typeof proposed === 'string' && proposed.trim()
             ? [{ field: rejection.field, value: proposed.trim().slice(0, 320), code: rejection.code.slice(0, 64) }] : []
@@ -2087,6 +2098,7 @@ export const processInboundTurn = new Workflow({
                   failure_codes: [...new Set([...turnDiagnostics.failure_codes,
                     ...attemptFailureDiagnosticCodes(continuationFailure)])].slice(0, 8) }
                 if (isAgentAProviderFailure(continuationFailure)) {
+                  agentAProviderFailureObserved = true
                   pipelineFailureDecision = suppress('AGENT_A_CONTINUATION_REJECTED')
                 }
               }
@@ -2170,6 +2182,7 @@ export const processInboundTurn = new Workflow({
               })
             }
           } else {
+            agentAProviderFailureObserved = true
             // Owner P0 (2026-11-03): a provider outage answers from canonical
             // facts (price, plans, catalog), never with the generic clarification.
             // Owner D2 (2026-11-18): when the turn was a payment-link request that still lacks level
@@ -2328,6 +2341,39 @@ export const processInboundTurn = new Workflow({
             : 'commercial_reply',
         )
       }
+    }
+
+    // A plain direct request with complete call data still needs the separate
+    // availability checkpoint. Normally Agent A authors that question. If the
+    // provider is unavailable, preserve the exact same state transition and
+    // ask the bounded question instead of losing the request or dispatching a
+    // call without the customer's current availability.
+    const needsCallAvailabilityCheckpoint = owned.deterministic_route === 'call_direct_request'
+      && agentABrainContext?.capabilities.call_execution?.next_step === 'confirm_availability'
+    if (needsCallAvailabilityCheckpoint
+      && !brainShadow
+      && agentAProviderFailureObserved
+      && agentTurnV2Commit === null
+      && pipelineCommit === null
+      && pipelineFailureDecision !== null) {
+      agentTurnV2Commit = {
+        schema_version: 2,
+        proposal: {
+          schema_version: 1,
+          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+          response: { messages: ['Perfecto. Puedes atender la llamada ahora?'], call_offer: null },
+          proposed_action: { type: 'none' },
+          course_mentions: [],
+          used_fact_ids: [], used_memory_ids: [], memory_candidates: [],
+          profile_updates: [], profile_requests: [], repair_of: null,
+        },
+      }
+      pipelineCommit = null
+      pipelineFailureDecision = null
+      pipelineMemoryCandidates = []
+      pipelineDecisionProvider = 'botpress'
+      pipelineDecisionModel = 'policy:call-availability-continuity'
+      pipelinePromptVersion = AGENT_A_BRAIN_PROMPT_VERSION
     }
 
     // P:212/236: Agent A writes the normal confirmation. If generation or

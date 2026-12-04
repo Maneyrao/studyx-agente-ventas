@@ -5,10 +5,12 @@ import { dispatchCall } from '@/features/calls/application/dispatch-call';
 import { createAgentAPostCallComposer } from '@/features/calls/adapters/agent-a-post-call-narrative';
 import { runPostCallFollowup } from '@/features/calls/application/post-call-followup';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
+import { loadWhatsAppAppointmentDeadline } from '@/features/calls/adapters/postgres-call-appointments';
 import { PostgresPostCallFollowupStore } from '@/features/calls/adapters/postgres-post-call-followup-store';
 import { ConfirmedVoiceProviderError, type VoiceProvider } from '@/features/calls/ports/voice-provider';
 import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
-import { loadVoiceDispatchConfig } from '@/lib/config';
+import { callAppointmentsEnabled } from '@/features/calls/domain/call-appointments';
+import { loadBotpressManagedMessagingConfig, loadVoiceDispatchConfig } from '@/lib/config';
 import { logger } from '@/lib/observability/structured-log';
 import { buildDispatchVoiceProvider } from './route-dependencies';
 
@@ -43,7 +45,11 @@ export async function POST(
       cancelCall: (providerCallId) => configuredProvider().cancelCall(providerCallId),
     };
     const workerId = (request.headers.get('x-request-id') ?? `dispatch:${parsedCallId.data}`).slice(0, 256);
-    const result = await dispatchCall({ callId: parsedCallId.data, workerId }, { store, provider });
+    const result = await dispatchCall({ callId: parsedCallId.data, workerId }, {
+      store, provider,
+      ...(callAppointmentsEnabled() ? { loadWhatsAppAppointmentDeadline: async (callId) =>
+        loadBotpressManagedMessagingConfig() ? loadWhatsAppAppointmentDeadline(sql, callId) : null } : {}),
+    });
     if (result.status === 'failed') {
       // A rejected dispatch may never produce a webhook. Reuse the durable
       // post-call recovery in the request background lifetime; its stable key covers replay

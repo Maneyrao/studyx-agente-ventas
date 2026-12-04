@@ -1,9 +1,11 @@
+import type { ChatFollowupCapability } from '@/shared/conversation/chat-followup';
 import { resolveCatalogFromSnapshot, latestAgentTurnMessages, deriveCourseSelection, activeSessionRecentTurns,
   currentFactualCourseReferencesV1, deriveCourseFamilyOfferingsV1 } from '../domain/course-focus';
 import { computeActionRequirementsV1, type ActionRequirementV1 } from '@/shared/conversation/action-requirements';
 import type { ContactProfileContextV1 } from '@/shared/conversation/contact-profile-contract';
 import type { RecordedNegotiationFactsV1 } from '@/shared/conversation/negotiation-facts';
 import { evaluateTurnPolicy, type TurnPolicy } from '../domain/turn-policy';
+import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '../domain/business-context';
 import type { SalesContextState } from '@/features/sales/domain/sales-context';
 import type { ConversationStateV1 } from '@/features/conversation/domain/conversation-pipeline';
@@ -129,6 +131,8 @@ export interface ClaimBatchDependencies {
   ) => Promise<CallIntakeReadinessV1>;
   /** A delivered reply proposed a corrected phone the customer has not confirmed. */
   readonly phoneCorrectionPending?: (input: { latest_message_id: string; call_phone: string }) => Promise<boolean>;
+  readonly chatFollowup?: (input: { turn_id: string; conversation_id: string; contact_id: string }) => Promise<ChatFollowupCapability | null>;
+  readonly liveCallAppointment?: (input: { turn_id: string; conversation_id: string; contact_id: string }) => Promise<boolean>;
   /** Canonical Stripe ledger projection; customer text never supplies it. */
   readonly paymentVerification?: (contactId: string, purchase?: {
     offering_code: string | null;
@@ -238,6 +242,7 @@ export interface ClaimedTurn {
   readonly contact_profile?: ContactProfileContextV1 | null;
   readonly payment_verification: PaymentVerificationV1 | null;
   readonly course_bonus_capability?: CourseBonusCapabilityV1 | null;
+  readonly chat_followup?: ChatFollowupCapability;
   readonly course_programs?: { readonly available_offering_codes: readonly string[]; readonly sent_offering_codes: readonly string[] };
   readonly negotiation_facts?: RecordedNegotiationFactsV1 | null;
   /** Persisted commercial memories (latest per type/key), each with its source quote. */
@@ -1064,10 +1069,20 @@ export async function claimBatch(
         loadConversationSessionConfig().sessionIdleMs,
       )
     : null;
+  const appointmentScope = { turn_id: facts.representative_turn_id,
+    conversation_id: claim.conversation_id!, contact_id: facts.contact.id };
+  const [liveAppointment, chatFollowup] = await Promise.all([
+    deps.liveCallAppointment?.(appointmentScope).catch(() => false) ?? false,
+    policy.may_respond && !policy.blocked
+      ? deps.chatFollowup?.(appointmentScope).catch(() => null) ?? null : null,
+  ]);
   const currentSalesSignal = classifyBatchSalesSignal(
     batchMessages.map((message) => message.content),
-    { pendingCallReply: effectivePersistedConversationState?.awaiting_reply === 'call_or_chat' },
+    { pendingCallReply: !chatFollowup?.reply_is_chat_only && (liveAppointment || effectivePersistedConversationState?.awaiting_reply === 'call_or_chat') },
   );
+  const confirmsAppointment = liveAppointment && !chatFollowup?.reply_is_chat_only && policy.may_respond && !policy.blocked
+    && salesContext.active_call === null
+    && isLiveAppointmentAcceptance(batchMessages.map((message) => message.content));
   const currentCustomerResumesCommercialFlow = customerResumesCommercialFlowAfterCallV1(
     batchMessages.map((message) => message.content),
   );
@@ -1098,10 +1113,11 @@ export async function claimBatch(
           stage: currentSelection.offering_code === null && !mayInheritPersistedSelection
             ? 'exploring' as const
             : persistedConversationState.stage,
-          call_preference: persistedConversationState.call_preference,
-          call_offer_status: persistedConversationState.call_offer_status,
+          call_preference: confirmsAppointment ? 'call' as const : persistedConversationState.call_preference,
+          call_offer_status: confirmsAppointment ? 'accepted' as const : persistedConversationState.call_offer_status,
           call_offer_count: persistedConversationState.call_offer_count,
-          awaiting_reply: currentSelection.offering_code === null && !mayInheritPersistedSelection
+          awaiting_reply: confirmsAppointment ? 'call_or_chat' as const
+            : currentSelection.offering_code === null && !mayInheritPersistedSelection
             ? 'none' as const
             : persistedConversationState.awaiting_reply,
           payment_link_request: currentSelection.offering_code === null && !mayInheritPersistedSelection
@@ -1114,10 +1130,11 @@ export async function claimBatch(
           selected_offering_code: salesContext.offering_code,
           selected_payment_plan: salesContext.selected_payment_plan,
           stage: salesContext.stage,
-          call_preference: 'unknown' as const,
-          call_offer_status: salesContext.open_call_offer ? 'offered' as const : 'not_offered' as const,
+          call_preference: confirmsAppointment ? 'call' as const : 'unknown' as const,
+          call_offer_status: confirmsAppointment ? 'accepted' as const
+            : salesContext.open_call_offer ? 'offered' as const : 'not_offered' as const,
           call_offer_count: salesContext.open_call_offer ? 1 as const : 0 as const,
-          awaiting_reply: salesContext.open_call_offer ? 'call_or_chat' as const : 'none' as const,
+          awaiting_reply: confirmsAppointment || salesContext.open_call_offer ? 'call_or_chat' as const : 'none' as const,
           payment_link_request: null,
           payment_reported: false,
           version: 0,
@@ -1214,7 +1231,7 @@ export async function claimBatch(
     && salesContext.active_call === null
     && policy.may_respond
     && !policy.blocked;
-  if (resumesCustomerRequestedCall) {
+  if (resumesCustomerRequestedCall || (confirmsAppointment && callIntakeReadiness.status === 'ready')) {
     salesContext = {
       ...salesContext,
       allowed_actions: [...new Set([...salesContext.allowed_actions, 'request_call_now' as const])],
@@ -1232,28 +1249,10 @@ export async function claimBatch(
   ) {
     deterministic_route = 'call_phone_required';
   }
-  // A proposed phone correction the customer has not confirmed: no call
-  // action and no forced call route, so Agent A's own reply asks to confirm
-  // the number (replay 25dc2ab c06: the forced route replaced that reply with
-  // «Claro. Puedes atender ahora?» and the confirmation could never land).
-  const callPhone = contactIntake.telefono;
-  if (callPhone && (salesContext.allowed_actions.includes('request_call_now')
-    || deterministic_route === 'call_direct_request' || deterministic_route === 'call_accepted_offer')) {
-    const readPending = deps.phoneCorrectionPending ?? (deps.contactIntake ? async () => false
-      : async (pendingInput: { latest_message_id: string; call_phone: string }) => {
-          const [{ hasPendingPhoneCorrectionV1 }, { sql }] = await Promise.all([
-            import('@/lib/repositories/pending-phone-correction.repository'), import('@/lib/db/orchestrator')]);
-          return hasPendingPhoneCorrectionV1(sql, pendingInput);
-        });
-    const latest = batchMessages[batchMessages.length - 1];
-    if (latest && await readPending({ latest_message_id: latest.id, call_phone: callPhone }).catch(() => false)) {
-      salesContext = { ...salesContext,
-        allowed_actions: salesContext.allowed_actions.filter((action) => action !== 'request_call_now') };
-      if (deterministic_route === 'call_direct_request' || deterministic_route === 'call_accepted_offer') {
-        deterministic_route = 'call_phone_required';
-      }
-    }
-  }
+  // A pending profile-phone correction is still enforced atomically by the
+  // call reservation. Keeping the semantic action available here lets Agent A
+  // distinguish an evidence-backed one-call destination from a contact
+  // correction; neither path can dial before the reservation revalidates it.
 
   return {
     outcome: 'claimed',
@@ -1280,6 +1279,7 @@ export async function claimBatch(
     payment_verification: paymentVerification,
     course_bonus_capability: courseBonusCapability,
     ...(courseProgramsCapability ? { course_programs: courseProgramsCapability } : {}),
+    ...(chatFollowup ? { chat_followup: chatFollowup } : {}),
     negotiation_facts: negotiationFacts,
     sales_profile: salesProfile,
     action_requirements: computeActionRequirementsV1({

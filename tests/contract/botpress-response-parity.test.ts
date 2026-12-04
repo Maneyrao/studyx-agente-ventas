@@ -397,7 +397,9 @@ describe('decision schema parity', () => {
     expect(callAction).toContain('request_call_now');
     expect(callAction).toContain("z.enum(['direct_request', 'accepted_offer'])");
     expect(callAction).toContain('.strict()');
-    expect(callAction).not.toMatch(/phone|contact_id|call_id:|provider_call_id|consent/i);
+    expect(callAction).toContain('call_destination');
+    expect(callAction).toContain('phone_e164');
+    expect(callAction).not.toMatch(/contact_id|call_id:|provider_call_id|consent_evidence/i);
 
     // `escalate_to_human` must be unreachable from the producer side. The
     // backend refuses it too, but an agent that cannot express it never spends

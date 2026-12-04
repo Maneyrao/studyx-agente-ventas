@@ -650,6 +650,23 @@ describe('Retell P0 tool boundary', () => {
     }));
   });
 
+  it.each([true, false, undefined])('records a WhatsApp recap only for an explicit true (%s)', async (committed) => {
+    const deps = dependencies();
+    const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
+      resultado: 'no_es_buen_momento', resumen: 'Se discutieron tres cursos.',
+      proximo_paso: 'Enviar resumen por WhatsApp.',
+      ...(committed === undefined ? {} : { enviar_resumen_whatsapp: committed }),
+    }), deps);
+    expect(result.body).toEqual({ ok: true, recorded: true });
+    const hasCommitment = expect.objectContaining({
+      event_type: 'analyzed', payload: expect.objectContaining({
+        analysis: expect.objectContaining({ enviar_resumen_whatsapp: true }),
+      }),
+    });
+    if (committed === true) expect(deps.calls.appendEvent).toHaveBeenCalledWith(hasCommitment);
+    else expect(deps.calls.appendEvent).not.toHaveBeenCalledWith(hasCommitment);
+  });
+
   it('persists promotional courses from registrar_resultado as informational analysis only', async () => {
     const deps = dependencies();
     const result = await invoke('registrar_resultado', envelope('registrar_resultado', {

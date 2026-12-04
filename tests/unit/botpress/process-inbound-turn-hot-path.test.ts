@@ -5856,7 +5856,7 @@ describe('processInboundTurn hot path', () => {
     });
   });
 
-  it('executes an authorized direct call request without depending on a model provider', async () => {
+  it('executes a direct call reply after the persisted availability checkpoint', async () => {
     const claimed = claimedResponse() as unknown as ClaimedTurn;
     claimed.features = {
       agent_loop_v3_mode: 'off',
@@ -5871,7 +5871,7 @@ describe('processInboundTurn hot path', () => {
       stage: 'exploring', call_preference: 'call', call_offer_status: 'accepted',
       call_offer_count: 1, awaiting_reply: 'call_or_chat', version: 2,
     };
-    claimed.context.batch_messages[0].content = 'Llamame';
+    claimed.context.batch_messages[0].content = 'Sí, llamame';
     claimed.sales_context.allowed_actions = ['request_call_now'];
     claimed.contact_intake_missing = [];
     claimed.catalog_index = { as_of: NOW, offerings_total: 0, offerings: [], injection_suspected_count: 0 };
@@ -5903,7 +5903,60 @@ describe('processInboundTurn hot path', () => {
     });
   });
 
-  it('keeps a direct call request without a prior availability question as «Dale, te llamo ahora.» when the model is unavailable', async () => {
+  it('does not replace a valid model-owned reply at the availability checkpoint', async () => {
+    const claimed = claimedResponse() as unknown as ClaimedTurn;
+    claimed.features = {
+      agent_loop_v3_mode: 'off',
+      conversation_pipeline_v1_enabled: false,
+      agent_a_brain_v1_enabled: true,
+      agent_a_brain_v1_shadow: false,
+    };
+    claimed.deterministic_route = 'call_direct_request';
+    configuration.agentAPlannerlessV2Enabled = true;
+    claimed.conversation_state_v1 = {
+      selected_offering_code: null, selected_payment_plan: null,
+      stage: 'exploring', call_preference: 'unknown', call_offer_status: 'not_offered',
+      call_offer_count: 0, awaiting_reply: 'none', version: 2,
+    };
+    claimed.context.batch_messages[0].content = 'Llamame';
+    claimed.sales_context.allowed_actions = ['request_call_now'];
+    claimed.contact_intake_missing = [];
+    claimed.catalog_index = { as_of: NOW, offerings_total: 0, offerings: [], injection_suspected_count: 0 };
+    actionSpies.claim.mockResolvedValue(claimed);
+    actionSpies.agentABrainDeepSeek.mockResolvedValueOnce({
+      proposal: {
+        schema_version: 1,
+        move: { schema_version: 1, move: 'continue_by_chat', secondary_moves: [], vetoes: [], confidence: 0.97 },
+        response: { messages: ['Claro, primero te respondo esto y después vemos la llamada.'] },
+        proposed_action: { type: 'none' },
+        used_fact_ids: [], used_memory_ids: [], memory_candidates: [],
+      },
+      provider: 'deepseek-direct', model: 'deepseek-v4-flash', latency_ms: 1, attempt_count: 1,
+    });
+    const step = Object.assign(
+      async (_name: string, run: () => Promise<unknown>) => run(),
+      { sleep: vi.fn(async () => undefined) },
+    );
+    const handler = (processInboundTurn as unknown as {
+      definition: { handler: (args: Record<string, unknown>) => Promise<unknown> };
+    }).definition.handler;
+
+    await handler({
+      input: workflowInput(), state: processingState(), step, execute: vi.fn(), client: {},
+      signal: new AbortController().signal, workflow: { id: 'workflow-test' },
+    });
+
+    expect(actionSpies.commit.mock.calls[0]?.[0]?.input).toMatchObject({
+      conversation_pipeline_v1: null,
+      agent_turn_v2: { proposal: {
+        move: { move: 'continue_by_chat' },
+        response: { messages: ['Claro, primero te respondo esto y después vemos la llamada.'] },
+        proposed_action: { type: 'none' },
+      } },
+    });
+  });
+
+  it('keeps the availability checkpoint when a plain direct call request meets a provider outage', async () => {
     const claimed = claimedResponse() as unknown as ClaimedTurn;
     claimed.features = {
       agent_loop_v3_mode: 'off',
@@ -5924,7 +5977,7 @@ describe('processInboundTurn hot path', () => {
     claimed.catalog_index = { as_of: NOW, offerings_total: 0, offerings: [], injection_suspected_count: 0 };
     actionSpies.claim.mockResolvedValue(claimed);
     secrets.DEEPSEEK_API_KEY = 'deepseek-local-test-only';
-    actionSpies.agentABrainDeepSeek.mockRejectedValueOnce(new Error('MODEL_PROVIDER_UNAVAILABLE'));
+    actionSpies.agentABrainDeepSeek.mockRejectedValue(new Error('MODEL_PROVIDER_UNAVAILABLE'));
     const step = Object.assign(
       async (_name: string, run: () => Promise<unknown>) => run(),
       { sleep: vi.fn(async () => undefined) },
@@ -5944,8 +5997,8 @@ describe('processInboundTurn hot path', () => {
     expect(actionSpies.commit.mock.calls[0]?.[0]?.input).toMatchObject({
       conversation_pipeline_v1: null,
       agent_turn_v2: { schema_version: 2, proposal: {
-        response: { messages: ['Dale, te llamo ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        response: { messages: [expect.stringMatching(/puedes atender ahora\?/i)] },
+        proposed_action: { type: 'none' },
       } },
     });
   });

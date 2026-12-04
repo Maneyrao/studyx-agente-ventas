@@ -4,13 +4,17 @@ import {
 } from '../../schemas/agent-a-brain';
 import type { ClaimedTurn } from '../../schemas/contracts';
 import type { ConversationMoveV1 } from '../../schemas/conversation-pipeline';
-import { classifyBatchSalesSignal } from '../../../../src/features/orchestration/domain/sales-signal';
+import {
+  batchHasImmediateCallRequestV1,
+  classifyBatchSalesSignal,
+} from '../../../../src/features/orchestration/domain/sales-signal';
 import { supportsChatPreferenceV1 } from './channel-preference-evidence';
 import { mayOfferCallV1 } from '../../../../src/shared/conversation/bonus-ladder';
 import { isBonusCheckoutStateV1 } from '../../../../src/shared/conversation/deterministic-sales-rules';
 import { STUDYX_GENERAL_FACTS_V1 } from '../../../../src/shared/catalog/studyx-general-facts';
 import { currentFactualCourseReferencesV1, latestAgentTurnMessages,
   type FactualCourseReferenceV1 } from '../../../../src/features/orchestration/domain/course-focus';
+import { containsCompleteInternationalPhoneV1 } from '../../../../src/shared/conversation/call-destination';
 
 const MEMORY_TYPES = new Set([
   'study_goal', 'study_context', 'preference', 'constraint',
@@ -155,6 +159,22 @@ function inputCapabilityV1(claimed: ClaimedTurn): NonNullable<AgentAContextV1['t
     status: 'partially_understood',
     unavailable_message_count: unavailableMessageCount,
   };
+}
+
+function callDestinationSourcesV1(claimed: ClaimedTurn): ReadonlyArray<{ id: string; text: string }> {
+  const candidates = [
+    ...claimed.context.recent_turns.flatMap((turn) => (
+      turn.direction === 'inbound' && turn.id && containsCompleteInternationalPhoneV1(turn.content)
+        ? [{ id: turn.id, text: turn.content }]
+        : []
+    )),
+    ...claimed.context.batch_messages.flatMap((message) => (
+      containsCompleteInternationalPhoneV1(message.content)
+        ? [{ id: message.id, text: message.content }]
+        : []
+    )),
+  ];
+  return [...new Map(candidates.map((candidate) => [candidate.id, candidate])).values()].slice(-20);
 }
 
 function previousAgentRepliesV1(claimed: ClaimedTurn): readonly string[] {
@@ -507,8 +527,8 @@ export function buildAgentAContextV1(
     && !currentCodeBelongsToPackage
     && state.stage === 'closed';
   const effectiveStage = startsFreshInterestCycle ? 'exploring' as const : state.stage;
-  const effectiveCallPreference = startsFreshInterestCycle ? 'unknown' as const : state.call_preference;
-  const effectiveCallOfferStatus = startsFreshInterestCycle ? 'not_offered' as const : state.call_offer_status;
+  const effectiveCallPreference = state.call_preference;
+  const effectiveCallOfferStatus = state.call_offer_status;
   const effectiveAwaitingReply = startsFreshInterestCycle ? 'none' as const : state.awaiting_reply;
   const effectivePaymentReported = startsFreshInterestCycle ? false : state.payment_reported === true;
   // Un turno vago no deja que una memoria vieja conteste por el cliente: de
@@ -573,9 +593,8 @@ export function buildAgentAContextV1(
           || fact.kind === 'offering_duration'
           || fact.kind === 'offering_modality' || fact.kind === 'offering_syllabus').slice(0, 4),
     }));
-  const callOfferCount = startsFreshInterestCycle
-    ? 0
-    : state.call_offer_count ?? (state.call_offer_status === 'not_offered' ? 0 : 1);
+  const callOfferCount = state.call_offer_count
+    ?? (state.call_offer_status === 'not_offered' ? 0 : 1);
   const selectedPlan = selectedCode === null ? null : state.selected_payment_plan;
   const suppressContactMemories = wanderingTurn;
   // El scoping gobierna qué memorias se muestran, nunca qué datos faltan.
@@ -602,9 +621,12 @@ export function buildAgentAContextV1(
   const currentLogicalMessages = currentLogicalMessagesV1(claimed);
   const currentSalesSignal = classifyBatchSalesSignal(
     currentLogicalMessages.map((message) => message.content),
-    { pendingCallReply: effectiveAwaitingReply === 'call_or_chat' },
+    { pendingCallReply: !claimed.chat_followup?.reply_is_chat_only && effectiveAwaitingReply === 'call_or_chat' },
   );
-  const currentCallAuthorization = currentSalesSignal.type === 'direct_call_request';
+  const currentCallRequest = currentSalesSignal.type === 'direct_call_request';
+  const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(
+    currentLogicalMessages.map((message) => message.content),
+  );
   const inputCapability = inputCapabilityV1(claimed);
   const hasReadableCurrentInput = inputCapability.status !== 'unreadable';
   const previousAgentReplies = previousAgentRepliesV1(claimed);
@@ -652,11 +674,14 @@ export function buildAgentAContextV1(
         telefono: nonBlankOrNull(claimed.contact_intake.telefono),
       }
     : null;
-  const awaitingCallAvailability = effectiveCallPreference === 'call'
+  const awaitingCallAvailability = !claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call'
     && effectiveCallOfferStatus === 'accepted'
     && effectiveAwaitingReply === 'call_or_chat';
-  const availabilityConfirmed = currentSalesSignal.type === 'direct_call_request'
-    || currentSalesSignal.type === 'call_acceptance';
+  // Once the durable checkpoint was actually asked, a natural reply such as
+  // "sí, llamame" confirms current availability too. The same words before
+  // that checkpoint remain only a request and still require the question.
+  const availabilityConfirmed = currentSalesSignal.type === 'call_acceptance'
+    || (awaitingCallAvailability && currentSalesSignal.type === 'direct_call_request');
   const currentTurnChoosesChat = supportsChatPreferenceV1(
     currentLogicalMessages.map((message) => message.content).join('\n'),
     awaitingCallAvailability,
@@ -668,7 +693,7 @@ export function buildAgentAContextV1(
     && hasReadableCurrentInput
     && !claimed.contact.blocked
     && claimed.sales_context.active_call === null
-    && (currentCallAuthorization || (
+    && (currentImmediateCallAuthorization || (
       awaitingCallAvailability
       && availabilityConfirmed
     ))
@@ -677,11 +702,11 @@ export function buildAgentAContextV1(
   const callExecutionNextStep = mayRequestCallNow
     ? 'dispatch_authorized' as const
     : callIntentRemainsActive
-      && (currentCallAuthorization
-        || (effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))
+      && (currentCallRequest
+        || (!claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))
       && requiredContactFields.call.length > 0
       ? 'collect_contact_details' as const
-      : callIntentRemainsActive && awaitingCallAvailability
+      : callIntentRemainsActive && (currentCallRequest || awaitingCallAvailability)
         ? 'confirm_availability' as const
         : 'none' as const;
 
@@ -744,6 +769,7 @@ export function buildAgentAContextV1(
         id: message.id,
         text: message.content,
       })),
+      call_destination_sources: callDestinationSourcesV1(claimed),
       input_capability: inputCapability,
       recent_turns: logicalHistory.slice(-LOGICAL_HISTORY_LIMIT).map((turn) => ({
         id: turn.id,
@@ -925,6 +951,7 @@ export function buildAgentAContextV1(
             retention_used: claimed.course_bonus_capability.sales_flow.retention_used,
             promo_expires_at: claimed.course_bonus_capability.sales_flow.promo_expires_at } } }
         : {}),
+      ...(claimed.chat_followup ? { chat_followup: claimed.chat_followup } : {}),
       ...(claimed.course_programs ? { course_programs: claimed.course_programs } : {}),
       intake_status: intakeStatus,
       authorized_payment_plan: selectedPlan,

@@ -220,9 +220,9 @@ export function authorizeAgentTurnV2(input: {
       // can abandon it for another paid course.
       ? discussesDifferentOffering && changesCourse
       : false;
-  const effectiveCallPreference = startsFreshSalesCycle ? 'unknown' as const : state.call_preference;
-  const effectiveCallOfferStatus = startsFreshSalesCycle ? 'not_offered' as const : state.call_offer_status;
-  const effectiveCallOfferCount = startsFreshSalesCycle ? 0 : state.call_offer_count;
+  const effectiveCallPreference = state.call_preference;
+  const effectiveCallOfferStatus = state.call_offer_status;
+  const effectiveCallOfferCount = state.call_offer_count;
   const effectiveStage = startsFreshSalesCycle ? 'exploring' as const : state.stage;
   const effectiveAwaitingReply = startsFreshSalesCycle ? 'none' as const : state.awaiting_reply;
   // Live 2026-11-10: «prefiero un solo pago» with Community Manager in focus was
@@ -406,7 +406,7 @@ export function authorizeAgentTurnV2(input: {
     && !isCheckoutV1({ stage: effectiveStage, awaiting_reply: effectiveAwaitingReply,
       payment_link_request_pending: !startsFreshSalesCycle && state.payment_link_request?.status === 'pending' }, proposal)
     && effectiveCallOfferCount < 2
-    && effectiveCallPreference !== 'call'
+    && !['call', 'chat', 'declined'].includes(effectiveCallPreference)
     && effectiveCallOfferStatus !== 'accepted'
     && effectiveStage !== 'handoff'
     && effectiveStage !== 'closed'

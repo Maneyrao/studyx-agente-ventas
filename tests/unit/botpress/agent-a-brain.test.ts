@@ -922,7 +922,10 @@ describe('Agent A Brain V1', () => {
 
   it('leaves the timing of an optional call invitation to the conversational model', () => {
     expect(buildAgentABrainInstructionsV1(context())).toContain(
-      'ofrece la llamada cuando el cliente la pida, cuando una duda o comparación compleja se resuelva mejor hablando, o como escalón 4',
+      'Por iniciativa propia, ofrécela con una razón concreta y breve',
+    );
+    expect(buildAgentABrainInstructionsV1(context())).toContain(
+      'Nunca la ofrezcas antes de entender qué busca',
     );
   });
 

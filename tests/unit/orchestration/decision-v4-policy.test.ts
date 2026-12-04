@@ -4,8 +4,9 @@ import { describe, expect, it } from 'vitest';
  * Decision v4 freezes the call protocol between Agent A and the backend:
  * `call_offer` proposes (no side effect, waits for the customer) and
  * `call_confirmation` + `request_call_now` commits to asking for a call.
- * The model can never smuggle identity: phone, contact_id, call_id,
- * provider IDs and consent evidence are derived by the backend only.
+ * The model can never smuggle contact identity, call/provider IDs or consent
+ * evidence. A one-call destination is allowed only in its evidence-backed
+ * structured field and never changes the durable contact.
  */
 import {
   DecisionValidationError,
@@ -85,6 +86,34 @@ describe('parseDecisionV4 — request_call_now', () => {
     );
     expect(parsed.business_action).toEqual({ type: 'request_call_now', reason: 'direct_request' });
     expect(parsed.schema_version).toBe(4);
+  });
+
+  it('accepts an evidence-backed one-call destination without changing contact identity', () => {
+    const callDestination = {
+      phone_e164: '+5491125334541',
+      source_message_id: '10000000-0000-4000-8000-000000000001',
+      source_quote: 'llamame al +54 9 11 2533-4541',
+    };
+    expect(parseDecisionV4(v4({
+      business_action: {
+        type: 'request_call_now', reason: 'direct_request', call_destination: callDestination,
+      },
+    })).business_action).toEqual({
+      type: 'request_call_now', reason: 'direct_request', call_destination: callDestination,
+    });
+  });
+
+  it('rejects a malformed one-call destination', () => {
+    expect(codeOf(v4({
+      business_action: {
+        type: 'request_call_now', reason: 'direct_request',
+        call_destination: {
+          phone_e164: '1125334541',
+          source_message_id: '10000000-0000-4000-8000-000000000001',
+          source_quote: 'llamame al 1125334541',
+        },
+      },
+    }))).toBe('INVALID_BUSINESS_ACTION');
   });
 
   it('rejects request_call_now outside call_confirmation', () => {

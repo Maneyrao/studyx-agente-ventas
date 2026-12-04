@@ -1,3 +1,4 @@
+import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
 import { isCheckoutLockedV1 } from '@/features/payments/application/negotiation-payment-state';
 import { courseBonusLadderRejectionSubjectsV1 } from '@/shared/conversation/bonus-ladder-rejection';
 import { copyNamesCourseV1 } from '@/shared/conversation/course-bonus-claim';
@@ -954,6 +955,15 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           },
           workspace_slug: workspaceSlug,
           proposal: agentTurnProposal,
+          ...(proposedActionType === 'request_call_now' ? {
+            reply_to_chat_followup: (await loadChatFollowupCapability(db, {
+              turn_id: turn.id, workspace_id: workspaceId, conversation_id: turn.conversation_id,
+              contact_id: turn.contact_id,
+            }))?.reply_is_chat_only === true,
+            live_call_appointment: (await (await import('@/features/calls/adapters/postgres-call-appointments'))
+              .findLiveCallAppointment(db, { turn_id: turn.id, contact_id: turn.contact_id,
+                conversation_id: turn.conversation_id })) !== null,
+          } : {}),
           conversation_only: validatedInput.agent_turn_v2.conversation_only,
           requested_action: validatedInput.agent_turn_v2.requested_action,
           operational_continuity: validatedInput.agent_turn_v2.operational_continuity,
@@ -1885,6 +1895,9 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
               }
             : {}),
           course_of_interest: decision.business_action.course_of_interest ?? null,
+          ...(decision.business_action.call_destination
+            ? { call_destination: decision.business_action.call_destination }
+            : {}),
           prompt_version: validatedInput.model.prompt_version,
         });
       } catch (error) {
@@ -2185,6 +2198,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           LIMIT 1
         `;
         canonicalWorkspaceId = workspaceRows[0]?.id ?? null;
+      }
+      if (preparedAgentTurn?.chat_followup && !egressSuppressed && !committedBusinessAction) {
+        if (!canonicalWorkspaceId || !await recordChatFollowup(db, {
+          workspace_id: canonicalWorkspaceId, conversation_id: turn.conversation_id,
+          contact_id: turn.contact_id, turn_id: turn.id,
+        }, preparedAgentTurn.chat_followup, lastMessage)) {
+          throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:ACTION_NOT_AUTHORIZED', ['chat_followup_not_confirmed']);
+        }
       }
       if (preparedAgentTurn && canonicalWorkspaceId) {
         // A fresh conversation has no state row until the final transition.

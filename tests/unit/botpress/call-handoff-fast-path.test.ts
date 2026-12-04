@@ -13,6 +13,7 @@ const UUID = '18a823e8-27c2-4279-9956-058f45f33cd5';
 
 function claimed(overrides: {
   texts?: string[];
+  recentTexts?: string[];
   allowedActions?: Array<'offer_call' | 'request_call_now'>;
   contactIntakeMissing?: Array<'nombre' | 'apellido' | 'correo' | 'telefono'>;
   openOffer?: boolean;
@@ -67,7 +68,11 @@ function claimed(overrides: {
         created_at: '2026-08-16T00:00:00.000Z',
         message_type: 'text',
       })),
-      recent_turns: [],
+      recent_turns: (overrides.recentTexts ?? []).map((content, index) => ({
+        direction: 'inbound' as const,
+        content,
+        created_at: `2026-08-15T23:59:${String(index).padStart(2, '0')}.000Z`,
+      })),
       summary: { text: null, version: 0, updated_at: null },
       selected_memories: [],
       long_term_memory_available: false,
@@ -128,7 +133,34 @@ describe('matchCallHandoffFastPath', () => {
     expect(decision!.response).not.toMatch(/conectad|en línea|sonando/i);
   });
 
-  it('keeps only a receipt as outage continuity without claiming provider dispatch', () => {
+  it('does not dispatch a plain call request before the separate availability confirmation', () => {
+    expect(matchCallHandoffFastPath(claimed({
+      texts: ['Llamame'],
+      allowedActions: ['request_call_now'],
+      route: 'call_direct_request',
+    }))).toBeNull();
+  });
+
+  it('lets the model bind an explicit alternate destination in the current batch', () => {
+    expect(matchCallHandoffFastPath(claimed({
+      texts: ['Llamame al +54 9 11 2533-4541'],
+      allowedActions: ['request_call_now'],
+      route: 'call_direct_request',
+    }))).toBeNull();
+  });
+
+  it('keeps an earlier explicit alternate destination on the model path during intake', () => {
+    expect(matchCallHandoffFastPath(claimed({
+      texts: ['Sí, puedo atender'],
+      recentTexts: ['Llamame al +54 9 11 2533-4541'],
+      allowedActions: ['request_call_now'],
+      acceptedOffer: true,
+      route: 'call_accepted_offer',
+      awaitingReply: 'call_or_chat',
+    }))).toBeNull();
+  });
+
+  it('does not treat accepting an invitation as the later availability confirmation', () => {
     const decision = matchCallHandoffFastPath(
       claimed({
         texts: ['Sí, llamame'],
@@ -138,7 +170,26 @@ describe('matchCallHandoffFastPath', () => {
       }),
     );
 
-    expect(decision?.response).toBe('Perfecto, te llamo ahora.');
+    expect(decision).toBeNull();
+  });
+
+  it('treats a direct call reply as availability only after the persisted checkpoint', () => {
+    const pendingAvailability = claimed({
+      texts: ['Sí, llamame'],
+      allowedActions: ['request_call_now'],
+      acceptedOffer: true,
+      route: 'call_direct_request',
+      awaitingReply: 'call_or_chat',
+    });
+    Object.assign(pendingAvailability.conversation_state_v1!, {
+      call_preference: 'call',
+      call_offer_status: 'accepted',
+    });
+
+    expect(matchCallHandoffFastPath(pendingAvailability)).toMatchObject({
+      response_type: 'call_confirmation',
+      business_action: { type: 'request_call_now', reason: 'direct_request' },
+    });
   });
 
   it('a direct request without policy permission falls through to the model', () => {
@@ -306,10 +357,10 @@ describe('matchCallHandoffFastPath', () => {
     ).toBeNull();
   });
 
-  it('trusts the backend route instead of maintaining a second text classifier', () => {
+  it('requires explicit present-time evidence before using the direct-call fast path', () => {
     const decision = matchCallHandoffFastPath(
       claimed({
-        texts: ['opaque backend-classified input'],
+        texts: ['Llamame ahora'],
         allowedActions: ['request_call_now'],
         route: 'call_direct_request',
       }),

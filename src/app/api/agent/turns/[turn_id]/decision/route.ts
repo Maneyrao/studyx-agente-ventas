@@ -118,6 +118,11 @@ const businessActionV4Schema = z.discriminatedUnion('type', [
     type: z.literal('request_call_now'),
     reason: z.enum(REQUEST_CALL_NOW_REASONS),
     course_of_interest: z.string().trim().min(1).max(128).optional(),
+    call_destination: z.object({
+      phone_e164: z.string().regex(/^\+[1-9]\d{7,14}$/u),
+      source_message_id: z.string().uuid(),
+      source_quote: z.string().trim().min(1).max(4_096),
+    }).strict().optional(),
   }).strict(),
   // Shape only: the deep rules (plan_code must equal the batch-derived
   // choice, offering_sku must be a canonical sku and never a URL/amount)

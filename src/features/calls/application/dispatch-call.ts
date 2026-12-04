@@ -12,7 +12,8 @@ export type DispatchCallResult = {
 
 export async function dispatchCall(
   input: { callId: string; workerId: string },
-  dependencies: { store: CallStore; provider: VoiceProvider; now?: () => Date },
+  dependencies: { store: CallStore; provider: VoiceProvider; now?: () => Date;
+    loadWhatsAppAppointmentDeadline?: (callId: string) => Promise<string | null> },
 ): Promise<DispatchCallResult> {
   const claim = await dependencies.store.claimDispatch(input.callId, input.workerId);
   if (claim.outcome !== 'claimed') {
@@ -43,6 +44,7 @@ export async function dispatchCall(
     };
   }
 
+  const deadline = await dependencies.loadWhatsAppAppointmentDeadline?.(claim.call.id).catch(() => null);
   try {
     const accepted = await dependencies.provider.placeCall({
       callId: claim.call.id,
@@ -51,6 +53,7 @@ export async function dispatchCall(
       phoneE164: claim.call.phoneE164,
       context: claim.call.context,
       idempotencyKey: claim.call.requestIdempotencyKey,
+      ...(deadline ? { whatsappAppointmentDeadline: deadline } : {}),
     });
     await dependencies.store.attachProviderCall(claim.call.id, accepted.providerCallId, accepted.acceptedAt);
     return { status: 'provider_accepted', providerCallId: accepted.providerCallId };

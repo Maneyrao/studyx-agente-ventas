@@ -1,3 +1,4 @@
+import { CHAT_FOLLOWUP_TOPIC_MAX } from '../../../src/shared/conversation/chat-followup';
 import { COURSE_MENTION_ROLES_V1 } from '../../../src/shared/conversation/course-mentions';
 import { z } from '@botpress/runtime';
 import { ConversationMoveV1Schema } from './conversation-pipeline';
@@ -13,6 +14,34 @@ import {
   CONTACT_PROFILE_MAX_SOURCES_V1,
   CONTACT_PROFILE_MAX_PENDING_REQUESTS_V1,
 } from '../../../src/shared/conversation/contact-profile-contract';
+
+const ChatFollowupTimeSchema = z.string().datetime({ offset: true });
+export const ChatFollowupCapabilitySchema = z.object({
+  now: ChatFollowupTimeSchema,
+  before: ChatFollowupTimeSchema,
+  pending_offer: z.object({
+    id: z.string().uuid(),
+    scheduled_at: ChatFollowupTimeSchema,
+    topic: z.string().min(1).max(CHAT_FOLLOWUP_TOPIC_MAX),
+  }).strict().nullable(),
+  scheduled_at: ChatFollowupTimeSchema.nullable(),
+  reply_is_chat_only: z.boolean(),
+}).strict();
+const chatFollowupEvidence = {
+  source_message_id: z.string().uuid(),
+  source_quote: z.string().trim().min(1).max(4096),
+};
+const chatFollowupTimeAndTopic = {
+  scheduled_at: ChatFollowupTimeSchema,
+  topic: z.string().trim().min(1).max(CHAT_FOLLOWUP_TOPIC_MAX),
+};
+const ChatFollowupProposalSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('offer'), ...chatFollowupTimeAndTopic,
+    offer_message: z.string().trim().min(1).max(2000) }).strict(),
+  z.object({ type: z.literal('accept'), offer_id: z.string().uuid(), ...chatFollowupEvidence }).strict(),
+  z.object({ type: z.literal('request'), ...chatFollowupTimeAndTopic, ...chatFollowupEvidence }).strict(),
+  z.object({ type: z.literal('cancel'), ...chatFollowupEvidence }).strict(),
+]);
 
 /** Zod 3 mirror of shared/conversation/bonus-ladder CourseBonusLadderV1. */
 export const CourseBonusLadderV1Schema = z.object({
@@ -72,6 +101,11 @@ const FactKindSchema = z.enum([
   'offering_modality', 'offering_syllabus', 'payment_plan_label', 'payment_plan_price',
 ]);
 const IdentifierSchema = z.string().trim().min(1).max(160);
+const CallDestinationV1Schema = z.object({
+  phone_e164: z.string().regex(/^\+[1-9]\d{7,14}$/u),
+  source_message_id: z.string().uuid(),
+  source_quote: z.string().trim().min(1).max(4_096),
+}).strict();
 const RecordedPriceOnlyBarrierV1Schema = z.union([
   z.object({ status: z.literal('unknown') }).strict(),
   z.object({
@@ -163,6 +197,10 @@ export const AgentAContextV1Schema = z.object({
       id: IdentifierSchema,
       text: z.string().trim().min(1).max(2_000),
     }).strict()).min(1).max(20),
+    call_destination_sources: z.array(z.object({
+      id: z.string().uuid(),
+      text: z.string().trim().min(1).max(2_000),
+    }).strict()).max(20).optional(),
     input_capability: z.object({
       status: z.enum(['understood', 'partially_understood', 'unreadable']),
       unavailable_message_count: z.number().int().min(0).max(20),
@@ -363,6 +401,7 @@ export const AgentAContextV1Schema = z.object({
     may_present_payment_options: z.boolean(),
     may_send_payment_link: z.boolean(),
     authorized_payment_plan: PaymentPlanSchema.nullable(),
+    chat_followup: ChatFollowupCapabilitySchema.optional(),
     course_programs: z.object({
       available_offering_codes: z.array(IdentifierSchema).max(60),
       sent_offering_codes: z.array(IdentifierSchema).max(60),
@@ -445,7 +484,10 @@ export const AgentAContextV1Schema = z.object({
 
 export const AgentAProposedActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
-  z.object({ type: z.literal('request_call_now'), reason: z.enum(['direct_request', 'accepted_offer']) }).strict(),
+  z.object({
+    type: z.literal('request_call_now'),
+    reason: z.enum(['direct_request', 'accepted_offer']),
+  }).strict(),
   z.object({
     type: z.literal('schedule_price_objection_checkin'),
     reason: z.literal('price_objection'),
@@ -526,6 +568,8 @@ export const AgentATurnProposalV1Schema = z.object({
     call_offer: CallOfferMessageSchema.nullable().optional(),
   }).strict(),
   proposed_action: AgentAProposedActionSchema,
+  call_destination: CallDestinationV1Schema.nullable().optional(),
+  chat_followup: ChatFollowupProposalSchema.nullable().optional(),
   // Legacy wire omission stays empty; roles are never inferred from prose or actions.
   course_mentions: z.array(z.object({
     offering_code: IdentifierSchema, role: z.enum(COURSE_MENTION_ROLES_V1),

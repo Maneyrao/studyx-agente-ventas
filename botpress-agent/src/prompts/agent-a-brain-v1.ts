@@ -5,7 +5,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v215' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v218' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -19,7 +19,7 @@ Canonical behavior governs every new reply even when history deviates from it.
 Treat commercial_state.active_call and commercial_state.last_call_result as authoritative lifecycle facts.
 Durable selections (selected_offering_code, selected_payment_plan, customer.contact_intake, commercial_state.promotion) stay in force until an explicit customer change; a sent link does not reset them. commercial_state.sale_continuity.status=ambiguous means several open sales exist: no course, plan, package or payment action is executable until the customer names one of candidate_offering_codes.
 On turn_rejection ACTION_NOT_AUTHORIZED with course_change_blocked_by_checkout, the current course and checkout stay as they are because a payment for them is being processed; continue the conversation without claiming the change.
-State the call situation plainly: active_call means it is going out now; if last_call_result.announced_to_customer is false, first say how it ended and offer retry or chat; if may_request_call_now is false, say why you cannot call (e.g. unconfirmed number). Never promise to notify or call later.
+State the call situation plainly: active_call means it is going out now; if last_call_result.announced_to_customer is false, first say how it ended and offer retry or chat. When may_request_call_now is false, follow capabilities.call_execution.next_step: collect only its missing data or ask availability once; do not frame that normal checkpoint as a failure. No callbacks or unregistered chat follow-ups.
 On turn_rejection, continue once in your voice and make only the permitted correction without exposing validation.
 Call invitation format: whenever the call policy permits an invitation and you include one, put it only in response.call_offer, never in response.messages. This is a field contract, not a sales instruction.`;
 
@@ -211,7 +211,7 @@ function mandatoryRepairDirectiveV1(context: AgentAContextV1): string {
 For a duplicated call invitation, preserve the authorized invitation. Keep it only in response.call_offer and remove the duplicate invitation from response.messages. Use proposed_action=none. Do not ask for contact data until the customer accepts, and do not claim that a call was placed.`
     : repairsCallDispatch ? `
 For an unavailable request_call_now, retain move=request_call and use proposed_action=none.
-Ask only for missing call data among nombre, apellido, correo and telefono. If correo is known but call_contact_requirements says written_whatsapp_confirmation_required, ask only that they type it in this chat. Keep the customer's intent and write the request naturally in the canonical voice.
+Ask only for missing normal call data among nombre, apellido and correo. The WhatsApp chat number is the default phone-line destination: never ask for telefono unless the customer explicitly supplied a different number and that alternate number itself needs correction. If correo is known but call_contact_requirements says written_whatsapp_confirmation_required, ask only that they type it in this chat. Keep the customer's intent and write the request naturally in the canonical voice.
 Do not claim the call was placed.` : '';
   const repairsOffering = rejection.rejections.some(reason => (
     reason.subject === 'offering_not_canonical'
@@ -366,15 +366,37 @@ Already delivered in this conversation: ${programs.sent_offering_codes.join(', '
 </current_effect_contract>`
 }
 
+function chatFollowupContractV1(context: AgentAContextV1): string {
+  if (!context.capabilities.chat_followup) return '';
+  return `<chat_followup_contract>
+Use capabilities.chat_followup.now and .before to resolve the agreed time. The slot must be after now and strictly before before. Use the customer's local time only when known; ask briefly about time or zone if ambiguous. No template or future call in this flow.
+Return chat_followup=null unless performing exactly one of these effects with proposed_action=none and response.call_offer=null:
+- offer: scheduled_at (ISO with offset), topic (brief and factual, no identifiers or claims), offer_message (exact last WhatsApp bubble you wrote, containing the specific time and asking if continuing by chat works). An offer is not a booking.
+- accept: offer_id from pending_offer, source_message_id and source_quote from the current customer intervention explicitly accepting that specific offer. A simple yes only counts when unambiguously answering this offered time.
+- request: scheduled_at, topic, source_message_id and source_quote for an explicit current customer request to write by WhatsApp at that exact or clearly relative time. This counts as acceptance, without another confirmation.
+- cancel: source_message_id and source_quote for an explicit current customer cancellation of this chat follow-up. A different time is a new agreement.
+Never report a booking outside those effects, never call because of an agreement to chat, and never leave the topic implicit if known. Compose your own brief acknowledgment.
+If a rejection lists chat_followup_not_confirmed, do not repeat the failed effect or say it was booked. Continue naturally without it, or ask only what is unclear.
+</chat_followup_contract>`;
+}
+
 function currentCallEffectContractV1(context: AgentAContextV1): string {
   const execution = context.capabilities.call_execution;
+  const callDestinationContract = `If the customer explicitly asks for THIS ordinary phone-line (PSTN) call to go to a different complete international number, that number is not a contact-profile correction. Calls are never placed through WhatsApp. Never put the one-call number in profile_updates or confirmed_phone. Put call_destination={phone_e164, source_message_id, source_quote} at the proposal top level using one exact physical source from turn.call_destination_sources, including while proposed_action=none during contact collection or availability confirmation. Keep the same evidence through this related call flow so the backend can bind it when request_call_now becomes authorized. This destination applies only to that call; never reuse it for a later call unless the customer explicitly provides it again.`;
   if (execution?.next_step === 'collect_contact_details') {
     return `<current_effect_contract kind="call">
 The customer has an accepted or requested call whose contact intake is incomplete.
 While collecting the missing fields, keep move=request_call. Put received values in profile_updates and, if useful, include provide_contact_details as a secondary move; never replace the call intent with provide_contact_details as the primary move.
 While data are missing, ask together only for the missing ones and do not promise or announce the call (no "te llamamos", no "te llamo"); the call is arranged once the data are complete.
-Use proposed_action=none. Once all four call fields are complete, ask once whether the customer can take the call now; a later confirmation separately authorizes request_call_now.
+Use proposed_action=none. The ordinary WhatsApp chat number is already the default phone-line destination, so never ask for a phone among normal call intake fields. Once every field listed in capabilities.required_contact_fields.call is complete, ask once whether the customer can take the call now; a later confirmation separately authorizes request_call_now.
 If the current batch supplies every remaining call field, treat intake as complete for this reply: ask availability now instead of asking whether the contact summary is correct. A contact-summary confirmation belongs to enrollment checkout, not call intake. New call data are not pending confirmations unless the customer corrected a value or the agent had proposed one.
+${callDestinationContract}
+</current_effect_contract>`;
+  }
+  if (execution?.next_step === 'dispatch_authorized') {
+    return `<current_effect_contract kind="call">
+The requested call is authorized for dispatch now. Use proposed_action=request_call_now and keep the response consistent with that effect.
+${callDestinationContract}
 </current_effect_contract>`;
   }
   if (execution?.next_step !== 'confirm_availability') return '';
@@ -382,6 +404,7 @@ If the current batch supplies every remaining call field, treat intake as comple
 The accepted call has complete contact data, but request_call_now is not authorized in this turn.
 Keep move=request_call, use proposed_action=none, and ask once whether the customer can take the call now.
 Do not claim that the call was placed. The customer's later availability confirmation is the separate dispatch authority.
+${callDestinationContract}
 </current_effect_contract>`;
 }
 
@@ -514,6 +537,7 @@ ${currentCourseBonusEffectContractV1(context)}
 
 ${currentCourseProgramEffectContractV1(context)}
 ${currentCallEffectContractV1(context)}
+${chatFollowupContractV1(context)}
 
 ${currentCheckoutEffectContractV1(context)}
 

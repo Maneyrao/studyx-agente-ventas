@@ -1,0 +1,98 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createAgentAChatFollowupComposer } from '@/features/calls/adapters/agent-a-post-call-narrative';
+import { sendChatFollowups, type ChatFollowupStore, type DueChatFollowup } from '@/features/conversation/application/send-chat-followups';
+import { chatFollowupsEnabled, isChatFollowupTimeAllowed } from '@/shared/conversation/chat-followup';
+import { ChatFollowupCapabilitySchema as BackendCapability } from '@/features/conversation/adapters/agent-a-brain-schema';
+import { ChatFollowupCapabilitySchema as BotCapability } from '../../../botpress-agent/src/schemas/agent-a-brain';
+
+const row: DueChatFollowup = {
+  id: 'booking', workspace_id: 'workspace', contact_id: 'contact', conversation_id: 'chat',
+  thread_id: 'thread', lease_token: 'lease', topic: 'comparar los niveles de inglés', resume_text: null,
+};
+const destination = { address: 'whatsapp-original', academyName: 'Studyx', firstName: 'Sol' };
+function setup(due = [row]) {
+  const store = {
+    expire: vi.fn(async () => undefined),
+    claimDue: vi.fn(async () => due),
+    destination: vi.fn<ChatFollowupStore['destination']>().mockResolvedValue(destination),
+    prepare: vi.fn(async () => true),
+    finish: vi.fn(async () => undefined),
+  };
+  const compose = vi.fn(async () => 'Hola, Sol! Retomamos lo de los niveles de inglés?');
+  const send = vi.fn().mockResolvedValue({ outcome: 'sent', channel: 'whatsapp', deliveryId: 'delivery', reason: null });
+  const sender = vi.fn(() => send);
+  return { store, compose, send, sender };
+}
+
+afterEach(() => { vi.restoreAllMocks(); });
+
+describe('scheduled Agent A chat follow-ups', () => {
+  it('only exposes a slot strictly inside the current window and shares both wire schemas', () => {
+    const now = '2026-12-03T16:00:00Z';
+    const before = '2026-12-04T11:58:00Z';
+    const capability = { now, before, pending_offer: null, scheduled_at: null, reply_is_chat_only: false };
+    for (const schema of [BackendCapability, BotCapability]) {
+      expect(schema.parse(capability)).toEqual(capability);
+      expect(schema.safeParse({ ...capability, before: '2026-12-04T11:58:00' }).success).toBe(false);
+    }
+    expect(isChatFollowupTimeAllowed('2026-12-03T18:00:00-03:00', now, before)).toBe(true);
+    expect(isChatFollowupTimeAllowed(now, now, before)).toBe(false);
+    expect(isChatFollowupTimeAllowed(before, now, before)).toBe(false);
+    expect(isChatFollowupTimeAllowed('no date', now, before)).toBe(false);
+    expect(chatFollowupsEnabled({ STUDYX_CALL_APPOINTMENTS_ENABLED: 'true' })).toBe(false);
+    expect(chatFollowupsEnabled({ STUDYX_CHAT_FOLLOWUPS_ENABLED: 'true' })).toBe(true);
+  });
+
+  it('sends Emma’s new message once through the original WhatsApp thread with no call adapter', async () => {
+    const f = setup();
+    expect(await sendChatFollowups(f)).toEqual({ sent: 1, blocked: 0, retryable: 0 });
+    expect(f.compose).toHaveBeenCalledWith({ academyName: 'Studyx', firstName: 'Sol', topic: row.topic });
+    expect(f.sender).toHaveBeenCalledExactlyOnceWith(destination.address);
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      preferredChannel: 'whatsapp', conversationId: row.conversation_id,
+      idempotencyKey: 'agent-a-chat-followup:booking', text: await f.compose.mock.results[0]?.value,
+    }));
+    expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, 'delivery', null);
+  });
+
+  it('does not compose or send without a due and authorized booking', async () => {
+    const f = setup([]);
+    await sendChatFollowups(f);
+    expect(f.compose).not.toHaveBeenCalled();
+    expect(f.sender).not.toHaveBeenCalled();
+  });
+
+  it('does not send if the window or original thread stops qualifying during composition', async () => {
+    const f = setup();
+    f.store.destination.mockResolvedValueOnce(destination).mockResolvedValueOnce(null);
+    expect(await sendChatFollowups(f)).toEqual({ sent: 0, blocked: 1, retryable: 0 });
+    expect(f.sender).not.toHaveBeenCalled();
+    expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, null, 'WHATSAPP_INELIGIBLE');
+  });
+
+  it('does not regenerate text on retry and keeps the same delivery key', async () => {
+    const f = setup([{ ...row, resume_text: 'Sol, retomamos lo de Inglés por acá?' }]);
+    f.send.mockResolvedValue({ outcome: 'retryable', channel: 'whatsapp', deliveryId: null, reason: 'BOTPRESS_HTTP_429' });
+    expect(await sendChatFollowups(f)).toEqual({ sent: 0, blocked: 0, retryable: 1 });
+    expect(f.compose).not.toHaveBeenCalled();
+    expect(f.send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      text: 'Sol, retomamos lo de Inglés por acá?', idempotencyKey: 'agent-a-chat-followup:booking',
+    }));
+    expect(f.store.finish).not.toHaveBeenCalled();
+  });
+
+  it('uses the Agent A voice in a standalone generation with no call inputs', async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({
+      output_text: JSON.stringify({ schema_version: 1, text: 'Sol, seguimos con los niveles de inglés?' }),
+    }));
+    const compose = createAgentAChatFollowupComposer({
+      environment: { DEEPSEEK_API_KEY: 'test', AGENT_A_ADVISOR_NAME: 'Emma' }, fetch: fetcher,
+    });
+    expect(await compose({ academyName: 'Studyx', firstName: 'Sol', topic: row.topic }))
+      .toBe('Sol, seguimos con los niveles de inglés?');
+    const body = JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body));
+    expect(body.instructions).toContain('Do not offer or imply a call');
+    expect(JSON.parse(body.input)).toEqual({ firstName: 'Sol', topic: row.topic });
+    expect(body.model).toBe('deepseek-v4-flash');
+  });
+});

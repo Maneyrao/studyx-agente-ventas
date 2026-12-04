@@ -17,6 +17,7 @@ import { WhatsAppCloudChannel } from './whatsapp-cloud.channel';
 import { TelegramMessageChannel } from './telegram-message.channel';
 import { TelegramBotApiClient } from '@/features/calls/adapters/telegram-bot-api.client';
 import type { MessageChannel, MessagingChannelName } from '../ports/message-channel';
+import { BotpressAppointmentTemplateChannel, type AppointmentTemplateTarget } from './botpress-appointment-template.channel';
 
 export type ManagedOutboundSender = (
   input: SendOutboundMessageInput,
@@ -30,7 +31,8 @@ export type ManagedOutboundSender = (
  * explicit fallback for installations that do not use Botpress-managed
  * channels.
  */
-export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?: string): ManagedOutboundSender {
+export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?: string,
+  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false): ManagedOutboundSender {
   const botpress = loadBotpressManagedMessagingConfig();
   const messaging = botpress ? null : loadMessagingChannelsConfig();
   const channels: Partial<Record<MessagingChannelName, MessageChannel>> = {};
@@ -45,8 +47,10 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
       botId: botpress.botId,
       timeoutMs: botpress.requestTimeoutMs,
     };
-    channels.whatsapp = new BotpressManagedChannel(managed, 'whatsapp');
-    channels.telegram = new BotpressManagedChannel(managed, 'telegram');
+    channels.whatsapp = appointmentTemplate
+      ? new BotpressAppointmentTemplateChannel(managed, appointmentTemplate)
+      : new BotpressManagedChannel(managed, 'whatsapp');
+    if (!appointmentTemplate && !whatsappOnly) channels.telegram = new BotpressManagedChannel(managed, 'telegram');
   } else {
     if (messaging?.whatsapp) {
       channels.whatsapp = new WhatsAppCloudChannel({
@@ -54,7 +58,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
         timeoutMs: messaging.whatsapp.requestTimeoutMs,
       });
     }
-    if (messaging?.telegram) {
+    if (messaging?.telegram && !whatsappOnly) {
       channels.telegram = new TelegramMessageChannel(
         new TelegramBotApiClient({
           token: messaging.telegram.botToken,

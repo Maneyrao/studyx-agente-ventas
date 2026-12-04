@@ -94,6 +94,8 @@ export interface CompleteBatchInput {
 }
 
 export interface RecentTurn {
+  /** Physical message id when this row has one; absent for aggregated logical turns. */
+  readonly id?: string;
   readonly direction: 'inbound' | 'outbound';
   readonly content: string;
   readonly created_at: string;

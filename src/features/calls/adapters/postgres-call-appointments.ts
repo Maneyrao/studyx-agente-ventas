@@ -1,0 +1,167 @@
+import type { DbClient } from '@/lib/db/types';
+import { CALL_APPOINTMENT_GRACE_MINUTES, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
+import type { CallAppointmentReminderStore, DueCallAppointment } from '../application/send-call-appointment-reminders';
+
+export interface LiveCallAppointment {
+  readonly id: string;
+  readonly revision: number;
+}
+
+/** Exclusive upper bound for free-form reminders in the same WhatsApp thread as the voice handoff. */
+export async function loadWhatsAppAppointmentDeadline(db: DbClient, callId: string): Promise<string | null> {
+  const [row] = await db<{ cutoff: Date }[]>`
+    SELECT permission.reply_window_expires_at - make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES}) AS cutoff
+    FROM call_sessions AS cs
+    JOIN workspaces AS workspace ON workspace.id = cs.workspace_id AND workspace.status = 'active'
+    JOIN contacts AS contact ON contact.id = cs.contact_id AND contact.deleted_at IS NULL
+      AND contact.lifecycle_status = 'active' AND contact.status <> 'inactivo'
+    JOIN workspace_contacts AS member ON member.workspace_id = cs.workspace_id AND member.contact_id = cs.contact_id
+      AND member.lifecycle_status = 'active'
+    JOIN conversations AS conv ON conv.id = cs.conversation_id AND conv.contact_id = cs.contact_id
+      AND conv.channel = 'whatsapp' AND conv.status = 'open'
+    JOIN channel_threads AS thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
+      AND thread.unusable_at IS NULL AND NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL
+    JOIN channel_account_thread_bindings AS binding ON binding.canonical_thread_id = thread.id
+      AND binding.workspace_id = cs.workspace_id AND binding.contact_id = cs.contact_id
+    JOIN contact_channel_permissions AS permission ON permission.contact_id = cs.contact_id AND permission.channel = 'whatsapp'
+    WHERE cs.id = ${callId}::uuid AND cs.provider = 'retell'
+      AND permission.reply_window_expires_at > now() + make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES})
+      AND NOT EXISTS (
+        SELECT 1 FROM contact_channel_permissions AS denied WHERE denied.contact_id = cs.contact_id
+          AND denied.consent_status = 'revoked'
+      )
+  `;
+  return row?.cutoff?.toISOString() ?? null;
+}
+
+/** Scope to this intervention after the most recent real, provider-accepted reminder. */
+export async function findLiveCallAppointment(
+  db: DbClient,
+  input: { turn_id: string; conversation_id: string; contact_id: string },
+  lock = false,
+): Promise<LiveCallAppointment | null> {
+  if (!callAppointmentsEnabled()) return null;
+  const rows = await db<LiveCallAppointment[]>`
+    SELECT f.id, f.appointment_revision AS revision
+    FROM retell_followup_requests f
+    JOIN call_sessions origin ON origin.id = f.call_id AND origin.contact_id = f.contact_id
+      AND origin.workspace_id = f.workspace_id
+    JOIN messages turn ON turn.id = ${input.turn_id}::uuid AND turn.direction = 'inbound'
+      AND turn.contact_id = f.contact_id AND turn.conversation_id = origin.conversation_id
+    JOIN outbound_deliveries delivery ON delivery.id = f.reminder_delivery_id
+      AND delivery.contact_id = f.contact_id AND delivery.conversation_id = origin.conversation_id
+      AND delivery.channel = 'whatsapp' AND delivery.state IN ('submitted', 'delivered')
+    JOIN messages reminder ON reminder.id = delivery.message_id
+    WHERE f.contact_id = ${input.contact_id}::uuid AND origin.conversation_id = ${input.conversation_id}::uuid
+      AND f.appointment_state = 'reminded' AND f.channel = 'llamada'
+      AND turn.conversation_seq IS NOT NULL
+      AND delivery.submitted_at IS NOT NULL AND turn.created_at >= delivery.submitted_at
+      AND NOT EXISTS (
+        SELECT 1 FROM messages batch_message WHERE turn.batch_id IS NOT NULL
+          AND batch_message.batch_id = turn.batch_id AND batch_message.direction = 'inbound'
+          AND batch_message.created_at < delivery.submitted_at
+      )
+      AND now() >= f.scheduled_at
+      AND now() < f.scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES})
+      AND NOT EXISTS (
+        SELECT 1 FROM messages other
+        LEFT JOIN outbound_deliveries other_delivery ON other_delivery.message_id = other.id
+        WHERE other.conversation_id = turn.conversation_id AND other.contact_id = turn.contact_id
+          AND other.id <> turn.id AND other.id <> reminder.id
+          AND (
+            (other.direction = 'outbound'
+              AND COALESCE(other_delivery.submitted_at, other.created_at) >= delivery.submitted_at
+              AND COALESCE(other_delivery.submitted_at, other.created_at) <= turn.created_at)
+            OR (other.direction = 'inbound' AND other.created_at >= delivery.submitted_at
+              AND other.conversation_seq < turn.conversation_seq
+              AND (other.batch_id IS DISTINCT FROM turn.batch_id OR turn.batch_id IS NULL))
+          )
+      )
+    ORDER BY delivery.submitted_at DESC, f.id DESC
+    LIMIT 1
+    ${lock ? db`FOR UPDATE OF f` : db``}
+  `;
+  return rows[0] ?? null;
+}
+
+export async function consumeCallAppointment(db: DbClient, appointment: LiveCallAppointment): Promise<void> {
+  const rows = await db<{ id: string }[]>`
+    UPDATE retell_followup_requests SET appointment_state = 'reserved', updated_at = now()
+    WHERE id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
+      AND appointment_state = 'reminded' RETURNING id
+  `;
+  if (!rows.length) throw new Error('CALL_APPOINTMENT_CONFIRMATION_STALE');
+}
+
+export class PostgresCallAppointmentReminders implements CallAppointmentReminderStore {
+  constructor(private readonly db: DbClient) {}
+
+  async expire(): Promise<void> {
+    await this.db`
+      UPDATE retell_followup_requests SET appointment_state = 'expired', reminder_lease_until = NULL,
+        appointment_reason = 'WINDOW_EXPIRED', updated_at = now()
+      WHERE appointment_state IN ('planned', 'reminded')
+        AND scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES}) <= now()
+    `;
+  }
+
+  async claimDue(): Promise<DueCallAppointment[]> {
+    return this.db<DueCallAppointment[]>`
+      WITH due AS (
+        SELECT f.id, origin.conversation_id, thread.metadata->>'botpress_conversation_id' AS destination,
+               workspace.display_name AS academy_name, contact.name AS contact_name, contact.phone AS user_phone,
+               binding.bot_phone_number_id,
+               COALESCE(f.reminder_uses_template, permission.reply_window_expires_at IS NULL
+                 OR permission.reply_window_expires_at <= now() + interval '1 minute') AS use_template
+        FROM retell_followup_requests f
+        JOIN call_sessions origin ON origin.id = f.call_id AND origin.contact_id = f.contact_id
+          AND origin.workspace_id = f.workspace_id AND origin.status = 'completed'
+          AND origin.result IS DISTINCT FROM 'no_contactar'
+        JOIN conversations conv ON conv.id = origin.conversation_id AND conv.status = 'open'
+          AND conv.channel = 'whatsapp' AND conv.contact_id = f.contact_id
+        JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
+          AND thread.unusable_at IS NULL AND NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL
+        JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id
+          AND binding.workspace_id = f.workspace_id AND binding.contact_id = f.contact_id
+        JOIN workspaces workspace ON workspace.id = f.workspace_id AND workspace.status = 'active'
+        JOIN contacts contact ON contact.id = f.contact_id
+        LEFT JOIN contact_channel_permissions permission ON permission.contact_id = f.contact_id AND permission.channel = 'whatsapp'
+        WHERE f.appointment_state = 'planned' AND f.scheduled_at <= now()
+          AND f.scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES}) > now()
+          AND (f.reminder_lease_until IS NULL OR f.reminder_lease_until <= now())
+          AND NOT EXISTS (
+            SELECT 1 FROM call_sessions newer WHERE newer.workspace_id = f.workspace_id
+              AND newer.contact_id = f.contact_id AND newer.requested_at > origin.requested_at
+          )
+        ORDER BY f.scheduled_at, f.id LIMIT 10 FOR UPDATE OF f SKIP LOCKED
+      )
+      UPDATE retell_followup_requests f SET reminder_lease_until = now() + interval '90 seconds'
+      FROM due WHERE f.id = due.id
+      RETURNING f.id, f.appointment_revision AS revision, f.call_id, f.workspace_id,
+        f.contact_id, due.conversation_id, due.destination, due.academy_name, due.contact_name, f.reminder_text,
+        due.use_template, due.user_phone, due.bot_phone_number_id
+    `;
+  }
+
+  async prepare(appointment: DueCallAppointment, text: string): Promise<boolean> {
+    const rows = await this.db<{ id: string }[]>`
+      UPDATE retell_followup_requests SET reminder_text = COALESCE(reminder_text, ${text}),
+        reminder_uses_template = COALESCE(reminder_uses_template, ${appointment.use_template})
+      WHERE id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
+        AND appointment_state = 'planned' AND reminder_lease_until > now()
+        AND (reminder_text IS NULL OR reminder_text = ${text})
+      RETURNING id
+    `;
+    return rows.length === 1;
+  }
+
+  async finish(appointment: DueCallAppointment, result: { deliveryId: string | null; reason: string | null }): Promise<void> {
+    await this.db`
+      UPDATE retell_followup_requests SET appointment_state = ${result.deliveryId ? 'reminded' : 'blocked'},
+        reminder_delivery_id = ${result.deliveryId}::uuid,
+        appointment_reason = ${result.reason}, reminder_lease_until = NULL, updated_at = now()
+      WHERE id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
+        AND appointment_state = 'planned'
+    `;
+  }
+}

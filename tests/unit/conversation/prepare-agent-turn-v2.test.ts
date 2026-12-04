@@ -67,6 +67,27 @@ function store(current: ConversationStateV1 | null): ConversationStateStoreV1 {
   };
 }
 
+describe('appointment authority through the normal call path', () => {
+  it.each([
+    { texts: ['sí'], live: true, expected: 'request_call_now' },
+    { texts: ['sí'], live: false, expected: null },
+    { texts: ['sí', 'mejor mañana'], live: true, expected: null },
+    { texts: ['prefiero por chat'], live: true, expected: null },
+  ])('authorizes only a current consent to a live reminder: $texts, $live', async ({ texts, live, expected }) => {
+    const result = await prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      current_customer_messages: texts, live_call_appointment: live, semantic_rejections: 'advisory',
+      proposal: proposal({
+        move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: ['Seguimos con lo que charlamos.'] },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+      }),
+    }, { state_store: store(state()), contact_intake: completeIntake, now: () => Date.parse(index.as_of) });
+    expect(result.decision.business_action?.type ?? null).toBe(expected);
+  });
+});
+
 function proposal(overrides: Partial<AgentATurnProposalV1> = {}): AgentATurnProposalV1 {
   return {
     schema_version: 1,
@@ -81,6 +102,43 @@ function proposal(overrides: Partial<AgentATurnProposalV1> = {}): AgentATurnProp
 
 const completeIntake = async () => ({
   nombre: 'Matía', apellido: 'Damonte', correo: 'matia@example.test', telefono: '+5491112345678',
+});
+
+describe('chat follow-up does not borrow call consent', () => {
+  const turn = { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact };
+  const at = '2026-09-02T20:00:00Z';
+  const chat = {
+    type: 'request' as const, scheduled_at: at, topic: 'Revisar el temario',
+    source_message_id: ids.turn, source_quote: 'Escríbeme a las cinco',
+  };
+  const base = { turn, workspace_slug: 'studyx', business_context: business, catalog_index: index, semantic_rejections: 'advisory' as const };
+  const awaitingCall = state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' });
+  const deps = { state_store: store(awaitingCall), contact_intake: completeIntake, now: () => Date.parse(index.as_of) };
+
+  it.each([['sí', null], ['llámame ahora', 'request_call_now']] as const)(
+    'does not use old phone consent when answering a delivered chat follow-up: %s', async (text, expected) => {
+      const result = await prepareAgentTurnV2({
+        ...base, current_customer_messages: [text], reply_to_chat_followup: true,
+        proposal: proposal({
+          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+          response: { messages: ['Seguimos con el temario.'] },
+          proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        }),
+      }, deps);
+      expect(result.decision.business_action?.type ?? null).toBe(expected);
+    },
+  );
+
+  it('never silently drops the side effect but retains the promise in conversational recovery', async () => {
+    const input = {
+      ...base, current_customer_messages: [chat.source_quote],
+      proposal: proposal({ response: { messages: ['Te escribo por acá a las cinco.'] }, chat_followup: chat }),
+    };
+    expect((await prepareAgentTurnV2(input, deps)).chat_followup).toEqual(chat);
+    await expect(prepareAgentTurnV2({ ...input, conversation_only: true }, deps)).rejects.toMatchObject({
+      reasons: ['ACTION_NOT_AUTHORIZED'], rejectionSubjects: ['chat_followup_not_confirmed'],
+    });
+  });
 });
 
 describe('prepareAgentTurnV2', () => {
@@ -702,8 +760,8 @@ describe('prepareAgentTurnV2', () => {
     expect(prepared.transition).toMatchObject({ call_offer_count: 1, call_offer_status: 'offered' });
   });
 
-  it('authorizes one later reminder after a prior call refusal when the new turn needs more detail', async () => {
-    const prepared = await prepareAgentTurnV2({
+  it('does not renew a call invitation after the customer chose chat', async () => {
+    const attempt = prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
       current_customer_messages: ['¿Qué incluye el curso? Quiero ver el temario completo.'],
@@ -735,12 +793,8 @@ describe('prepareAgentTurnV2', () => {
       now: () => Date.parse(index.as_of),
     });
 
-    expect(prepared.response_messages).toEqual([
-      'Te explico los contenidos principales de Redes Informáticas.',
-      'Recuerda que también puedo llamarte para orientarte con más detalle.',
-    ]);
-    expect(prepared.transition).toMatchObject({
-      call_preference: 'chat', call_offer_count: 2, call_offer_status: 'offered',
+    await expect(attempt).rejects.toMatchObject({
+      reasons: ['CALL_OFFER_NOT_AUTHORIZED'],
     });
   });
 
@@ -1225,7 +1279,7 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
-  it('executes a direct call request immediately when canonical call data is complete', async () => {
+  it('asks availability for a plain direct call request when canonical call data is complete', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
@@ -1234,7 +1288,7 @@ describe('prepareAgentTurnV2', () => {
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99,
         },
-        response: { messages: ['Dale. ¿Puedes atender si te llamamos ahora?'] },
+        response: { messages: ['Dale. Puedes atender si te llamamos ahora?'] },
         proposed_action: { type: 'request_call_now', reason: 'direct_request' },
       }),
     }, {
@@ -1245,15 +1299,46 @@ describe('prepareAgentTurnV2', () => {
 
     expect(prepared).toMatchObject({
       decision: {
-        response: 'Dale. ¿Puedes atender si te llamamos ahora?',
-        business_action: { type: 'request_call_now', reason: 'direct_request' },
+        response: 'Dale. Puedes atender si te llamamos ahora?',
+        business_action: null,
       },
       transition: {
         call_preference: 'call',
         call_offer_status: 'accepted',
-        awaiting_reply: 'none',
-        stage: 'handoff',
+        awaiting_reply: 'call_or_chat',
+        stage: 'exploring',
       },
+    });
+  });
+
+  it('binds the top-level one-call destination only when the call action becomes executable', async () => {
+    const callDestination = {
+      phone_e164: '+5491125334541',
+      source_message_id: '10000000-0000-4000-8000-000000000005',
+      source_quote: 'Llamame al +54 9 11 2533-4541',
+    } as const;
+    const prepared = await prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      current_customer_messages: ['Llamame ahora'],
+      proposal: proposal({
+        move: {
+          schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99,
+        },
+        response: { messages: ['Perfecto, te llamo ahora.'] },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        call_destination: callDestination,
+      }),
+    }, {
+      state_store: store(state()),
+      contact_intake: completeIntake,
+      now: () => Date.parse(index.as_of),
+    });
+
+    expect(prepared.decision.business_action).toEqual({
+      type: 'request_call_now',
+      reason: 'direct_request',
+      call_destination: callDestination,
     });
   });
 
@@ -1484,11 +1569,11 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
-  it('dispatches only after a later reply confirms availability', async () => {
+  it('dispatches after a later natural reply confirms availability', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: ['Sí'],
+      current_customer_messages: ['Sí, llamame'],
       proposal: proposal({
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.98,

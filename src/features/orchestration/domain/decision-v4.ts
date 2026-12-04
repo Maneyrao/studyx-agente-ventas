@@ -20,6 +20,7 @@ import {
   PaymentPlanCode,
   SendPaymentLinkAction,
 } from '../../payments/domain/payment-link';
+import type { CallDestinationV1 } from '../../../shared/conversation/call-destination';
 
 export type { SendPaymentLinkAction };
 
@@ -40,10 +41,10 @@ export type { SendPaymentLinkAction };
  *   and the action outside a confirmation would place a call the customer
  *   never saw acknowledged.
  *
- * The model never provides identity. Phone, contact_id, call_id, provider
- * IDs and consent evidence are derived by the backend from the canonical
- * turn; any such field in the action or the decision is rejected at parse
- * time, before policy even runs.
+ * Contact identity, contact_id, call_id, provider IDs and consent are derived
+ * by the backend. The only phone-shaped exception is `call_destination`: a
+ * one-call destination backed by an exact inbound message. It never updates
+ * the contact profile and is revalidated before the reservation commits.
  */
 
 export const DECISION_V4_RESPONSE_TYPES = ['call_offer', 'call_confirmation'] as const;
@@ -60,6 +61,7 @@ export interface RequestCallNowAction {
   type: 'request_call_now';
   reason: RequestCallNowReason;
   course_of_interest?: string;
+  call_destination?: CallDestinationV1;
 }
 
 export interface SendCourseProgramAction {
@@ -128,7 +130,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const REQUEST_CALL_NOW_FIELDS = new Set(['type', 'reason', 'course_of_interest']);
+const REQUEST_CALL_NOW_FIELDS = new Set(['type', 'reason', 'course_of_interest', 'call_destination']);
 
 function parseRequestCallNow(value: Record<string, unknown>): RequestCallNowAction {
   // Strict allowlist: an unknown key here is the model trying to provide
@@ -156,6 +158,32 @@ function parseRequestCallNow(value: Record<string, unknown>): RequestCallNowActi
       throw new DecisionValidationError('INVALID_BUSINESS_ACTION');
     }
     action.course_of_interest = value.course_of_interest;
+  }
+  if (value.call_destination !== undefined) {
+    if (!isRecord(value.call_destination)) {
+      throw new DecisionValidationError('INVALID_BUSINESS_ACTION');
+    }
+    const destination = value.call_destination;
+    if (
+      Object.keys(destination).some((key) => (
+        key !== 'phone_e164' && key !== 'source_message_id' && key !== 'source_quote'
+      ))
+      || typeof destination.phone_e164 !== 'string'
+      || !/^\+[1-9]\d{7,14}$/u.test(destination.phone_e164)
+      || typeof destination.source_message_id !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu
+        .test(destination.source_message_id)
+      || typeof destination.source_quote !== 'string'
+      || destination.source_quote.trim() === ''
+      || destination.source_quote.length > 4_096
+    ) {
+      throw new DecisionValidationError('INVALID_BUSINESS_ACTION');
+    }
+    action.call_destination = {
+      phone_e164: destination.phone_e164,
+      source_message_id: destination.source_message_id,
+      source_quote: destination.source_quote,
+    };
   }
   return action;
 }

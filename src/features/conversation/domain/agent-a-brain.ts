@@ -1,4 +1,6 @@
+import type { ChatFollowupCapability, ChatFollowupProposal } from '@/shared/conversation/chat-followup';
 import type { CourseMentionV1 } from '@/shared/conversation/course-mentions';
+import type { CallDestinationV1 } from '@/shared/conversation/call-destination';
 import type { CourseBonusLadderV1 } from '../../../shared/conversation/bonus-ladder';
 import type { ConversationMoveV1 } from './conversation-pipeline';
 import type { AgentANegotiationContextV1 } from '../../../shared/conversation/negotiation-facts';
@@ -38,6 +40,11 @@ export interface AgentAContextV1 {
   readonly schema_version: 1;
   readonly turn: {
     readonly batch_messages: ReadonlyArray<{ readonly id: string; readonly text: string }>;
+    /** Exact physical inbound sources that contain a complete international number. */
+    readonly call_destination_sources?: ReadonlyArray<{
+      readonly id: string;
+      readonly text: string;
+    }>;
     readonly recent_turns: ReadonlyArray<{
       readonly id: string;
       readonly direction: 'inbound' | 'outbound';
@@ -132,6 +139,7 @@ export interface AgentAContextV1 {
     }>;
   };
   readonly capabilities: {
+    readonly chat_followup?: ChatFollowupCapability;
     readonly may_reply: boolean;
     readonly may_offer_call: boolean;
     readonly may_request_call_now: boolean;
@@ -179,7 +187,10 @@ export interface AgentAContextV1 {
 
 export type AgentAProposedActionV1 =
   | { readonly type: 'none' }
-  | { readonly type: 'request_call_now'; readonly reason: 'direct_request' | 'accepted_offer' }
+  | {
+      readonly type: 'request_call_now';
+      readonly reason: 'direct_request' | 'accepted_offer';
+    }
   | { readonly type: 'schedule_price_objection_checkin'; readonly reason: 'price_objection' }
   | {
       readonly type: 'request_promotion_review';
@@ -227,6 +238,9 @@ export interface AgentATurnProposalV1 {
     readonly call_offer?: string | null;
   };
   readonly proposed_action: AgentAProposedActionV1;
+  /** Evidence-backed PSTN destination for this call flow, never contact identity. */
+  readonly call_destination?: CallDestinationV1 | null;
+  readonly chat_followup?: ChatFollowupProposal | null;
   /** Model interpretation of the customer confirming the last delivered phone. */
   readonly confirmed_phone?: string | null;
   readonly profile_updates?: readonly ContactProfileUpdateV1[];

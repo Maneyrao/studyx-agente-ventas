@@ -18,6 +18,7 @@ export interface ChannelAvailabilityInput {
   /** Tenant-level fallback order, used when the caller states no preference. */
   preferenceOrder: MessagingChannelName[];
   preferredChannel?: MessagingChannelName;
+  approvedWhatsAppTemplate?: true;
   now: Date;
 }
 
@@ -48,7 +49,8 @@ export function selectChannels(input: ChannelAvailabilityInput): ChannelIdentity
 
   const usable = input.identities.filter((identity) =>
     configured.has(identity.channel)
-    && isWithinReplyWindow(identity.channel, input.replyWindowExpiresAt, input.now));
+    && (isWithinReplyWindow(identity.channel, input.replyWindowExpiresAt, input.now)
+      || (identity.channel === 'whatsapp' && input.approvedWhatsAppTemplate === true)));
 
   const rank = (identity: ChannelIdentity): number => {
     if (input.preferredChannel && identity.channel === input.preferredChannel) return -1;

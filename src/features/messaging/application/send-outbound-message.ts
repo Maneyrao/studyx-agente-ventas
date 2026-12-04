@@ -131,6 +131,7 @@ export async function sendOutboundMessage(
     configuredChannels,
     preferenceOrder: deps.preferenceOrder,
     preferredChannel: input.preferredChannel,
+    approvedWhatsAppTemplate: deps.channels.whatsapp?.approvedOutsideWindowTemplate,
     now: now(),
   });
 

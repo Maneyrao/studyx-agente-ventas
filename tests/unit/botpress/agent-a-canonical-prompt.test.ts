@@ -18,18 +18,31 @@ const TECHNICAL_ANNEX = `## Anexo técnico
 `;
 
 describe('Agent A canonical sales prompt authority', () => {
-  it('copies the Gabi/Lisandro authority byte-for-byte and appends only the permitted technical adaptations', () => {
-    // Authority: AGENTS.md, “Autoridad única” + “Adaptaciones técnicas permitidas”.
+  it('changes only the owner-approved call and chat follow-up section and appends the permitted technical adaptations', () => {
+    // Authority: AGENTS.md, “Autoridad única”, “Adaptaciones técnicas permitidas”
+    // and the owner decisions on calls (2026-12-02) and scheduled WhatsApp follow-up (2026-12-03).
     const authority = readFileSync(AUTHORITY_PATH, 'utf8');
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
 
-    expect(prompt).toBe(`${authority}\n${TECHNICAL_ANNEX}`);
     const [behavior, annex] = prompt.split('\n## Anexo técnico\n');
-    expect(behavior).toBe(authority);
+    const authorityCallStart = authority.indexOf('## Llamadas');
+    const authorityCallEnd = authority.indexOf('## Plan, datos y pago');
+    const behaviorCallStart = behavior.indexOf('## Llamadas');
+    const behaviorCallEnd = behavior.indexOf('## Plan, datos y pago');
+    expect(authorityCallStart).toBeGreaterThan(-1);
+    expect(authorityCallEnd).toBeGreaterThan(authorityCallStart);
+    expect(behaviorCallStart).toBeGreaterThan(-1);
+    expect(behaviorCallEnd).toBeGreaterThan(behaviorCallStart);
+    expect(behavior.slice(0, behaviorCallStart)).toBe(authority.slice(0, authorityCallStart));
+    expect(behavior.slice(behaviorCallEnd)).toBe(authority.slice(authorityCallEnd));
+    expect(behavior.slice(behaviorCallStart, behaviorCallEnd)).toContain(
+      'Un «llámame» sin esa inmediatez todavía requiere preguntar si puede atender ahora.',
+    );
+    expect(behavior).toContain('Esto no es una cita de llamada ni autoriza a marcar.');
     expect(`## Anexo técnico\n${annex}`).toBe(TECHNICAL_ANNEX);
   });
 
-  it('keeps both generated modules byte-identical to the canonical source at v123', () => {
+  it('keeps both generated modules byte-identical to the canonical source at v126', () => {
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
     const generated = GENERATED_PATHS.map((path) => readFileSync(path, 'utf8'));
 
@@ -38,7 +51,7 @@ describe('Agent A canonical sales prompt authority', () => {
       `export const STUDYX_AGENT_A_CANONICAL_PROMPT = ${JSON.stringify(prompt)} as const;`,
     );
     expect(generated[0]).toContain(
-      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v123' as const;",
+      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v126' as const;",
     );
   });
 
@@ -53,7 +66,7 @@ describe('Agent A canonical sales prompt authority', () => {
   });
 });
 
-describe('Agent A canonical prompt v123 (Gabi manual integration)', () => {
+describe('Agent A canonical prompt v126 (Gabi manual integration)', () => {
   const prompt = readFileSync(PROMPT_PATH, 'utf8');
   const authority = readFileSync(AUTHORITY_PATH, 'utf8');
 
@@ -135,7 +148,7 @@ describe('Agent A canonical prompt v123 (Gabi manual integration)', () => {
 
   it('pins the canonical source in the generator', () => {
     const generator = readFileSync('scripts/generate-agent-a-prompt-module.mjs', 'utf8');
-    expect(generator).toContain('studyx-agent-a-canonical-v123');
+    expect(generator).toContain('studyx-agent-a-canonical-v126');
     expect(generator).toContain(`lineCount !== ${prompt.match(/\n/gu)!.length}`);
   });
 

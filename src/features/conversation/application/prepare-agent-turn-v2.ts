@@ -1,4 +1,5 @@
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
+import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '@/features/orchestration/domain/business-context';
 import type { DecisionV4 } from '@/features/orchestration/domain/decision-v4';
 import type { ProtectedFactRef } from '@/features/orchestration/domain/egress-guard';
@@ -8,7 +9,10 @@ import {
 } from '@/features/orchestration/domain/canonical-offering-egress';
 import type { OrchestrationStore, RecentTurn } from '@/features/orchestration/ports/orchestration-store';
 import { activeSessionRecentTurnsV1, deriveConversationCourseFocusV1 } from '@/features/orchestration/domain/course-focus';
-import { classifyBatchSalesSignal } from '@/features/orchestration/domain/sales-signal';
+import {
+  batchHasImmediateCallRequestV1,
+  classifyBatchSalesSignal,
+} from '@/features/orchestration/domain/sales-signal';
 import { loadConversationSessionConfig } from '@/lib/config';
 import type { AgentAProposedActionV1, AgentATurnProposalV1 } from '../domain/agent-a-brain';
 import { claimsProgramSendNowV1 } from '@/shared/conversation/program-send-claim';
@@ -155,6 +159,7 @@ function decisionFromAuthorizedTurn(input: {
     ? {
         type: 'request_call_now', reason: action.reason,
         ...(input.selected_offering_code ? { course_of_interest: input.selected_offering_code } : {}),
+        ...(input.proposal.call_destination ? { call_destination: input.proposal.call_destination } : {}),
       }
     : action.type === 'send_payment_link'
       ? {
@@ -219,6 +224,9 @@ export async function prepareAgentTurnV2(input: {
   readonly proposal: AgentATurnProposalV1;
   /** Retain semantic state while a model continuation cannot execute effects. */
   readonly conversation_only?: boolean;
+  /** Server-verified evidence of the latest appointment reminder, never from the model. */
+  readonly live_call_appointment?: boolean;
+  readonly reply_to_chat_followup?: boolean;
   /** Original explicit request, retained only as semantic evidence by a continuation. */
   readonly requested_action?: AgentAProposedActionV1;
   readonly operational_continuity?: 'call_consent_revoked';
@@ -254,6 +262,7 @@ export async function prepareAgentTurnV2(input: {
   readonly authorized_offering_code: string | null;
   readonly authorized_payment_plan: 'monthly_12' | 'monthly_6' | 'one_time' | null;
   readonly authorized_protected_facts: readonly ProtectedFactRef[];
+  readonly chat_followup: NonNullable<AgentATurnProposalV1['chat_followup']> | null;
   readonly action_rejection: AgentActionRejectionV1 | null;
   readonly discussed_offering_code: string | null;
   readonly commercial_interest_offering_code: string | null;
@@ -296,7 +305,7 @@ export async function prepareAgentTurnV2(input: {
   const currentCustomerMessages = input.current_customer_messages ?? [];
   const salesSignal = classifyBatchSalesSignal(
     currentCustomerMessages,
-    { pendingCallReply: sessionState.awaiting_reply === 'call_or_chat' },
+    { pendingCallReply: !input.reply_to_chat_followup && (input.live_call_appointment === true || sessionState.awaiting_reply === 'call_or_chat') },
   );
   if (input.operational_continuity === 'call_consent_revoked'
     && (salesSignal.type !== 'call_decline' || input.conversation_only !== true
@@ -313,9 +322,10 @@ export async function prepareAgentTurnV2(input: {
         current_customer_resumes_commercial_flow:
           customerResumesCommercialFlowAfterCallV1(currentCustomerMessages),
       });
-  const awaitingCallAvailability = state.call_preference === 'call'
+  const confirmsLiveAppointment = input.live_call_appointment === true && isLiveAppointmentAcceptance(currentCustomerMessages);
+  const awaitingCallAvailability = !input.reply_to_chat_followup && (confirmsLiveAppointment || (state.call_preference === 'call'
     && state.call_offer_status === 'accepted'
-    && state.awaiting_reply === 'call_or_chat';
+    && state.awaiting_reply === 'call_or_chat'));
   const paymentVerification = await deps.payment_verification?.({
     workspace_slug: input.workspace_slug, contact_id: input.turn.contact_id,
     offering_code: state.selected_offering_code, plan_code: state.selected_payment_plan,
@@ -358,11 +368,15 @@ export async function prepareAgentTurnV2(input: {
     } : null),
   });
   const noActiveCall = callFacts?.active_call == null;
-  const currentCallAuthorization = salesSignal.type === 'direct_call_request';
+  const currentCallRequest = salesSignal.type === 'direct_call_request';
+  const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(currentCustomerMessages);
   const authorize = (proposal: AgentATurnProposalV1, effectsAllowed = input.conversation_only !== true,
     semanticRejections = input.semantic_rejections) => {
+    // A direct request confirms availability only after the persisted
+    // availability checkpoint. Before it, the same wording must ask once.
     const availabilityConfirmed = salesSignal.type === 'call_acceptance'
-      || salesSignal.type === 'direct_call_request';
+      || (awaitingCallAvailability && currentCallRequest)
+      || currentImmediateCallAuthorization;
     return authorizeAgentTurnV2({
     proposal,
     state,
@@ -392,7 +406,7 @@ export async function prepareAgentTurnV2(input: {
       // only prepares the call; a later reply to the availability question is
       // the separate authority to dispatch.
       may_request_call_now: noActiveCall
-        && (currentCallAuthorization || (awaitingCallAvailability && availabilityConfirmed))
+        && (currentImmediateCallAuthorization || (awaitingCallAvailability && availabilityConfirmed))
         && callIntakeReadiness.status === 'ready',
       intake_ready: callIntakeReadiness.status === 'ready',
     },
@@ -500,7 +514,7 @@ export async function prepareAgentTurnV2(input: {
     || effectiveProposal.move.move === 'request_call'
     || (authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted')
   )) throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_revoked']);
-  if (state.call_offer_status === 'declined' && !currentCallAuthorization
+  if (state.call_offer_status === 'declined' && !currentCallRequest && !confirmsLiveAppointment
     && authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted') {
     throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_missing']);
   }
@@ -590,6 +604,12 @@ export async function prepareAgentTurnV2(input: {
       !== previousPurchaseCourse;
   const abandonsCourseBonusOffer = authority.action.type !== 'accept_promotion'
     && explicitlySelectsAnotherCourse;
+  const chatFollowup = effectiveProposal.chat_followup ?? null;
+  if (chatFollowup && (input.conversation_only || actionRejection
+    || authority.action.type !== 'none' || effectiveProposal.proposed_action.type !== 'none'
+    || effectiveProposal.response.call_offer)) {
+    throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['chat_followup_not_confirmed']);
+  }
   return {
     decision,
     response_messages: authority.response_messages,
@@ -608,6 +628,8 @@ export async function prepareAgentTurnV2(input: {
       }),
       ...catalogFacts,
     ]),
+    // This adjunct may not survive conversational recovery or a rejected action.
+    chat_followup: input.conversation_only ? null : chatFollowup,
     action_rejection: actionRejection,
     discussed_offering_code: authority.discussed_offering_code,
     commercial_interest_offering_code: commercialInterestOfferingCode,

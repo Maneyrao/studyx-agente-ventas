@@ -69,6 +69,7 @@ export class RetellVoiceProvider implements VoiceProvider {
         email_lead: context.email_lead,
         resumen_whatsapp: context.resumen_whatsapp,
         ...(context.memoria_lead ? { memoria_lead: context.memoria_lead } : {}),
+        ...(input.whatsappAppointmentDeadline ? { whatsapp_agenda_hasta: input.whatsappAppointmentDeadline } : {}),
         campos_faltantes: (context.campos_faltantes ?? []).join(', '),
         nombre_asesor: this.config.advisorName,
       },

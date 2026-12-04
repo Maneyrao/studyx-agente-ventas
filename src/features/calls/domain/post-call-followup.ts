@@ -8,9 +8,10 @@ import type { CallStatus } from './call-state';
  * proactive message using the same identity and canonical prompt as chat.
  */
 
-export const POST_CALL_FOLLOWUP_PROMPT_VERSION = 'post-call-followup-v3';
+export const POST_CALL_FOLLOWUP_PROMPT_VERSION = 'post-call-followup-v5';
 
 export type PostCallFollowupScenario =
+  | 'appointment_availability'
   | 'no_answer'
   | 'voicemail'
   | 'call_interrupted'
@@ -24,6 +25,7 @@ export type PostCallFollowupScenario =
   | 'neutral_after_call';
 
 export type PostCallFollowupObjective =
+  | 'confirm_appointment_availability'
   | 'recover_call_or_continue_chat'
   | 'continue_chat'
   | 'continue_payment'
