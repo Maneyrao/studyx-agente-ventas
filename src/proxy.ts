@@ -86,6 +86,8 @@ const UNAUTHENTICATED_PATHS = new Set([
   // cannot provide the orchestrator key either.
   '/api/webhooks/payments/stripe',
   '/api/webhooks/payments/stripe/sandbox',
+  // Meta verifies the callback token or the raw-body signature in this handler.
+  '/api/webhooks/whatsapp',
   // Operator-only Stripe smoke route authenticates with its own ephemeral
   // bearer secret and is never reachable from either conversational agent.
   '/api/diagnostics/stripe-verification',

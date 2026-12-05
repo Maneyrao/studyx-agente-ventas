@@ -28,6 +28,8 @@ import { DEFAULT_BATCH_WINDOW_POLICY } from '@/features/orchestration/domain/bat
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import { resolveProviderOccurrenceV1 } from '@/lib/heuristics/provider-occurrence';
 import { contactProfileValuesV1, ensureAgentOwnedContactProfileV1, isAgentOwnedContactProfileV1, loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { assertPreviewBatchScope, resolveWhatsAppPreviewTarget, WhatsAppPreviewHold } from '@/features/messaging/adapters/postgres-whatsapp-preview';
+import { requireLocalWhatsAppPreviewDatabase } from '@/features/messaging/domain/whatsapp-preview-input';
 
 export class TurnNotFoundError extends Error {
   readonly code = 'TURN_NOT_FOUND';
@@ -246,7 +248,7 @@ async function findExistingInbound(eventId: string, db: DbClient): Promise<Inbou
  * every inbound identity is filed as WhatsApp and a Telegram contact can never
  * be reached on Telegram.
  */
-function resolveLogicalChannel(envelope: InboundEnvelope): 'whatsapp' | 'telegram' {
+function resolveLogicalChannel(envelope: Pick<InboundEnvelope, 'channel'>): 'whatsapp' | 'telegram' {
   return envelope.channel === 'telegram' ? 'telegram' : 'whatsapp';
 }
 
@@ -333,7 +335,13 @@ async function captureDeliveredContactIntakeResponse(db: DbClient, input: {
     requestMessageId: request.id, capturedFields };
 }
 
-async function persistInbound(envelope: InboundEnvelope): Promise<InboundCore> {
+type DirectPreviewEnvelope = Omit<InboundEnvelope, 'source' | 'channel'> & {
+  source: 'whatsapp_cloud'; channel: 'whatsapp';
+};
+
+async function persistInbound(envelope: InboundEnvelope | DirectPreviewEnvelope, preview?: {
+  db: DbClient; contact: Contact; thread_id: string; conversation_id: string;
+}): Promise<InboundCore> {
   const receivedAt = new Date().toISOString();
   const occurrence = resolveProviderOccurrenceV1({
     providerOccurredAt: envelope.message.occurred_at,
@@ -367,7 +375,7 @@ async function persistInbound(envelope: InboundEnvelope): Promise<InboundCore> {
     ? Object.fromEntries([...attributionEntries, ['received_at', envelope.message.occurred_at]])
     : null;
 
-  return withSerializableTransaction(async (db) => {
+  const persist = async (db: DbClient): Promise<InboundCore> => {
     // Per-phase wall-clock inside the transaction. One log line per attempt,
     // no message content: this is how we know WHERE an ingest spent its time
     // (observed range in prod: 0.8s–2.9s for the same work).
@@ -415,7 +423,7 @@ async function persistInbound(envelope: InboundEnvelope): Promise<InboundCore> {
     }
     mark('reserve');
 
-    const { contact } = await resolveContact({
+    const contact = preview?.contact ?? (await resolveContact({
       phone: envelope.phone_e164,
       channel,
       db,
@@ -424,7 +432,7 @@ async function persistInbound(envelope: InboundEnvelope): Promise<InboundCore> {
         correlation_id: envelope.trace_id,
         source_event_id: reservation.event_id,
       },
-    });
+    })).contact;
     const [lockedContact] = await db<Array<{ contact_profile_v1: unknown }>>`
       SELECT id, contact_profile_v1 FROM contacts WHERE id = ${contact.id}::uuid FOR UPDATE
     `;
@@ -505,10 +513,16 @@ async function persistInbound(envelope: InboundEnvelope): Promise<InboundCore> {
 
     mark('contact');
 
-    const thread = await resolveInboundChannelThread({
-      db, envelope, contactId: contact.id, provider, channel, workspaceSlug,
-      occurredAt: occurrence.occurred_at,
-    });
+    let thread: { id: string };
+    if (envelope.source === 'whatsapp_cloud') {
+      if (!preview) throw new WhatsAppPreviewHold('CANONICAL_WHATSAPP_CHAT_UNRESOLVED');
+      thread = { id: preview.thread_id };
+    } else {
+      thread = await resolveInboundChannelThread({
+        db, envelope, contactId: contact.id, provider, channel, workspaceSlug,
+        occurredAt: occurrence.occurred_at,
+      });
+    }
 
     await db`
       UPDATE channel_events
@@ -523,14 +537,16 @@ async function persistInbound(envelope: InboundEnvelope): Promise<InboundCore> {
     `;
     mark('thread_event');
 
-    const openRows = await db<Array<{ id: string; channel_thread_id: string | null }>>`
+    const openRows = preview ? [] : await db<Array<{ id: string; channel_thread_id: string | null }>>`
       SELECT id, channel_thread_id
       FROM conversations
       WHERE contact_id = ${contact.id}::uuid AND channel = ${channel} AND status = 'open'
       FOR UPDATE
     `;
     let conversationId: string;
-    if (openRows[0]?.channel_thread_id === null) {
+    if (preview) {
+      conversationId = preview.conversation_id;
+    } else if (openRows[0]?.channel_thread_id === null) {
       const adopted = await db<Array<{ id: string }>>`
         UPDATE conversations
         SET channel_thread_id = ${thread.id}::uuid
@@ -730,7 +746,44 @@ async function persistInbound(envelope: InboundEnvelope): Promise<InboundCore> {
       batch,
       captured_identity: capturedIdentity,
     };
-  }, { traceId: envelope.trace_id });
+  };
+  return preview ? persist(preview.db) : withSerializableTransaction(persist, { traceId: envelope.trace_id });
+}
+
+/** No public HTTP ingress accepts this origin. The pilot only processes signed captures on the dedicated local DB. */
+export async function ingestCapturedWhatsAppPreview(captureId: string) {
+  requireLocalWhatsAppPreviewDatabase(process.env.DATABASE_URL);
+  const { workspaceSlug } = loadBusinessWorkspaceConfig();
+  const businessAccountId = process.env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID?.trim() ?? '';
+  const phoneNumberId = process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID?.trim() ?? '';
+  if (!/^[0-9]{1,32}$/u.test(businessAccountId) || !/^[0-9]{1,32}$/u.test(phoneNumberId)) {
+    throw new WhatsAppPreviewHold('WHATSAPP_PREVIEW_ACCOUNT_UNCONFIGURED');
+  }
+  return withSerializableTransaction(async db => {
+    const target = await resolveWhatsAppPreviewTarget(db, workspaceSlug, captureId, { businessAccountId, phoneNumberId });
+    const { capture, normalized } = target;
+    const integration = `${capture.business_account_id}:${capture.phone_number_id}`;
+    const result = await persistInbound({
+      schema_version: 1, source: 'whatsapp_cloud', channel: 'whatsapp', integration_id: integration,
+      external_message_id: capture.message_id, provider_message_id: capture.message_id,
+      external_conversation_id: `${integration}:${normalized.phone}`, external_user_id: normalized.phone,
+      phone_e164: normalized.phone, trace_id: captureId,
+      message: { type: 'text', text: normalized.text, occurred_at: capture.occurred_at.toISOString(),
+        reply_to_external_message_id: normalized.replyToId, metadata: {
+          ...normalized.attribution, bot_phone_number_id: capture.phone_number_id,
+        } },
+    }, { db, ...target });
+    // Abort the whole transaction if the existing batching window belongs to
+    // Botpress. Only the original capture may remain pending in that case.
+    await assertPreviewBatchScope(db, result.batch.batch_id);
+    if (result.conversation_id !== target.conversation_id || result.contact.id !== target.contact.id
+      || (capture.preview_batch_id !== null && capture.preview_batch_id !== result.batch.batch_id)) {
+      throw new WhatsAppPreviewHold('CAPTURE_CONVERSATION_MISMATCH');
+    }
+    if (!capture.preview_batch_id) await db`UPDATE studyx_private.whatsapp_webhook_inbox
+      SET preview_batch_id = ${result.batch.batch_id}::uuid WHERE id = ${captureId}::uuid`;
+    return { batchId: result.batch.batch_id, conversationId: result.conversation_id, turnId: result.inbound.id };
+  }, { traceId: captureId });
 }
 
 export async function processInboundMessage(envelope: InboundEnvelope): Promise<IngestContext> {

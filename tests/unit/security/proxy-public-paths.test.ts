@@ -63,6 +63,11 @@ describe('unauthenticated operational endpoints', () => {
     expect((await proxy(unauthenticatedGet('/api/webhooks/payments/stripe/sandbox/replay'))).status).toBe(401);
   });
 
+  it('passes only the exact WhatsApp webhook to its own Meta authentication', async () => {
+    expect((await proxy(unauthenticatedGet('/api/webhooks/whatsapp'))).status).toBe(200);
+    expect((await proxy(unauthenticatedGet('/api/webhooks/whatsapp/admin'))).status).toBe(401);
+  });
+
   it('lets the cron routes through, as before', async () => {
     const response = await proxy(unauthenticatedGet('/api/cron/reconcile-orchestration'));
     expect(response.status).not.toBe(401);
