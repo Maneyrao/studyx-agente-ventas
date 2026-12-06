@@ -4,7 +4,7 @@ import { normalizeCapturedWhatsAppText, WHATSAPP_PREVIEW_DATABASE_NAME } from '.
 import type { WhatsAppWebhookAccount } from './whatsapp-webhook';
 
 export class WhatsAppPreviewHold extends Error {
-  constructor(public readonly code: string) { super(code); }
+  constructor(public readonly code: string) { super(code); this.name = 'WhatsAppPreviewHold'; }
 }
 
 export async function assertPreviewBatchScope(db: DbClient, batchId: string): Promise<void> {
@@ -17,8 +17,11 @@ export async function assertPreviewBatchScope(db: DbClient, batchId: string): Pr
   if (scope.mixed) throw new WhatsAppPreviewHold('BATCH_HAS_NON_PREVIEW_MESSAGES');
 }
 
-/** Lock the signed receipt and resolve the existing open chat before performing any write. */
-export async function resolveWhatsAppPreviewTarget(db: DbClient, workspaceSlug: string, captureId: string, account: WhatsAppWebhookAccount) {
+/** Both local modes start with the same signed, account-scoped receipt. */
+export async function lockWhatsAppCapture(db: DbClient, workspaceSlug: string, captureId: string, account: WhatsAppWebhookAccount) {
+  if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(captureId)) {
+    throw new WhatsAppPreviewHold('INVALID_CAPTURE_ID');
+  }
   const [capture] = await db<Array<{
     workspace_id: string; business_account_id: string; phone_number_id: string; message_id: string;
     occurred_at: Date; payload: unknown; kind: 'message' | 'status'; preview_batch_id: string | null;
@@ -37,6 +40,12 @@ export async function resolveWhatsAppPreviewTarget(db: DbClient, workspaceSlug: 
   const normalized = normalizeCapturedWhatsAppText(capture.payload);
   if ('held' in normalized) throw new WhatsAppPreviewHold(normalized.held);
 
+  return { capture, normalized };
+}
+
+/** Preview only attaches to an existing, verified Botpress chat. */
+export async function resolveWhatsAppPreviewTarget(db: DbClient, workspaceSlug: string, captureId: string, account: WhatsAppWebhookAccount) {
+  const { capture, normalized } = await lockWhatsAppCapture(db, workspaceSlug, captureId, account);
   const targets = await db<Array<{ contact: Contact; conversation_id: string; thread_id: string }>>`
     SELECT to_jsonb(c) AS contact, conv.id AS conversation_id, binding.canonical_thread_id AS thread_id
     FROM public.channel_account_thread_bindings binding

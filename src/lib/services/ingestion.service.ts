@@ -29,6 +29,7 @@ import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import { resolveProviderOccurrenceV1 } from '@/lib/heuristics/provider-occurrence';
 import { contactProfileValuesV1, ensureAgentOwnedContactProfileV1, isAgentOwnedContactProfileV1, loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
 import { assertPreviewBatchScope, resolveWhatsAppPreviewTarget, WhatsAppPreviewHold } from '@/features/messaging/adapters/postgres-whatsapp-preview';
+import { assertMetaTestBatchScope, resolveMetaTestTarget } from '@/features/messaging/adapters/postgres-whatsapp-meta-test-ingress';
 import { requireLocalWhatsAppPreviewDatabase } from '@/features/messaging/domain/whatsapp-preview-input';
 
 export class TurnNotFoundError extends Error {
@@ -751,7 +752,7 @@ async function persistInbound(envelope: InboundEnvelope | DirectPreviewEnvelope,
 }
 
 /** No public HTTP ingress accepts this origin. The pilot only processes signed captures on the dedicated local DB. */
-export async function ingestCapturedWhatsAppPreview(captureId: string) {
+async function ingestLocalWhatsAppCapture(captureId: string, mode: 'preview' | 'meta-test') {
   requireLocalWhatsAppPreviewDatabase(process.env.DATABASE_URL);
   const { workspaceSlug } = loadBusinessWorkspaceConfig();
   const businessAccountId = process.env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID?.trim() ?? '';
@@ -760,7 +761,9 @@ export async function ingestCapturedWhatsAppPreview(captureId: string) {
     throw new WhatsAppPreviewHold('WHATSAPP_PREVIEW_ACCOUNT_UNCONFIGURED');
   }
   return withSerializableTransaction(async db => {
-    const target = await resolveWhatsAppPreviewTarget(db, workspaceSlug, captureId, { businessAccountId, phoneNumberId });
+    const account = { businessAccountId, phoneNumberId };
+    const metaTarget = mode === 'meta-test' ? await resolveMetaTestTarget(db, workspaceSlug, captureId, account) : null;
+    const target = metaTarget ?? await resolveWhatsAppPreviewTarget(db, workspaceSlug, captureId, account);
     const { capture, normalized } = target;
     const integration = `${capture.business_account_id}:${capture.phone_number_id}`;
     const result = await persistInbound({
@@ -773,17 +776,28 @@ export async function ingestCapturedWhatsAppPreview(captureId: string) {
           ...normalized.attribution, bot_phone_number_id: capture.phone_number_id,
         } },
     }, { db, ...target });
-    // Abort the whole transaction if the existing batching window belongs to
-    // Botpress. Only the original capture may remain pending in that case.
-    await assertPreviewBatchScope(db, result.batch.batch_id);
     if (result.conversation_id !== target.conversation_id || result.contact.id !== target.contact.id
       || (capture.preview_batch_id !== null && capture.preview_batch_id !== result.batch.batch_id)) {
       throw new WhatsAppPreviewHold('CAPTURE_CONVERSATION_MISMATCH');
     }
     if (!capture.preview_batch_id) await db`UPDATE studyx_private.whatsapp_webhook_inbox
       SET preview_batch_id = ${result.batch.batch_id}::uuid WHERE id = ${captureId}::uuid`;
-    return { batchId: result.batch.batch_id, conversationId: result.conversation_id, turnId: result.inbound.id };
+    // The link, inbound and identity all roll back if any batch member
+    // lacks the proof required by this mode.
+    if (metaTarget) await assertMetaTestBatchScope(db, result.batch.batch_id, metaTarget);
+    else await assertPreviewBatchScope(db, result.batch.batch_id);
+    return { batchId: result.batch.batch_id, conversationId: result.conversation_id, turnId: result.inbound.id, phone: normalized.phone };
   }, { traceId: captureId });
+}
+
+export async function ingestCapturedWhatsAppPreview(captureId: string) {
+  const { batchId, conversationId, turnId } = await ingestLocalWhatsAppCapture(captureId, 'preview');
+  return { batchId, conversationId, turnId };
+}
+
+/** Internal entry for the direct Meta test number. The caller supplies only the signed capture's ID. */
+export async function ingestMetaTestCapture(captureId: string) {
+  return ingestLocalWhatsAppCapture(captureId, 'meta-test');
 }
 
 export async function processInboundMessage(envelope: InboundEnvelope): Promise<IngestContext> {

@@ -3,6 +3,8 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "whatsapp:meta-test:db": "node scripts/setup-meta-test-db.mjs",
+    "whatsapp:meta-test": "node scripts/start-meta-test.mjs",
     "dev": "next dev",
     "prebuild": "node scripts/stage-course-programs.mjs --build",
     "build": "next build",
