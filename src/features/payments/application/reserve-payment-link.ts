@@ -79,6 +79,7 @@ export interface ReserveStripeVerificationLinkInput {
   readonly offering_id: string;
   readonly idempotency_key: string;
   readonly payment_link_url: string;
+  readonly conversation_id?:string;
 }
 
 export function addPaymentReference(url: string, paymentId: string): string {
@@ -484,6 +485,9 @@ export async function reserveStripeVerificationLink(
   db: DbClient,
   input: ReserveStripeVerificationLinkInput,
 ): Promise<ReservedPaymentLink> {
+  if(!await isPilotEffectAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null},'payment'))throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
+  const [held]=await db`SELECT id FROM payments WHERE idempotency_key=${input.idempotency_key} AND pilot_quarantined_at IS NOT NULL`;
+  if(held)throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
   if (!input.idempotency_key.trim()) {
     throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_REQUIRED');
   }
@@ -531,11 +535,11 @@ export async function reserveStripeVerificationLink(
     WITH inserted_payment AS (
       INSERT INTO payments (
         id, workspace_id, contact_id, offering_id, amount, currency, status,
-        provider, environment, checkout_mode, idempotency_key, checkout_url, plan_code
+        provider, environment, checkout_mode, idempotency_key, checkout_url, plan_code,source_conversation_id
       ) VALUES (
         ${paymentId}::uuid, ${input.workspace_id}::uuid, ${input.contact_id}::uuid,
         ${input.offering_id}::uuid, '0.50', 'USD', 'reserved', 'stripe', 'live',
-        'payment', ${input.idempotency_key}, ${checkoutUrl}, NULL
+        'payment', ${input.idempotency_key}, ${checkoutUrl}, NULL,${input.conversation_id??null}::uuid
       )
       ON CONFLICT (idempotency_key) DO NOTHING
       RETURNING id, status, checkout_url

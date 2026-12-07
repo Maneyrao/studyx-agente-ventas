@@ -77,7 +77,7 @@ async function findChatFollowupReply(db: DbClient, scope: InboundScope, window: 
       AND inbound.conversation_id = f.conversation_id AND inbound.contact_id = f.contact_id
       AND inbound.created_at >= d.submitted_at AND inbound.conversation_seq IS NOT NULL
       AND (f.state = 'sent' OR inbound.conversation_seq > offer.conversation_seq)
-    WHERE f.workspace_id = ${window.workspace_id}::uuid AND f.thread_id = ${window.thread_id}::uuid
+    WHERE f.pilot_quarantined_at IS NULL AND f.workspace_id = ${window.workspace_id}::uuid AND f.thread_id = ${window.thread_id}::uuid
       AND f.conversation_id = ${scope.conversation_id}::uuid AND f.contact_id = ${scope.contact_id}::uuid
       AND f.scheduled_at >= now() - interval '24 hours'
       AND NOT EXISTS (
@@ -176,7 +176,7 @@ export async function recordChatFollowup(
     const result = await db<{ id: string }[]>`
       UPDATE agent_a_chat_followups SET state = 'scheduled', accepted_at = now(),
         accepted_message_id = ${proposal.source_message_id}::uuid
-      WHERE id = ${acceptedOffer!.id}::uuid AND state = 'offered' RETURNING id
+      WHERE pilot_quarantined_at IS NULL AND id = ${acceptedOffer!.id}::uuid AND state = 'offered' RETURNING id
     `;
     return result.length === 1;
   }
@@ -202,9 +202,9 @@ export class PostgresChatFollowups implements ChatFollowupStore {
     await this.db`
       UPDATE agent_a_chat_followups
       SET state = 'expired', lease_until = NULL, lease_token = NULL, result_reason = 'TIME_EXPIRED'
-      WHERE (state = 'offered' AND scheduled_at <= now())
+      WHERE pilot_quarantined_at IS NULL AND ((state = 'offered' AND scheduled_at <= now())
         OR (state = 'scheduled' AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) <= now()
-          AND (lease_until IS NULL OR lease_until <= now()))
+          AND (lease_until IS NULL OR lease_until <= now())))
     `;
   }
 
@@ -213,7 +213,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
     return this.db<DueChatFollowup[]>`
       WITH due AS (
         SELECT id FROM agent_a_chat_followups
-        WHERE (whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')))
+        WHERE pilot_quarantined_at IS NULL AND (whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')))
           AND studyx_private.followup_route_current(conversation_id,whatsapp_route)
           AND state = 'scheduled' AND scheduled_at <= now()
           AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
@@ -227,14 +227,15 @@ export class PostgresChatFollowups implements ChatFollowupStore {
   }
 
   async destination(row: DueChatFollowup) {
+    await quarantinePilotEffectQueue(this.db,'followup');
     if(process.env.STUDYX_WHATSAPP_DIRECT_ENABLED!=='true'){
-      const [paused]=await this.db`SELECT id FROM agent_a_chat_followups WHERE id=${row.id}::uuid AND whatsapp_route->>'owner'='meta'
+      const [paused]=await this.db`SELECT id FROM agent_a_chat_followups WHERE pilot_quarantined_at IS NULL AND id=${row.id}::uuid AND whatsapp_route->>'owner'='meta'
         AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')`;
       if(paused)throw new Error('DIRECT_DISABLED');
     }
     const [active] = await this.db<{ id: string }[]>`
       SELECT id FROM agent_a_chat_followups
-      WHERE studyx_private.followup_route_current(conversation_id,whatsapp_route) AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
+      WHERE pilot_quarantined_at IS NULL AND studyx_private.followup_route_current(conversation_id,whatsapp_route) AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
         AND lease_until > now()
         AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
     `;
@@ -247,7 +248,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
   async prepare(row: DueChatFollowup, text: string): Promise<boolean> {
     const result = await this.db<{ id: string }[]>`
       UPDATE agent_a_chat_followups SET resume_text = COALESCE(resume_text, ${text})
-      WHERE id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
+      WHERE pilot_quarantined_at IS NULL AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
         AND lease_until > now() AND (resume_text IS NULL OR resume_text = ${text})
       RETURNING id
     `;
@@ -262,7 +263,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
           AND NOT EXISTS (SELECT 1 FROM contact_channel_permissions permission WHERE permission.contact_id=agent_a_chat_followups.contact_id AND permission.consent_status='revoked')
           THEN 'scheduled' ELSE ${deliveryId ? 'sent' : 'blocked'} END, delivery_id = ${deliveryId}::uuid,
         result_reason = ${reason}, lease_token = NULL, lease_until = NULL
-      WHERE id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
+      WHERE pilot_quarantined_at IS NULL AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
     `;
   }
 }

@@ -1,4 +1,4 @@
-import { isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
+import { isPilotConversationAllowed, isPilotOutboundQuarantined } from './postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute, ownedWhatsAppIdentities, sendOnOwnedWhatsAppRoute, ownedRouteHold } from './whatsapp-owned-outbound';
 import type { ChannelIdentityStore } from '../ports/channel-identity-store';
 import type postgres from 'postgres';
@@ -91,6 +91,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
     db,
   });
   return async input => {
+    if(await isPilotOutboundQuarantined(db,input))return ownedRouteHold('PILOT_SCOPE_DENIED');
     if (input.preferredChannel === 'telegram') return legacySender(input);
     const owned = await resolveOwnedWhatsAppRoute(db, input);
     // Durable schedule ownership survives provider events and recovery. Never reassign at send time.
@@ -126,7 +127,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
         maxTextLength:ownedChannel.maxTextLength,approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate,
         sendText:async value=>{try{return await ownedChannel.sendText(value);}catch(error){onFailure(error);throw error;}}} }, preferenceOrder: ['whatsapp'],
       contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
-      sideEffectAuthorizer: { authorize: async ({destination}) => owned.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:owned.conversationId},destination,'message')
+      sideEffectAuthorizer: { authorize: async ({destination}) => await isPilotOutboundQuarantined(db,input) || owned.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:owned.conversationId},destination,'message')
         ? {allowed:false as const,reason:'PILOT_SCOPE_DENIED'} : { allowed: true as const, reason: null } }, db,
     }), {approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate});
   };

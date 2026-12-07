@@ -1,4 +1,4 @@
-import { isPilotConversationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
 import { CallEventSchema, type CallAnalysis, type CallEvent } from '@/lib/contracts/call-event';
@@ -117,8 +117,9 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
 
   async claimDispatch(callId: string, workerId: string): Promise<DispatchClaim> {
     return this.db.begin(async (tx) => {
+      await quarantinePilotEffectQueue(tx,'followup');
       const rows = await tx<Array<CallRow>>`
-        SELECT cs.id, cs.contact_id, cs.conversation_id, cs.source_turn_id,
+        SELECT cs.pilot_quarantined_at, cs.id, cs.contact_id, cs.conversation_id, cs.source_turn_id,
                COALESCE(
                  NULLIF(btrim(cs.destination_phone_e164), ''),
                  NULLIF(btrim(c.declared_phone), ''),
@@ -135,6 +136,7 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
       `;
       const row = rows[0];
       if (!row) throw new Error('CALL_NOT_FOUND');
+      if((row as CallRow & {pilot_quarantined_at?:Date|null}).pilot_quarantined_at)return {outcome:'busy' as const,providerCallId:null};
       if (row.status === 'provider_accepted') {
         if (!row.provider_call_id) throw new Error('CALL_PROVIDER_ID_MISSING');
         return { outcome: 'provider_accepted' as const, providerCallId: row.provider_call_id };
@@ -145,8 +147,12 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
         LEFT JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id)
         WHERE c.id=${row.conversation_id}::uuid AND c.contact_id=${row.contact_id}::uuid`;
       if(scopes.some(s=>s.owner==='meta'||s.owner==='paused'||(!s.owner&&s.provider==='whatsapp_cloud'))) {
-        if(scopes.length!==1 || scopes[0].owner!=='meta' || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED!=='true'
-          || !await isPilotConversationAllowed(tx,{workspaceId:scopes[0].workspace_id,contactId:row.contact_id,conversationId:row.conversation_id},row.phone_e164,'call')) return {outcome:'busy' as const,providerCallId:null};
+        if(process.env.STUDYX_WHATSAPP_DIRECT_ENABLED!=='true')return {outcome:'busy' as const,providerCallId:null};
+        if(scopes.length!==1 || scopes[0].owner!=='meta'
+          || !await isPilotConversationAllowed(tx,{workspaceId:scopes[0].workspace_id,contactId:row.contact_id,conversationId:row.conversation_id},row.phone_e164,'call')) {
+          await tx`UPDATE call_sessions SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${row.id}::uuid`;
+          return {outcome:'busy' as const,providerCallId:null};
+        }
       }
       if (row.status === 'dispatch_ambiguous') return { outcome: 'dispatch_ambiguous' as const, providerCallId: null };
       if (row.status === 'failed') return { outcome: 'failed' as const, providerCallId: null };

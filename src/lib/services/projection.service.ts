@@ -1,4 +1,4 @@
-import { isPilotEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotProjectionEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
 import { loadBusinessWorkspaceConfig, loadSheetsProjectionConfig } from '@/lib/config';
@@ -909,7 +909,7 @@ export async function flushSheetProjections(
       const [pilotEligible]=await sql`SELECT id FROM sheet_projection_rows WHERE id=${row.id}::uuid AND pilot_quarantined_at IS NULL`;
       if(!pilotEligible)continue;
       const contactId=contactIdFromLeadProjectionKey(row.projection_key);
-      if(contactId && !await isPilotEffectAllowed(sql,{workspaceId:row.workspace_id,contactId,conversationId:null},'projection')) {
+      if(!contactId || !await isPilotProjectionEffectAllowed(sql,{projectionRowId:row.id,workspaceId:row.workspace_id,contactId,spreadsheetId:row.spreadsheet_id,tabName:row.tab_name,rowNumber:row.row_number})) {
         await quarantinePilotEffectQueue(sql,'projection');
         continue;
       }

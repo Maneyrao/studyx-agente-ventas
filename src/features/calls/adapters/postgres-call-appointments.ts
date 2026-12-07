@@ -13,7 +13,7 @@ export interface LiveCallAppointment {
 
 /** Exclusive upper bound for free-form reminders in the same WhatsApp thread as the voice handoff. */
 export async function loadWhatsAppAppointmentDeadline(db: DbClient, callId: string): Promise<string | null> {
-  const [call] = await db<Array<{workspace_id:string;contact_id:string;conversation_id:string}>>`SELECT workspace_id,contact_id,conversation_id FROM call_sessions WHERE id=${callId}::uuid`;
+  const [call] = await db<Array<{workspace_id:string;contact_id:string;conversation_id:string}>>`SELECT workspace_id,contact_id,conversation_id FROM call_sessions WHERE pilot_quarantined_at IS NULL AND id=${callId}::uuid`;
   if (!call) return null;
   const [{ resolveOwnedWhatsAppRoute }, { PostgresChannelIdentityStore }] = await Promise.all([
     import('@/features/messaging/adapters/whatsapp-owned-outbound'),
@@ -41,7 +41,7 @@ export async function loadWhatsAppAppointmentDeadline(db: DbClient, callId: stri
     JOIN channel_account_thread_bindings AS binding ON binding.canonical_thread_id = thread.id
       AND binding.workspace_id = cs.workspace_id AND binding.contact_id = cs.contact_id
     JOIN contact_channel_permissions AS permission ON permission.contact_id = cs.contact_id AND permission.channel = 'whatsapp'
-    WHERE cs.id = ${callId}::uuid AND cs.provider = 'retell'
+    WHERE cs.pilot_quarantined_at IS NULL AND cs.id = ${callId}::uuid AND cs.provider = 'retell'
       AND permission.reply_window_expires_at > now() + make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES})
       AND NOT EXISTS (
         SELECT 1 FROM contact_channel_permissions AS denied WHERE denied.contact_id = cs.contact_id
@@ -69,7 +69,7 @@ export async function findLiveCallAppointment(
       AND delivery.contact_id = f.contact_id AND delivery.conversation_id = origin.conversation_id
       AND delivery.channel = 'whatsapp' AND delivery.state IN ('submitted', 'delivered')
     JOIN messages reminder ON reminder.id = delivery.message_id
-    WHERE studyx_private.followup_route_current(origin.conversation_id,f.whatsapp_route) AND f.contact_id = ${input.contact_id}::uuid AND origin.conversation_id = ${input.conversation_id}::uuid
+    WHERE f.pilot_quarantined_at IS NULL AND origin.pilot_quarantined_at IS NULL AND studyx_private.followup_route_current(origin.conversation_id,f.whatsapp_route) AND f.contact_id = ${input.contact_id}::uuid AND origin.conversation_id = ${input.conversation_id}::uuid
       AND f.appointment_state = 'reminded' AND f.channel = 'llamada'
       AND turn.conversation_seq IS NOT NULL
       AND delivery.submitted_at IS NOT NULL AND turn.created_at >= delivery.submitted_at
@@ -104,7 +104,7 @@ export async function findLiveCallAppointment(
 export async function consumeCallAppointment(db: DbClient, appointment: LiveCallAppointment): Promise<void> {
   const rows = await db<{ id: string }[]>`
     UPDATE retell_followup_requests SET appointment_state = 'reserved', updated_at = now()
-    WHERE id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
+    WHERE pilot_quarantined_at IS NULL AND id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
       AND appointment_state = 'reminded' RETURNING id
   `;
   if (!rows.length) throw new Error('CALL_APPOINTMENT_CONFIRMATION_STALE');
@@ -144,7 +144,7 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
         JOIN workspaces workspace ON workspace.id = f.workspace_id AND workspace.status = 'active'
         JOIN contacts contact ON contact.id = f.contact_id
         LEFT JOIN contact_channel_permissions permission ON permission.contact_id = f.contact_id AND permission.channel = 'whatsapp'
-        WHERE (binding.canonical_thread_id IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.workspace_id=f.workspace_id AND si.contact_id=f.contact_id))
+        WHERE f.pilot_quarantined_at IS NULL AND origin.pilot_quarantined_at IS NULL AND (binding.canonical_thread_id IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.workspace_id=f.workspace_id AND si.contact_id=f.contact_id))
           AND (f.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND studyx_private.whatsapp_pilot_conversation_allowed(f.workspace_id,f.contact_id,origin.conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')))
           AND studyx_private.followup_route_current(origin.conversation_id,f.whatsapp_route) AND f.appointment_state = 'planned' AND f.scheduled_at <= now()
           AND f.scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES}) > now()
@@ -171,10 +171,11 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
   }
 
   async prepare(appointment: DueCallAppointment, text: string): Promise<boolean> {
+    await quarantinePilotEffectQueue(this.db,'followup');
     const rows = await this.db<{ id: string }[]>`
       UPDATE retell_followup_requests SET reminder_text = COALESCE(reminder_text, ${text}),
         reminder_uses_template = COALESCE(reminder_uses_template, ${appointment.use_template})
-      WHERE id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
+      WHERE pilot_quarantined_at IS NULL AND id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
         AND appointment_state = 'planned' AND reminder_lease_until > now()
         AND (reminder_text IS NULL OR reminder_text = ${text})
       RETURNING id
@@ -187,7 +188,7 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
       UPDATE retell_followup_requests SET appointment_state = ${result.deliveryId ? 'reminded' : 'blocked'},
         reminder_delivery_id = ${result.deliveryId}::uuid,
         appointment_reason = ${result.reason}, reminder_lease_until = NULL, updated_at = now()
-      WHERE id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
+      WHERE pilot_quarantined_at IS NULL AND id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
         AND appointment_state = 'planned'
     `;
   }

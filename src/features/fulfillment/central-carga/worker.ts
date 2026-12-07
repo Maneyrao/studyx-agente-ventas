@@ -1,4 +1,4 @@
-import { isPilotEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { lockPaymentSaleV1, paymentSaleScopeV1 } from '@/features/payments/application/negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
@@ -255,7 +255,7 @@ async function decide(
   if (!source) return { kind: 'dead_letter', code: 'payment_not_found' };
   const allowed=async()=>{
     const [current]=await sql`SELECT id FROM fulfillment_jobs WHERE id=${job.id}::uuid AND pilot_quarantined_at IS NULL`;
-    return !!current && isPilotEffectAllowed(sql,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.source_conversation_id},'enrollment');
+    return !!current && isPilotPaymentEffectAllowed(sql,{paymentId:job.payment_id,workspaceId:source.workspace_id,contactId:source.contact_id},'enrollment');
   };
   if(!await allowed())throw new Error('PILOT_SCOPE_DENIED');
   if (source.negotiation_lineage && source.negotiation_blocked) {

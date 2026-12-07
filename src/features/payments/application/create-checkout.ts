@@ -1,4 +1,4 @@
-import { isPilotEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotPaymentEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import { jsonbParam } from '@/lib/db/json';
 import {
@@ -87,7 +87,7 @@ export async function createCheckout(
     return asResult(payment);
   }
 
-  const allowed=()=>isPilotEffectAllowed(db,{workspaceId:payment.workspace_id,contactId:payment.contact_id,conversationId:payment.source_conversation_id},'payment');
+  const allowed=()=>isPilotPaymentEffectAllowed(db,{paymentId:payment.id,workspaceId:payment.workspace_id,contactId:payment.contact_id},'payment');
   if(payment.pilot_quarantined_at || !await allowed()){
     await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${payment.id}::uuid`;
     throw new CheckoutCreationError('PILOT_SCOPE_DENIED');

@@ -1,3 +1,5 @@
+import { reserveStripeVerificationLink } from '@/features/payments/application/reserve-payment-link';
+import { PostgresChatFollowups } from '@/features/conversation/adapters/postgres-chat-followups';
 import { jsonbParam } from '@/lib/db/json';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
 import { dispatchCall } from '@/features/calls/application/dispatch-call';
@@ -10,7 +12,7 @@ import { openIndependentLocalTestDatabases } from '../helpers/db';
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
-import { isPilotCaptureAllowed, isPilotConversationAllowed, isPilotEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotCaptureAllowed, isPilotConversationAllowed, isPilotEffectAllowed, quarantinePilotEffectQueue, isPilotOutboundQuarantined, isPilotProjectionEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { createDirectWhatsAppProcessors } from '@/features/messaging/application/run-whatsapp-direct-job';
 import { PostgresWhatsAppScopedIdentity } from '@/features/messaging/adapters/postgres-whatsapp-scoped-identity';
 import { normalizeDirectWhatsAppMediaCapture } from '@/features/messaging/adapters/whatsapp-direct-media-normalizer';
@@ -112,7 +114,7 @@ run('durable exact participant pilot isolation', () => {
     const [offering] = await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
    VALUES(${scope.workspaceId}::uuid,'PILOT-TEST','Test','course','active','Test','fixed',360,'USD','one_time') RETURNING id`;
     const [p] = await db`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,provider,environment,checkout_mode,idempotency_key,source_conversation_id)
-   VALUES(${scope.workspaceId}::uuid,${identity.contactId}::uuid,${offering.id}::uuid,360,'USD','fake','test','payment',${randomUUID()},${c.id}::uuid) RETURNING id`;
+   VALUES(${scope.workspaceId}::uuid,${identity.contactId}::uuid,${offering.id}::uuid,360,'USD','fake','test','payment',${randomUUID()},NULL) RETURNING id`;
     await db`INSERT INTO fulfillment_jobs(payment_id,workspace_id) VALUES(${p.id}::uuid,${scope.workspaceId}::uuid)`;
     await db`INSERT INTO post_sale_notifications(payment_id,kind) VALUES(${p.id}::uuid,'payment_received')`;
     await db`INSERT INTO sheet_projection_rows(projection_key,workspace_id,projection_type,spreadsheet_id,tab_name,row_number,payload,payload_hash)
@@ -126,7 +128,7 @@ run('durable exact participant pilot isolation', () => {
     vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', '');
     for (const effect of ['enrollment', 'projection', 'post_sale'] as const) await quarantinePilotEffectQueue(db, effect);
     const [job] = await db`SELECT status,attempt_count,pilot_quarantined_at FROM fulfillment_jobs WHERE payment_id=${p.id}::uuid`;
-    const [sheet] = await db`SELECT state,attempt_count,pilot_quarantined_at FROM sheet_projection_rows WHERE workspace_id=${scope.workspaceId}::uuid`;
+    const [sheet] = await db`SELECT id,state,attempt_count,pilot_quarantined_at FROM sheet_projection_rows WHERE workspace_id=${scope.workspaceId}::uuid`;
     const [post] = await db`SELECT status,dispatch_attempts,pilot_quarantined_at FROM post_sale_notifications WHERE payment_id=${p.id}::uuid`;
     const [payment] = await db`SELECT status,pilot_quarantined_at FROM payments WHERE id=${p.id}::uuid`;
     expect(job).toMatchObject({ status: 'pending', attempt_count: 0 }); expect(sheet).toMatchObject({ state: 'pending', attempt_count: 0 });
@@ -135,6 +137,8 @@ run('durable exact participant pilot isolation', () => {
     const replay=await enqueueLeadProjection({workspaceId:scope.workspaceId,contactId:identity.contactId,spreadsheetId:'fake',tabName:'Test',nombre:'Test',apellido:'Test',telefono:participant,email:'test@example.test',cursoInteres:'Test',plan:'monthly_12',sourceOrder:10,sourceKey:'fresh',ultimaSenal:'test',traceId:randomUUID()},{sql:db});
     expect(replay?.changed).toBe(false);
     const [unchanged]=await db`SELECT payload,pilot_quarantined_at,attempt_count FROM sheet_projection_rows WHERE workspace_id=${scope.workspaceId}::uuid`;
+    const projection={projectionRowId:String(sheet.id),workspaceId:scope.workspaceId,contactId:identity.contactId,spreadsheetId:'fake',tabName:'Test',rowNumber:2};
+    for(const denied of [projection,{...projection,projectionRowId:randomUUID()},{...projection,workspaceId:randomUUID()},{...projection,contactId:randomUUID()},{...projection,spreadsheetId:'crossed'}])expect(await isPilotProjectionEffectAllowed(db,denied)).toBe(false);
     expect(unchanged.payload).toEqual([]);expect(unchanged.pilot_quarantined_at).not.toBeNull();expect(unchanged.attempt_count).toBe(0);
     // An expired lease may represent a lost provider response. Hold its eligibility,
     // retaining the lease owner, financial state and attempt count for manual review.
@@ -180,6 +184,46 @@ run('durable exact participant pilot isolation', () => {
     await db`UPDATE studyx_private.whatsapp_direct_attempts SET accepted_at=NULL,provider_message_id=NULL,delivered_at=NULL WHERE outbound_id=${m.id}::uuid`;
     const sendText = vi.fn(); const channel = { provider: 'whatsapp_cloud' as const, channel: 'whatsapp' as const, integrationId: scope.wabaId + ':' + scope.phoneNumberId, maxTextLength: 4096, sendText, sendDocument: vi.fn(), sendImage: vi.fn(), signalTyping: vi.fn() };
     expect(await sendAuthorizedWhatsAppParts({ scope, revision: 1, traceId, parts: [{ id: String(m.id), attempt: 1 }] }, { db, channel })).toEqual([{ outboundId: String(m.id), outcome: 'uncertain' }]); expect(sendText).not.toHaveBeenCalled();
+  }));
+  it('effect authority rejects unresolved and crossed persisted origins while preserving positive Botpress',()=>fixture(async({db,scope,capture})=>{
+    const id=await capture(participant);const identity=(await new PostgresWhatsAppScopedIdentity(db).resolveIncoming(scope,id))!;
+    const [c]=await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid) RETURNING id`;
+    const input={workspaceId:scope.workspaceId,contactId:identity.contactId,conversationId:String(c.id)};
+    for(const invalid of [{...input,conversationId:randomUUID()},{...input,contactId:randomUUID()},{...input,workspaceId:randomUUID()},{...input,conversationId:null}])expect(await isPilotEffectAllowed(db,invalid,'payment')).toBe(false);
+    await expect(reserveStripeVerificationLink(db,{workspace_id:scope.workspaceId,contact_id:identity.contactId,conversation_id:String(c.id),offering_id:randomUUID(),idempotency_key:randomUUID(),payment_link_url:'https://buy.stripe.com/test_fake'})).rejects.toThrow('PILOT_SCOPE_DENIED');
+    await db`UPDATE studyx_private.whatsapp_routes SET owner='botpress',revision=revision+1 WHERE workspace_id=${scope.workspaceId}::uuid`;
+    expect(await isPilotEffectAllowed(db,input,'payment')).toBe(true);
+    const [offering]=await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval) VALUES(${scope.workspaceId}::uuid,'VERIFY','Test','course','active','Test','fixed',360,'USD','one_time') RETURNING id`;
+    const verified=await reserveStripeVerificationLink(db,{workspace_id:scope.workspaceId,contact_id:identity.contactId,conversation_id:String(c.id),offering_id:String(offering.id),idempotency_key:randomUUID(),payment_link_url:'https://buy.stripe.com/internal-verification'});
+    expect(verified.status).toBe('reserved');
+    expect(await isPilotEffectAllowed(db,{...input,conversationId:null},'payment')).toBe(true);
+    await db`INSERT INTO conversations(contact_id,channel,channel_thread_id,status) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid,'closed')`;
+    expect(await isPilotEffectAllowed(db,{...input,conversationId:null},'payment')).toBe(false);
+  }));
+  it('reserved followups stay quarantined after scope restoration, lease expiry and ownership change',()=>fixture(async({db,scope,capture})=>{
+    const id=await capture(participant);const identity=(await new PostgresWhatsAppScopedIdentity(db).resolveIncoming(scope,id))!;
+    const [c]=await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid) RETURNING id`;
+    const policy={...scope,participantPhoneE164:'+'+participant,allowedEffects:['turn','message','followup']};vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON',JSON.stringify(policy));
+    const [f]=await db`INSERT INTO agent_a_chat_followups(workspace_id,contact_id,conversation_id,thread_id,state,scheduled_at,topic,accepted_at) VALUES(${scope.workspaceId}::uuid,${identity.contactId}::uuid,${c.id}::uuid,${identity.canonicalThreadId}::uuid,'scheduled',now()-interval '1 second','Test',now()) RETURNING id`;
+    const store=new PostgresChatFollowups(db),reserved=(await store.claimDue())[0];expect(reserved.id).toBe(f.id);
+    vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON','{}');expect(await store.claimDue()).toEqual([]);
+    vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON',JSON.stringify(policy));
+    await db`UPDATE agent_a_chat_followups SET lease_until=now()-interval '1 second' WHERE id=${f.id}::uuid`;
+    expect(await store.claimDue()).toEqual([]);expect(await store.destination(reserved)).toBeNull();
+    const [held]=await db`SELECT state,lease_token,pilot_quarantined_at FROM agent_a_chat_followups WHERE id=${f.id}::uuid`;
+    expect(held.state).toBe('scheduled');expect(held.lease_token).toBe(reserved.lease_token);expect(held.pilot_quarantined_at).not.toBeNull();
+    await db`UPDATE studyx_private.whatsapp_routes SET owner='botpress',revision=revision+1 WHERE workspace_id=${scope.workspaceId}::uuid`;
+    expect(await isPilotOutboundQuarantined(db,{workspaceId:scope.workspaceId,contactId:identity.contactId,idempotencyKey:'agent-a-chat-followup:'+f.id})).toBe(true);
+  }));
+  it('text requires turn permission while audio and image require independent media permission',()=>fixture(async({db,scope,capture})=>{
+    vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON',JSON.stringify({...scope,participantPhoneE164:'+'+participant,allowedEffects:['turn','message']}));
+    const id=await capture(participant),fetchImpl=vi.fn();
+    expect(await normalizeDirectWhatsAppMediaCapture(scope,id,1,{db,fetchImpl})).toBeNull();
+    for(const kind of ['audio','image']){
+      await db`UPDATE studyx_private.whatsapp_webhook_inbox SET payload=jsonb_set(payload,'{message,type}',${jsonbParam(db,kind)}) WHERE id=${id}::uuid`;
+      await expect(normalizeDirectWhatsAppMediaCapture(scope,id,1,{db,fetchImpl})).rejects.toThrow('WHATSAPP_MEDIA_NOT_AUTHORIZED');
+    }
+    expect(fetchImpl).not.toHaveBeenCalled();
   }));
   it('unverified contacts, cross-workspace IDs and alternate effective destinations deny', () => fixture(async ({ db, scope }) => {
     const input = { workspaceId: scope.workspaceId, contactId: randomUUID(), conversationId: randomUUID() };

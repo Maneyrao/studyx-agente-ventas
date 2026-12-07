@@ -91,7 +91,7 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
     cancelCall: async id => (await configured()).cancelCall(id),
   };
   const fencedProvider: VoiceProvider = {findCallByInternalId:id=>provider.findCallByInternalId(id),cancelCall:id=>provider.cancelCall(id), placeCall:async input=>{
-    const [call]=await db<{contact_id:string;conversation_id:string}[]>`SELECT contact_id,conversation_id FROM call_sessions WHERE id=${callId}::uuid`;
+    const [call]=await db<{contact_id:string;conversation_id:string}[]>`SELECT contact_id,conversation_id FROM call_sessions WHERE pilot_quarantined_at IS NULL AND id=${callId}::uuid`;
     if(!call || !await isPilotConversationAllowed(db,{workspaceId:scope.workspaceId,contactId:call.contact_id,conversationId:call.conversation_id},input.phoneE164,'call')) throw new Error('PILOT_CALL_SCOPE_DENIED');
     return provider.placeCall(input);
   }};

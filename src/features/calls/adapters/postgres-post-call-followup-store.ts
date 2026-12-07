@@ -1,3 +1,4 @@
+import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import type { DbClient } from '@/lib/db/types';
 import { STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION } from '@/shared/prompts/studyx-agent-a-canonical.generated';
@@ -25,6 +26,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
 
   async loadNarrativeContext(call: TerminalCallForFollowup): Promise<PostCallNarrativeContext> {
     if (!call.workspace_id) throw new Error('WORKSPACE_UNRESOLVED');
+    await quarantinePilotEffectQueue(this.db,'followup');
     const rows = await this.db<Array<{
       academy_name: string; course_interest: string | null; conversation_summary: string | null;
       selected_offering_code: string | null; course_name: string | null;
@@ -73,7 +75,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         HAVING count(*) = cardinality(pack.bonus_offering_ids)
         ORDER BY payment.created_at DESC, payment.id DESC LIMIT 1
       ) AS voice_package ON TRUE
-      WHERE cs.id = ${call.call_id}::uuid AND cs.workspace_id = ${call.workspace_id}::uuid
+      WHERE cs.pilot_quarantined_at IS NULL AND cs.id = ${call.call_id}::uuid AND cs.workspace_id = ${call.workspace_id}::uuid
         AND cs.contact_id = ${call.contact_id}::uuid AND cs.conversation_id = ${call.conversation_id}::uuid
     `;
     const row = rows[0];
@@ -172,7 +174,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       FROM call_sessions AS cs
       JOIN messages AS source ON source.id = cs.source_turn_id
         AND source.contact_id = cs.contact_id AND source.conversation_id = cs.conversation_id
-      WHERE cs.id = ${call.call_id}::uuid AND cs.contact_id = ${call.contact_id}::uuid
+      WHERE cs.pilot_quarantined_at IS NULL AND cs.id = ${call.call_id}::uuid AND cs.contact_id = ${call.contact_id}::uuid
         AND cs.conversation_id = ${call.conversation_id}::uuid
         AND cs.workspace_id = ${call.workspace_id}::uuid
     `;
@@ -189,7 +191,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         source.metadata -> 'post_call_followup_narrative_v1' -> 'selected_course' ->> 'code' AS code,
         source.metadata -> 'post_call_followup_narrative_v1' -> 'selected_course' ->> 'name' AS name
       FROM call_sessions AS cs JOIN messages AS source ON source.id = cs.source_turn_id
-      WHERE cs.id = ${call.call_id}::uuid AND cs.contact_id = ${call.contact_id}::uuid
+      WHERE cs.pilot_quarantined_at IS NULL AND cs.id = ${call.call_id}::uuid AND cs.contact_id = ${call.contact_id}::uuid
         AND cs.conversation_id = ${call.conversation_id}::uuid AND cs.workspace_id = ${call.workspace_id}::uuid
         AND source.metadata -> 'post_call_followup_narrative_v1' ->> 'call_id' = cs.id::text
     `;
@@ -201,7 +203,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     return this.db.begin(async (tx) => {
       const locked = await tx<Array<{ source_turn_id: string }>>`
         SELECT source_turn_id FROM call_sessions
-        WHERE id = ${call.call_id}::uuid AND contact_id = ${call.contact_id}::uuid
+        WHERE pilot_quarantined_at IS NULL AND id = ${call.call_id}::uuid AND contact_id = ${call.contact_id}::uuid
           AND conversation_id = ${call.conversation_id}::uuid AND workspace_id = ${call.workspace_id}::uuid
         FOR UPDATE
       `;
@@ -248,14 +250,16 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     call_id: string;
     trace_id: string;
   }): Promise<{ do_not_contact: boolean }> {
+    await quarantinePilotEffectQueue(this.db,'followup');
     return this.db.begin(async (tx) => {
       const rows = await tx<Array<{
         contact_id: string;
         conversation_id: string;
         do_not_contact: boolean;
+        pilot_quarantined_at:Date|null;
       }>>`
         SELECT
-          cs.contact_id,
+          cs.contact_id, cs.pilot_quarantined_at,
           cs.conversation_id,
           (
             cs.result = 'no_contactar'
@@ -277,7 +281,10 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       `;
       const call = rows[0];
       if (!call) throw new Error('CALL_NOT_FOUND');
-      if (!call.do_not_contact) return { do_not_contact: false };
+      if (!call.do_not_contact){
+        if(call.pilot_quarantined_at)throw new Error('PILOT_SCOPE_DENIED');
+        return { do_not_contact: false };
+      }
 
       await this.ensureDncPermission(tx, {
         call_id: input.call_id,
@@ -301,6 +308,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     grace_seconds: number;
     call_id?: string;
   }): Promise<TerminalCallForFollowup[]> {
+    await quarantinePilotEffectQueue(this.db,'followup');
     const rows = await this.db<Array<{
       id: string;
       contact_id: string;
@@ -370,7 +378,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
             )
           OR cs.result = 'no_contactar'
           OR EXISTS (SELECT 1 FROM consent_events WHERE event_key = 'call:' || cs.id::text || ':no_contactar')
-          OR (cs.workspace_id IS NOT NULL AND workspace.id IS NOT NULL AND wc.contact_id IS NOT NULL)
+          OR (cs.pilot_quarantined_at IS NULL AND cs.workspace_id IS NOT NULL AND workspace.id IS NOT NULL AND wc.contact_id IS NOT NULL)
         )
         AND (
           cs.provider <> 'retell'
