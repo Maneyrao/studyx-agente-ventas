@@ -27,6 +27,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL?.endsWith('/studyx_whatsapp_previ
       const content = 'Qué te interesa estudiar?';
       const receipt = await commitAgentDecision({ turn_id: turnId, trace_id: batchId, supports_send_fencing: true,
         supports_multi_outbound: true, supports_turn_supersession: true,
+        // Match the actual restricted pilot: a persisted conversation-only proposal, no effects.
+        agent_turn_v2: { schema_version: 2, conversation_only: true, proposal: {
+          schema_version: 1,
+          move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
+          response: { messages: [content], call_offer: null }, proposed_action: { type: 'none' },
+          course_mentions: [], used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null,
+        } },
         decision: { schema_version: 3, intent: 'commercial', kind: 'reply', response: content,
           response_type: 'commercial_reply', business_action: null, memory_candidates: [], missing_information: [],
           next_state: 'waiting_user', reason_code: 'INFORMATION', confidence: 1, retrieval_used: null },
