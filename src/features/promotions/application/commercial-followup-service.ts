@@ -1247,11 +1247,22 @@ export async function dispatchDueCommercialFollowupsV1(
   const lookaheadSeconds = Math.min(Math.max(input.lookahead_seconds ?? 60, 0), 300);
   const retryAfterSeconds = Math.min(Math.max(input.retry_after_seconds ?? 30, 0), 600);
   await quarantinePilotEffectQueue(db,'followup');
+  // A pilot invocation may never sweep unrelated Botpress work. Preserve the
+  // legacy scheduler only when no direct pilot configuration is in use.
+  const pilotOnly = process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON !== undefined
+    || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true';
+  const pilot = loadWhatsAppPilotScope();
+  if (pilotOnly && (!pilot || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true'
+    || !pilot.allowedEffects.includes('followup'))) return result;
   const exhaustedClaims = await db<Array<{ id: string }>>`
     UPDATE course_bonus_followups
     SET status = 'ambiguous', claim_token = NULL, claimed_by = NULL, lease_until = NULL,
       provider_event_id = NULL, terminal_reason = 'CLAIM_ATTEMPTS_EXHAUSTED'
     WHERE pilot_quarantined_at IS NULL AND status = 'processing' AND lease_until <= now() AND attempt_count >= max_attempts
+      AND (${!pilotOnly} OR (whatsapp_route->>'owner'='meta' AND EXISTS (
+        SELECT 1 FROM promotion_offers o WHERE o.id=course_bonus_followups.offer_id
+          AND studyx_private.followup_route_current(o.conversation_id,course_bonus_followups.whatsapp_route)
+          AND studyx_private.whatsapp_pilot_conversation_allowed(o.workspace_id,o.contact_id,o.conversation_id,${jsonbParam(db,pilot)},'followup'))))
     RETURNING id
   `;
   const exhaustedSchedules = await db<Array<{ id: string }>>`
@@ -1261,6 +1272,10 @@ export async function dispatchDueCommercialFollowupsV1(
     WHERE pilot_quarantined_at IS NULL AND ((status = 'pending' AND provider_event_id IS NULL)
         OR (status = 'processing' AND lease_until <= now()))
       AND schedule_attempt_count >= max_schedule_attempts
+      AND (${!pilotOnly} OR (whatsapp_route->>'owner'='meta' AND EXISTS (
+        SELECT 1 FROM promotion_offers o WHERE o.id=course_bonus_followups.offer_id
+          AND studyx_private.followup_route_current(o.conversation_id,course_bonus_followups.whatsapp_route)
+          AND studyx_private.whatsapp_pilot_conversation_allowed(o.workspace_id,o.contact_id,o.conversation_id,${jsonbParam(db,pilot)},'followup'))))
     RETURNING id
   `;
   result.ambiguous = exhaustedClaims.length + exhaustedSchedules.length;
@@ -1279,6 +1294,8 @@ export async function dispatchDueCommercialFollowupsV1(
           OR (followup.status = 'processing' AND followup.lease_until <= now()
             AND followup.attempt_count < followup.max_attempts)
         )
+        AND (${!pilotOnly} OR (followup.whatsapp_route->>'owner'='meta'
+          AND studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${jsonbParam(db,pilot)},'followup')))
         AND (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND followup.due_at <= now()))
         AND followup.schedule_attempt_count < followup.max_schedule_attempts
         AND followup.due_at <= now() + make_interval(secs => ${lookaheadSeconds})

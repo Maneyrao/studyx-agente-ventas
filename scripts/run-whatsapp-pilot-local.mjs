@@ -93,8 +93,16 @@ try {
     assert.equal(records.filter(x => x.kind === 'model').length, 1);
     assert.equal(records.filter(x => x.kind === 'message').length, 1);
     assert.equal(records.filter(x => x.kind === 'blocked').length, 0);
+    const materialOutput = createWriteStream(path.join(evidence, 'materials.log'), { mode: 0o600 });
+    const materialCheck = spawn(process.execPath, ['--import', 'tsx', 'scripts/verify-course-material-urls.mts',
+      `http://127.0.0.1:${port}`], { cwd: root, env: childEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+    materialCheck.stdout.pipe(materialOutput); materialCheck.stderr.pipe(materialOutput);
+    const materialExit = await new Promise(resolve => {
+      materialCheck.once('error', () => resolve(1)); materialCheck.once('exit', code => resolve(code ?? 1));
+    });
+    assert.equal(materialExit, 0, 'PILOT_PUBLIC_MATERIAL_ROUTES_FAILED');
     console.log(JSON.stringify({ event: 'pilot.next.local_milestone', capture_ms: captureMs, reply_ms: replyMs,
-      logical_replies: 1, model_requests_intercepted: 1, after_runtime: 'real-next-start', evidence }));
+      logical_replies: 1, model_requests_intercepted: 1, after_runtime: 'real-next-start', material_check_exit: materialExit, evidence }));
   }
 } finally {
   if (child && child.exitCode === null) { child.kill('SIGTERM'); await Promise.race([new Promise(resolve => child.once('exit', resolve)), sleep(5000)]); if (child.exitCode === null) child.kill('SIGKILL'); }

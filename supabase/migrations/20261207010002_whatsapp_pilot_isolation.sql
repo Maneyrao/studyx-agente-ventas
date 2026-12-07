@@ -14,6 +14,14 @@ ALTER TABLE public.sheet_projection_rows ADD COLUMN IF NOT EXISTS pilot_quaranti
 ALTER TABLE public.sheet_projection_rows ADD COLUMN IF NOT EXISTS pilot_quarantine_reason text;
 ALTER TABLE public.post_sale_notifications ADD COLUMN IF NOT EXISTS pilot_quarantined_at timestamptz;
 ALTER TABLE public.post_sale_notifications ADD COLUMN IF NOT EXISTS pilot_quarantine_reason text;
+ALTER TABLE public.agent_a_chat_followups ADD COLUMN IF NOT EXISTS pilot_quarantined_at timestamptz;
+ALTER TABLE public.agent_a_chat_followups ADD COLUMN IF NOT EXISTS pilot_quarantine_reason text;
+ALTER TABLE public.retell_followup_requests ADD COLUMN IF NOT EXISTS pilot_quarantined_at timestamptz;
+ALTER TABLE public.retell_followup_requests ADD COLUMN IF NOT EXISTS pilot_quarantine_reason text;
+ALTER TABLE public.course_bonus_followups ADD COLUMN IF NOT EXISTS pilot_quarantined_at timestamptz;
+ALTER TABLE public.course_bonus_followups ADD COLUMN IF NOT EXISTS pilot_quarantine_reason text;
+ALTER TABLE public.call_sessions ADD COLUMN IF NOT EXISTS pilot_quarantined_at timestamptz;
+ALTER TABLE public.call_sessions ADD COLUMN IF NOT EXISTS pilot_quarantine_reason text;
 CREATE OR REPLACE FUNCTION studyx_private.whatsapp_pilot_quarantine(w uuid,a text,p text,participant text DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 BEGIN
