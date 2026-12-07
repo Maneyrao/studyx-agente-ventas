@@ -1,3 +1,5 @@
+import { resolveAgentAPlannerlessProposalV2 } from '../../../botpress-agent/src/lib/conversation/resolve-agent-a-plannerless';
+import { evaluateCallOfferTurnPolicyV1 } from '../../../botpress-agent/src/lib/conversation/call-offer-turn-policy';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { STUDYX_GENERAL_FACTS_V1 } from '../../../src/shared/catalog/studyx-general-facts';
 import { AgentATurnCommitV2Schema } from '../../../botpress-agent/src/schemas/agent-turn-v2';
@@ -114,6 +116,19 @@ describe('Agent A Brain V1', () => {
     ]);
     expect(body.text.format.schema.properties.response.properties.call_offer.anyOf).toEqual([{ type: 'null' }]);
     expect(body.instructions).toContain('Use no call_offer.');
+    expect(body.input).not.toContain('Dudas persistentes');
+  });
+
+  it.each([true, false])('respects proactive invitation permission in the DeepSeek request (%s)', async allowed => {
+    const current = context();
+    current.capabilities.may_offer_call = allowed;
+    const fetcher = vi.fn(async (_url: string, _request: RequestInit) =>
+      providerResponse(200, responsesSuccessBody(proposal())));
+    vi.stubGlobal('fetch', fetcher);
+    await generateDeepSeekAgentATurnProposalV1({ context: current, apiKey: 'fixture', signal: new AbortController().signal });
+    const { input } = JSON.parse(String(fetcher.mock.calls[0][1].body));
+    expect(input.includes('Dudas persistentes')).toBe(allowed);
+    expect(input.includes('No hagas una invitación proactiva')).toBe(!allowed);
   });
   it('preserves explicit course roles through parser and both wire schemas without inferring legacy roles',()=>{
     const mentions=[{offering_code:'redes-informaticas',role:'paid'}];
@@ -2933,4 +2948,69 @@ describe('a programme request for the course in focus carries its material', () 
       secondary_moves: ['price_objection'], vetoes: [], course_reference: 'Redes Informáticas', confidence: 0.9 } })
       .some((c) => c.startsWith('PROGRAM_SEND_REQUIRED'))).toBe(false);
   });
+});
+
+describe.runIf(process.env.STUDYX_RUN_CALL_OFFER_EVAL === '1')('Emma ante dudas', () => {
+  const trust = ['Me interesa Fotografía Profesional', 'Te envié el programa de Fotografía Profesional.', 'estoy con muchas dudas', 'Es por el tiempo o el precio?'];
+  it.each([
+    { name: 'segunda sin interés identificado', opening: 2, history: ['Hola', 'Hola, soy Emma, asesora de Studyx. Qué te gustaría aprender?'], batch: ['Todavía no sé, qué opciones hay?'], preference: 'unknown', count: 0, offer: false },
+    { name: 'segunda respuesta', opening: 2, history: ['Hola, me interesa Fotografía Profesional', 'Qué te gustaría aprender a fotografiar?'], batch: ['Quiero sacar mejores fotos de mis productos para vender online'], preference: 'unknown', count: 0, offer: true },
+    { name: 'tercera respuesta', opening: 3, history: ['Hola', 'Hola, soy Emma, asesora de Studyx. Qué te interesa aprender?', 'Algo creativo', 'Te interesa más la fotografía o el diseño?'], batch: ['Fotografía Profesional, para trabajar en eventos'], preference: 'unknown', count: 0, offer: true },
+    { name: 'confianza', history: trust, batch: ['todo', 'tengo miedo que sea una estafa'], preference: 'unknown', count: 0, offer: true },
+    { name: 'tiempo y precio', history: ['Me interesa Fotografía Profesional', 'Qué te frena?', 'El precio y el tiempo por mi trabajo', 'Puedes ver las clases grabadas y pagar en 12 cuotas de USD 30.'], batch: ['si no se la verdad'], preference: 'unknown', count: 0, offer: true },
+    { name: 'consulta puntual', history: trust.slice(0, 2), batch: ['Cuánto cuesta al mes?'], preference: 'unknown', count: 0, offer: false },
+    { name: 'sin curso', history: [], batch: ['hola, estoy con muchas dudas'], preference: 'unknown', count: 0, offer: false },
+    { name: 'rechazo', history: trust, batch: ['No quiero llamadas, sigo con dudas'], preference: 'declined', count: 0, offer: false },
+    { name: 'prefiere chat', history: trust, batch: ['tengo miedo que sea una estafa, prefiero seguir por acá'], preference: 'chat', count: 0, offer: false },
+    { name: 'límite de invitaciones', history: trust, batch: ['tengo miedo que sea una estafa'], preference: 'unknown', count: 2, offer: false },
+  ] as const)('$name', async scenario => {
+    const { history, batch, preference, count, offer } = scenario;
+    const current = context();
+    current.customer.memories = [];
+    current.catalog.general_facts = STUDYX_GENERAL_FACTS_V1.map(fact => ({ ...fact }));
+    if (!history.length || scenario.name === 'segunda sin interés identificado') {
+      current.catalog.selected_offering = null;
+      current.commercial_state.selected_offering_code = null;
+      current.catalog.payment_plans = [];
+      current.commercial_state.stage = 'exploring';
+      current.obligations = { stage: 'exploring', owes: [], not_yet: [] };
+    } else {
+      const code = 'fotografia-profesional';
+      current.commercial_state.selected_offering_code = code;
+      current.catalog.selected_offering = { code, display_name: 'Fotografía Profesional', area_code: 'arte',
+        facts: [{ id: 'offering:fotografia-profesional:name:v1', kind: 'offering_name', value: 'Fotografía Profesional' }] };
+      current.catalog.payment_plans = [
+        { code: 'monthly_12', fact_id: 'payment:fotografia-profesional:monthly_12:label:v1', label: '12 pagos mensuales de USD 30' },
+        { code: 'monthly_6', fact_id: 'payment:fotografia-profesional:monthly_6:label:v1', label: '6 pagos mensuales de USD 60' },
+        { code: 'one_time', fact_id: 'payment:fotografia-profesional:one_time:label:v1', label: 'Pago único de USD 360' },
+      ];
+    }
+    current.turn.recent_turns = history.map((content, i) => ({ id: 'h' + i, direction: i % 2 ? 'outbound' : 'inbound', content }));
+    current.turn.batch_messages = batch.map((text, i) => ({ id: 'm' + i, text }));
+    current.commercial_state.call_preference = preference;
+    current.commercial_state.call_offer_count = count;
+    current.capabilities.may_offer_call = preference === 'unknown' && count < 2;
+    current.catalog.areas = [];
+    if ('opening' in scenario) current.continuity = { assistant_has_spoken: true, first_name_status: 'missing',
+      last_agent_reply: history.at(-1)!, opening_reply: scenario.opening };
+    const initial = await generateDeepSeekAgentATurnProposalV1({ context: current, apiKey: process.env.DEEPSEEK_API_KEY!, model: 'deepseek-v4-flash', signal: new AbortController().signal, commercial_planning: false });
+    const result = await resolveAgentAPlannerlessProposalV2({
+      initial, context: current, repair_enabled: false, semantic_rejections: 'advisory',
+      rejection_id: '00000000-0000-4000-8000-000000000001',
+      repair: async () => { throw new Error('Unexpected repair'); },
+    });
+    expect(result.action_rejection).toBeNull();
+    expect(result.rejection?.rejections ?? []).toEqual([]);
+    const { proposal } = result.effective;
+    if (offer) {
+      expect(evaluateCallOfferTurnPolicyV1({ context: current, response_messages: proposal.response.messages,
+        proposed_course_reference: proposal.move.course_reference }).offer_allowed).toBe(true);
+      expect(proposal.proposed_action.type).toBe('none');
+    }
+    if ('opening' in scenario) console.info(proposal.response);
+    if (offer) expect(solicitsACallV1(proposal.response.call_offer!, true)).toBe(true);
+    expect(Boolean(proposal.response.call_offer)).toBe(offer);
+    expect(proposal.response.messages.some(message => solicitsACallV1(message))).toBe(false);
+    expect(proposal.proposed_action.type).not.toBe('request_call_now');
+  }, 30000);
 });

@@ -241,6 +241,8 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
       next_state: 'completed' | 'waiting_user' | null;
       batch_messages: JsonBatchMessage[];
       recent_turns: JsonRecentTurn[];
+      silence_offer_reserved: boolean;
+      prior_lead_replies: number;
       logical_recent_turns: JsonRecentTurn[];
       open_offer: { decision_id: string; offered_at: Date | string } | null;
       open_retry_prompt: { call_id: string; offered_at: Date | string } | null;
@@ -257,6 +259,21 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
     const rows = await this.db<SnapshotRow[]>`
       SELECT
         c.id AS contact_id,
+        -- Count delivered replies across sessions, grouping multipart sends by
+        -- their source turn. Three or more is already outside the opening.
+        (SELECT count(*)::int FROM (
+          SELECT DISTINCT reply.in_reply_to
+          FROM messages reply
+          WHERE reply.contact_id = b.contact_id AND reply.direction = 'outbound'
+            AND reply.in_reply_to IS NOT NULL AND reply.in_reply_to <> b.representative_turn_id
+            AND (NOT EXISTS (SELECT 1 FROM outbound_deliveries d WHERE d.message_id = reply.id)
+              OR EXISTS (SELECT 1 FROM outbound_deliveries d WHERE d.message_id = reply.id
+                AND (d.provider_message_id IS NOT NULL OR d.state IN ('submitted', 'delivered'))))
+          LIMIT 3
+        ) prior_replies) AS prior_lead_replies,
+        EXISTS (SELECT 1 FROM conversation_sales_context_states_v1 sc
+          WHERE sc.conversation_id=b.conversation_id AND sc.contact_id=b.contact_id
+            AND sc.silence_offer_reservation IS NOT NULL) AS silence_offer_reserved,
         c.status AS contact_status,
         c.name,
         c.lifecycle_status,
@@ -400,11 +417,10 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
             'decision_id', offer.id,
             'offered_at', offer.created_at
           )
-          FROM agent_decisions AS offer
+          FROM agent_a_voice_offers AS offer
           JOIN messages AS offer_message ON offer_message.id = offer.turn_id
           WHERE offer_message.contact_id = b.contact_id
             AND offer_message.conversation_id = b.conversation_id
-            AND offer.response_type = 'call_offer'
             AND NOT EXISTS (
               SELECT 1
               FROM call_sessions AS consumed_call
@@ -585,6 +601,8 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
           : null,
         last_decline_at: jsonIso(row.last_decline_at),
       },
+      prior_lead_replies: row.prior_lead_replies,
+      silence_offer_reserved: row.silence_offer_reserved,
       logical_recent_turns: (row.logical_recent_turns ?? []).map((turn) => ({
         direction: turn.direction,
         content: turn.content,
@@ -743,11 +761,10 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
   }): Promise<ClaimedCallFacts> {
     const offerRows = await this.db<Array<{ decision_id: string; offered_at: Date }>>`
       SELECT ad.id AS decision_id, ad.created_at AS offered_at
-      FROM agent_decisions AS ad
+      FROM agent_a_voice_offers AS ad
       JOIN messages AS m ON m.id = ad.turn_id
       WHERE m.contact_id = ${input.contact_id}::uuid
         AND m.conversation_id = ${input.conversation_id}::uuid
-        AND ad.response_type = 'call_offer'
         AND NOT EXISTS (
           SELECT 1
           FROM call_sessions AS consumed_call

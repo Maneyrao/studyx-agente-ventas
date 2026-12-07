@@ -204,6 +204,8 @@ export interface ClaimedBatchContext {
    * rows, so changing conversational memory cannot change their decisions.
    */
   readonly logical_recent_turns?: RecentTurn[];
+  readonly prior_lead_replies?: number;
+  readonly silence_offer_reserved?: boolean;
 }
 
 export interface OrchestrationStore {

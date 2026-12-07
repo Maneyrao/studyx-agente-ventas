@@ -1,3 +1,6 @@
+import { sendSilenceOffers } from '@/features/conversation/application/silence-call-offers';
+import { composeSilenceOffer } from '@/features/calls/adapters/agent-a-post-call-narrative';
+import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import { NextRequest, NextResponse } from 'next/server';
 import { chatFollowupsEnabled } from '@/shared/conversation/chat-followup';
 import { PostgresChatFollowups } from '@/features/conversation/adapters/postgres-chat-followups';
@@ -18,11 +21,13 @@ export async function GET(request: NextRequest) {
   }
   const callsEnabled = callAppointmentsEnabled();
   const chatEnabled = chatFollowupsEnabled();
-  if (!callsEnabled && !chatEnabled) return NextResponse.json({ enabled: false });
+  const silenceEnabled = process.env.STUDYX_SILENCE_CALL_OFFERS_ENABLED === 'true';
+  const phoneId = process.env.STUDYX_SILENCE_CALL_PHONE_NUMBER_ID?.trim();
+  if (!callsEnabled && !chatEnabled && !silenceEnabled) return NextResponse.json({ enabled: false });
   if (!loadBotpressManagedMessagingConfig()) {
     return NextResponse.json({ error: 'MANAGED_WHATSAPP_UNAVAILABLE' }, { status: 503 });
   }
-  const [calls, chat] = await Promise.all([
+  const [calls, chat, silence] = await Promise.all([
     callsEnabled ? sendCallAppointmentReminders({
       store: new PostgresCallAppointmentReminders(sql),
       compose: createAgentAPostCallComposer(),
@@ -34,6 +39,13 @@ export async function GET(request: NextRequest) {
       compose: createAgentAChatFollowupComposer(),
       sender: (destination) => createManagedOutboundSender(sql, destination, undefined, true),
     }) : null,
+    silenceEnabled && phoneId ? sendSilenceOffers(sql, { ...loadBusinessWorkspaceConfig(), phoneId }, {
+      compose: composeSilenceOffer,
+      sender: (destination, beforeSend) => createManagedOutboundSender(sql, destination, undefined, true, beforeSend),
+    }).catch(() => ({ error: 'SILENCE_OFFERS_UNAVAILABLE' })) : null,
   ]);
-  return NextResponse.json({ enabled: true, ...calls, ...(chat ? { chat_followups: chat } : {}) });
+  if (silenceEnabled && (!silence || 'error' in silence)) {
+    return NextResponse.json({ error: 'SILENCE_OFFERS_UNAVAILABLE' }, { status: 503 });
+  }
+  return NextResponse.json({ enabled: true, ...(silence ? { silence_offers: silence } : {}), ...calls, ...(chat ? { chat_followups: chat } : {}) });
 }

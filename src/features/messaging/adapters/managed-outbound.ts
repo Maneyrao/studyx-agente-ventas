@@ -32,7 +32,7 @@ export type ManagedOutboundSender = (
  * channels.
  */
 export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?: string,
-  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false): ManagedOutboundSender {
+  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false, beforeSend?: () => Promise<boolean>): ManagedOutboundSender {
   const botpress = loadBotpressManagedMessagingConfig();
   const messaging = botpress ? null : loadMessagingChannelsConfig();
   const channels: Partial<Record<MessagingChannelName, MessageChannel>> = {};
@@ -78,6 +78,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
   } : identities;
   return (input) => sendOutboundMessage(input, {
     identities: routedIdentities,
+    beforeSend,
     channels,
     preferenceOrder: messaging?.channelPreference ?? ['whatsapp', 'telegram'],
     contentAuthorizer: new AuthorizedEgressContentAuthorizer(),

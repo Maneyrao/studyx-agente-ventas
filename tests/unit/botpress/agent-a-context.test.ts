@@ -2794,3 +2794,42 @@ describe('Agent A structured commercial context (sales_profile and fichas)', () 
     expect(buildAgentAContextV1(claimed)!.commercial_state.promotion).toMatchObject({ courses_in_package: 3, courses_in_package_after_next_offer: 4 });
   });
 });
+
+describe('Opening invitation for a new lead', () => {
+  function lead(prior: number, sessionReplies = prior) {
+    const claimed = claimedTurn();
+    claimed.context.prior_lead_replies = prior;
+    claimed.context.recent_turns = claimed.context.recent_turns.slice(0, sessionReplies * 2);
+    claimed.sales_context.open_call_offer = null;
+    claimed.conversation_state_v1 = { ...claimed.conversation_state_v1!, call_offer_status: 'not_offered',
+      call_offer_count: 0, awaiting_reply: 'none' };
+    return claimed;
+  }
+  it.each([0, 1, 2, 3])('uses completed replies, prior=%i', prior => {
+    expect(buildAgentAContextV1(lead(prior))?.continuity?.opening_reply)
+      .toBe(prior === 1 || prior === 2 ? prior + 1 : undefined);
+  });
+  it('keeps chat open without spending a slot held by an unresolved submission', () => {
+    const pending = lead(1);
+    pending.context.silence_offer_reserved = true;
+    const context = buildAgentAContextV1(pending);
+    expect(context?.capabilities.may_offer_call).toBe(false);
+    expect(context?.continuity?.opening_reply).toBeUndefined();
+    expect(context?.capabilities.may_reply).toBe(true);
+  });
+  it('does not restart when the history is trimmed or the lead is already a customer', () => {
+    const customer = lead(1);
+    customer.contact.status = 'cliente';
+    for (const claimed of [lead(3, 1), lead(2, 1), customer]) {
+      expect(buildAgentAContextV1(claimed)?.continuity?.opening_reply).toBeUndefined();
+    }
+  });
+  it('does not repeat an invitation or interrupt chat preference or checkout', () => {
+    for (const change of [{ call_offer_count: 1 }, { call_preference: 'chat' },
+      { awaiting_reply: 'contact_details' }, { stage: 'plan_selected' }] as const) {
+      const claimed = lead(2);
+      claimed.conversation_state_v1 = { ...claimed.conversation_state_v1!, ...change };
+      expect(buildAgentAContextV1(claimed)?.continuity?.opening_reply).toBeUndefined();
+    }
+  });
+});
