@@ -1,4 +1,4 @@
-import { isPilotEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotFinancialReservationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
@@ -115,12 +115,6 @@ export async function reservePaymentLink(
   db: DbClient,
   input: ReservePaymentLinkInput,
 ): Promise<ReservedPaymentLink> {
-  if(!await isPilotEffectAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null},'payment')) {
-    await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid AND source_conversation_id=${input.conversation_id??null}::uuid AND idempotency_key=${input.idempotency_key}`;
-    throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
-  }
-  const [quarantined]=await db`SELECT id FROM payments WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid AND idempotency_key=${input.idempotency_key} AND pilot_quarantined_at IS NOT NULL`;
-  if(quarantined)throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
   if (!input.idempotency_key.trim()) {
     throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_REQUIRED');
   }
@@ -129,6 +123,12 @@ export async function reservePaymentLink(
   }
   const environment = stripePaymentLinkEnvironment(input.payment_link_url);
   if (!environment) throw new PaymentLinkReservationError('PAYMENT_LINK_INVALID');
+  if(!await isPilotFinancialReservationAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null,offeringId:input.offering_id})) {
+    await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid AND source_conversation_id=${input.conversation_id??null}::uuid AND idempotency_key=${input.idempotency_key}`;
+    throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
+  }
+  const [quarantined]=await db`SELECT id FROM payments WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid AND idempotency_key=${input.idempotency_key} AND pilot_quarantined_at IS NOT NULL`;
+  if(quarantined)throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
   const hasDirectIdentity=input.promotion_cycle_id !== undefined || input.accepted_offer_version !== undefined;
   if(hasDirectIdentity && (!input.promotion_code || !input.promotion_cycle_id
     || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu.test(input.promotion_cycle_id)
@@ -485,12 +485,12 @@ export async function reserveStripeVerificationLink(
   db: DbClient,
   input: ReserveStripeVerificationLinkInput,
 ): Promise<ReservedPaymentLink> {
-  if(!await isPilotEffectAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null},'payment'))throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
-  const [held]=await db`SELECT id FROM payments WHERE idempotency_key=${input.idempotency_key} AND pilot_quarantined_at IS NOT NULL`;
-  if(held)throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
   if (!input.idempotency_key.trim()) {
     throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_REQUIRED');
   }
+  if(!await isPilotFinancialReservationAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null,offeringId:input.offering_id}))throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
+  const [held]=await db`SELECT id FROM payments WHERE idempotency_key=${input.idempotency_key} AND pilot_quarantined_at IS NOT NULL`;
+  if(held)throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
   const existing = await db<Array<{
     id: string;
     status: string;

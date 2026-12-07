@@ -189,6 +189,7 @@ run('durable exact participant pilot isolation', () => {
     const id=await capture(participant);const identity=(await new PostgresWhatsAppScopedIdentity(db).resolveIncoming(scope,id))!;
     const [c]=await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid) RETURNING id`;
     const input={workspaceId:scope.workspaceId,contactId:identity.contactId,conversationId:String(c.id)};
+    await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id) VALUES(${scope.workspaceId}::uuid,${c.id}::uuid,${identity.contactId}::uuid)`;
     for(const invalid of [{...input,conversationId:randomUUID()},{...input,contactId:randomUUID()},{...input,workspaceId:randomUUID()},{...input,conversationId:null}])expect(await isPilotEffectAllowed(db,invalid,'payment')).toBe(false);
     await expect(reserveStripeVerificationLink(db,{workspace_id:scope.workspaceId,contact_id:identity.contactId,conversation_id:String(c.id),offering_id:randomUUID(),idempotency_key:randomUUID(),payment_link_url:'https://buy.stripe.com/test_fake'})).rejects.toThrow('PILOT_SCOPE_DENIED');
     await db`UPDATE studyx_private.whatsapp_routes SET owner='botpress',revision=revision+1 WHERE workspace_id=${scope.workspaceId}::uuid`;
@@ -211,7 +212,16 @@ run('durable exact participant pilot isolation', () => {
     expect(await isPilotEffectAllowed(db,input,'payment')).toBe(false);
     await db`INSERT INTO channel_account_thread_bindings(workspace_id,contact_id,provider,integration_id,channel,bot_phone_number_id,canonical_thread_id,reason) VALUES(${scope.workspaceId}::uuid,${contact.id}::uuid,'botpress',${integration},'whatsapp','345678901',${thread.id}::uuid,'verified test account')`;
     expect(await isPilotEffectAllowed(db,input,'payment')).toBe(true);
+    await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id) VALUES(${other.id}::uuid,${c.id}::uuid,${contact.id}::uuid)`;
     expect(await isPilotEffectAllowed(db,{...input,workspaceId:String(other.id)},'payment')).toBe(false);
+  }));
+  it('canonical business ownership authorizes independent commerce without inventing a transport',()=>fixture(async({db,scope})=>{
+    const [contact]=await db`INSERT INTO contacts(phone,channel_origin) VALUES(${'+'+foreign},'whatsapp') RETURNING id`;
+    const [c]=await db`INSERT INTO conversations(contact_id,channel) VALUES(${contact.id}::uuid,'whatsapp') RETURNING id`;
+    const input={workspaceId:scope.workspaceId,contactId:String(contact.id),conversationId:String(c.id)};
+    expect(await isPilotEffectAllowed(db,input,'payment')).toBe(false);
+    await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id) VALUES(${scope.workspaceId}::uuid,${c.id}::uuid,${contact.id}::uuid)`;
+    expect(await isPilotEffectAllowed(db,input,'payment')).toBe(true);
   }));
   it('reserved followups stay quarantined after scope restoration, lease expiry and ownership change',()=>fixture(async({db,scope,capture})=>{
     const id=await capture(participant);const identity=(await new PostgresWhatsAppScopedIdentity(db).resolveIncoming(scope,id))!;

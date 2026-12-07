@@ -40,27 +40,31 @@ export async function inspectPilotConversation(db: DbClient, input: { workspaceI
 
 /** Non-Meta traffic retains its existing policy; ambiguous Meta identity never falls back. */
 export async function isPilotEffectAllowed(db: DbClient, input: { workspaceId: string; contactId: string; conversationId: string | null }, effect: WhatsAppPilotEffect): Promise<boolean> {
-  const rows = await db<{conversation_id:string;phone:string;provider:string|null;scope_workspace:string|null;owner:string|null;migrated:boolean;voice_verified:boolean;binding_verified:boolean}[]>`
- SELECT c.id AS conversation_id,co.phone,t.provider,si.workspace_id AS scope_workspace,r.owner,
- (binding.canonical_thread_id IS NOT NULL AND binding.provider=t.provider AND binding.integration_id=t.integration_id) AS binding_verified,
- (t.channel='voice' AND EXISTS(SELECT 1 FROM call_sessions cs WHERE cs.workspace_id=wc.workspace_id AND cs.contact_id=c.contact_id AND cs.conversation_id=c.id AND cs.provider IN ('retell','telegram_sandbox'))) AS voice_verified,
- EXISTS(SELECT 1 FROM studyx_private.whatsapp_route_history h WHERE h.workspace_id=${input.workspaceId}::uuid
-   AND h.phone_number_id=coalesce(binding.bot_phone_number_id,t.metadata->>'bot_phone_number_id')) AS migrated
- FROM conversations c JOIN contacts co ON co.id=c.contact_id AND co.deleted_at IS NULL
- JOIN workspace_contacts wc ON wc.contact_id=co.id AND wc.workspace_id=${input.workspaceId}::uuid AND wc.lifecycle_status='active'
- JOIN workspaces w ON w.id=wc.workspace_id AND w.status='active'
+  const rows = await db<{conversation_id:string;phone:string;provider:string|null;scope_workspace:string|null;owner:string|null;migrated:boolean;binding_workspace:string|null;binding_verified:boolean;independent:boolean;meta_origin:boolean}[]>`
+ SELECT c.id AS conversation_id,co.phone,t.provider,si.workspace_id AS scope_workspace,r.owner,binding.workspace_id AS binding_workspace,
+ (binding.workspace_id=w.id AND binding.provider=t.provider AND binding.integration_id=t.integration_id) AS binding_verified,
+ (EXISTS(SELECT 1 FROM conversation_sales_context_states_v1 business WHERE business.workspace_id=w.id AND business.contact_id=c.contact_id AND business.conversation_id=c.id)
+ OR EXISTS(SELECT 1 FROM call_sessions cs WHERE cs.workspace_id=w.id AND cs.contact_id=c.contact_id AND cs.conversation_id=c.id AND cs.provider IN ('retell','telegram_sandbox'))
+ OR (wc.contact_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM workspace_contacts other WHERE other.contact_id=c.contact_id AND other.workspace_id<>w.id AND other.lifecycle_status='active')
+   AND EXISTS(SELECT 1 FROM messages m JOIN channel_events e ON e.id=m.source_event_id AND e.contact_id=m.contact_id AND e.channel_thread_id=t.id AND e.integration_id=t.integration_id
+     WHERE m.conversation_id=c.id AND m.contact_id=c.contact_id AND e.status='processed' AND e.provider IN ('botpress','botpress_emulator','telegram_sandbox')))) AS independent,
+ EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox i WHERE i.workspace_id=w.id AND i.kind='message' AND i.payload#>>'{message,from}'=ltrim(co.phone,'+')) AS meta_origin,
+ EXISTS(SELECT 1 FROM studyx_private.whatsapp_route_history h WHERE h.workspace_id=w.id AND h.phone_number_id=coalesce(binding.bot_phone_number_id,t.metadata->>'bot_phone_number_id')) AS migrated
+ FROM conversations c JOIN contacts co ON co.id=c.contact_id AND co.deleted_at IS NULL AND co.lifecycle_status='active'
+ JOIN workspaces w ON w.id=${input.workspaceId}::uuid AND w.status='active'
+ LEFT JOIN workspace_contacts wc ON wc.contact_id=co.id AND wc.workspace_id=w.id AND wc.lifecycle_status='active'
  LEFT JOIN channel_threads t ON t.id=c.channel_thread_id AND t.contact_id=c.contact_id AND t.unusable_at IS NULL
- LEFT JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id=t.id AND binding.contact_id=c.contact_id AND binding.workspace_id=wc.workspace_id
+ LEFT JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id=t.id AND binding.contact_id=c.contact_id
  LEFT JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=t.id AND si.contact_id=c.contact_id
  LEFT JOIN studyx_private.whatsapp_routes r ON r.workspace_id=si.workspace_id AND r.waba_id=si.waba_id AND r.phone_number_id=si.phone_number_id
  WHERE c.contact_id=${input.contactId}::uuid AND (${input.conversationId}::uuid IS NULL OR c.id=${input.conversationId}::uuid)`;
   if(rows.length!==1)return false;
   const row=rows[0];
-  if(row.scope_workspace && row.scope_workspace!==input.workspaceId)return false;
+  if(row.binding_workspace && row.binding_workspace!==input.workspaceId || row.scope_workspace && row.scope_workspace!==input.workspaceId)return false;
   if(row.owner==='meta')return (input.conversationId!==null || effect==='projection') && isPilotConversationAllowed(db,{...input,conversationId:row.conversation_id},row.phone,effect);
   if(row.owner==='botpress' && row.scope_workspace===input.workspaceId)return true;
-  if(row.scope_workspace || row.owner || row.migrated)return false;
-  return row.voice_verified || row.binding_verified;
+  if(row.scope_workspace || row.owner || row.migrated || row.meta_origin || row.provider==='whatsapp_cloud')return false;
+  return !!row.binding_verified || row.independent;
 
 }
 
@@ -192,4 +196,21 @@ export async function isPilotProjectionEffectAllowed(db:DbClient,input:{projecti
  }else allowed=!row.meta_origin || await isPilotEffectAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:null},'projection');
  if(!allowed)await db`UPDATE sheet_projection_rows SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${input.projectionRowId}::uuid`;
  return allowed;
+}
+
+/** An explicitly invoked financial reservation API can exist independently of chat.
+ * Turn callers always supply the real conversation and never use this boundary. */
+export async function isPilotFinancialReservationAllowed(db:DbClient,input:{workspaceId:string;contactId:string;conversationId:string|null;offeringId:string}):Promise<boolean>{
+ if(input.conversationId!==null)return isPilotEffectAllowed(db,input as {workspaceId:string;contactId:string;conversationId:string},'payment');
+ const [row]=await db<{allowed:boolean}[]>`SELECT NOT (
+ EXISTS(SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.workspace_id=w.id AND si.contact_id=co.id)
+ OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox i WHERE i.workspace_id=w.id AND i.kind='message' AND i.payload#>>'{message,from}'=ltrim(co.phone,'+'))
+ OR EXISTS(SELECT 1 FROM conversations c JOIN channel_threads t ON t.id=c.channel_thread_id AND t.contact_id=c.contact_id JOIN workspace_contacts wc ON wc.contact_id=c.contact_id AND wc.workspace_id=w.id
+   LEFT JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=t.id AND si.contact_id=c.contact_id
+   WHERE c.contact_id=co.id AND t.provider='whatsapp_cloud' AND (si.workspace_id IS NULL OR si.workspace_id=w.id))
+ OR EXISTS(SELECT 1 FROM conversations c JOIN channel_threads t ON t.id=c.channel_thread_id AND t.contact_id=c.contact_id JOIN studyx_private.whatsapp_route_history h ON h.workspace_id=w.id AND h.phone_number_id=t.metadata->>'bot_phone_number_id' WHERE c.contact_id=co.id)) AS allowed
+ FROM workspaces w JOIN contacts co ON co.id=${input.contactId}::uuid AND co.deleted_at IS NULL AND co.lifecycle_status='active'
+ JOIN offerings o ON o.id=${input.offeringId}::uuid AND o.workspace_id=w.id AND o.status='active'
+ WHERE w.id=${input.workspaceId}::uuid AND w.status='active'`;
+ return row?.allowed===true;
 }
