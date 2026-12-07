@@ -1,3 +1,4 @@
+import { isPilotPaymentEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import { jsonbParam } from '@/lib/db/json';
 import {
@@ -40,6 +41,8 @@ interface PaymentRow {
   workspace_id: string;
   contact_id: string;
   offering_id: string;
+  source_conversation_id: string | null;
+  pilot_quarantined_at: Date | null;
   status: string;
   provider: 'fake' | 'stripe';
   checkout_mode: 'payment' | 'subscription';
@@ -51,7 +54,7 @@ interface PaymentRow {
 
 async function loadPayment(db: postgres.Sql, paymentId: string): Promise<PaymentRow> {
   const rows = await db<PaymentRow[]>`
-    SELECT p.id, p.workspace_id, p.contact_id, p.offering_id, p.status, p.provider,
+    SELECT p.id, p.workspace_id, p.contact_id, p.offering_id, p.source_conversation_id, p.pilot_quarantined_at, p.status, p.provider,
            p.checkout_mode, p.checkout_url, p.provider_session_id, p.updated_at,
            opc.stripe_price_id
     FROM payments AS p
@@ -84,6 +87,12 @@ export async function createCheckout(
     return asResult(payment);
   }
 
+  const allowed=()=>isPilotPaymentEffectAllowed(db,{paymentId:payment.id,workspaceId:payment.workspace_id,contactId:payment.contact_id},'payment');
+  if(payment.pilot_quarantined_at || !await allowed()){
+    await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${payment.id}::uuid`;
+    throw new CheckoutCreationError('PILOT_SCOPE_DENIED');
+  }
+
   // Gate: exactly one caller may enter creating_checkout. A stale
   // creating_checkout row (dead worker) may be taken over after the window —
   // safe because the provider deduplicates on the idempotency key.
@@ -104,6 +113,10 @@ export async function createCheckout(
 
   const idempotencyKey = `checkout:${payment.id}`;
   try {
+    if(!await allowed()){
+      await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${payment.id}::uuid`;
+      throw new CheckoutCreationError('PILOT_SCOPE_DENIED');
+    }
     // Network call strictly outside any transaction.
     const session = await deps.provider.createCheckoutSession({
       paymentId: payment.id,
@@ -138,6 +151,7 @@ export async function createCheckout(
     });
     return asResult(await loadPayment(db, input.payment_id));
   } catch (error) {
+    if(error instanceof CheckoutCreationError)throw error;
     if (error instanceof ConfirmedCheckoutError) {
       await db`
         UPDATE payments SET status = 'failed', error_code = ${error.code}

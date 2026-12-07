@@ -92,3 +92,8 @@ El inventario exacto del candidato frente a main está en `docs/reports/studyx-m
 Resultado:unitarios completos5865/0,17 proyecciones adicionales aprobadas;NextWebpack yADK aprobados. Integración completa conserva ocho fallos de la referencia original;las extensiones locales estaban completas antes de la corrida final. Preview20/20 en base separada. Aceptación comercial y No-romper general:PENDIENTES. Ver la tabla y los nombres exactos en el informe/JSON antes de integrar. Esta evidencia no autoriza un corte ni un deploy.
 
 Para reproducir localmente, provisionar PostgreSQL17 con pgvector en `extensions`,pgcrypto y search_path `public,extensions`;usar sólo los puertos permitidos por `tests/helpers/db.ts`,base limpia para la suite y otra llamada `studyx_whatsapp_preview` para esos20 casos. Ejecutar bajo `env -i`,sin archivos de entorno,y preload de red local. El JSON conserva comandos,resultados y hashes de logs bajo `/private/tmp/studyx-meta-parity/`. No usar el pool ni el proceso del piloto existente.
+
+
+## Nota operativa 2026-12-07
+
+Este documento conserva la evidencia histórica del candidato anterior. Para preparar el 4375 rige además [studyx-piloto-4375.md](studyx-piloto-4375.md), con selector exacto, cuarentena durable y retorno. Recovery por minuto y espera de lotes ya fueron corregidos por Lucas en la base 4e5a92f; no reimplementarlos. No activar el cron global de bonificaciones ni seguir las indicaciones históricas del 7602 para este ensayo. El build predeterminado Turbopack del candidato local final pasó; la anotación anterior de Webpack describe aquella ejecución. Esta nota no autoriza despliegue, suscripción ni migración compartida.

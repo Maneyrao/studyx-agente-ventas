@@ -595,7 +595,7 @@ run('sales_context at claim time', () => {
 
   // Replay 25dc2ab c06: «me volves a llamar?» with a correction pending was forced
   // into the direct-call route and Agent A's confirmation question was replaced.
-  it('withholds the call action and route while a proposed phone correction is unconfirmed', async () => {
+  it('rejects the call effect while a proposed phone correction is unconfirmed', async () => {
     const firstEnvelope = envelope({ message: {
       type: 'text', text: 'mi número termina en 8', occurred_at: new Date().toISOString(), reply_to_external_message_id: null,
     } });
@@ -619,8 +619,27 @@ run('sales_context at claim time', () => {
     await forceDue(callAgain.batch.id);
     const result = await claimBatch({ batch_id: callAgain.batch.id, claimed_by: 'workflow-pending-phone', trace_id: randomUUID() }, deps);
     if (result.outcome !== 'claimed') throw new Error('expected a claim');
-    expect(result.sales_context.allowed_actions).not.toContain('request_call_now');
-    expect(result.deterministic_route).not.toBe('call_direct_request');
+    // Claim exposes intent; request-call revalidates the destination atomically.
+    // Merely advertising a semantic capability must never authorize a dial.
+    await expect(commitAgentDecision({
+      turn_id: callAgain.turn_id, trace_id: randomUUID(),
+      decision: {
+        schema_version: 4, intent: 'commercial', kind: 'reply',
+        response: 'Perfecto, te llamo ahora.', response_type: 'call_confirmation',
+        business_action: { type: 'request_call_now', reason: 'direct_request', course_of_interest: 'Python' },
+        memory_candidates: [], missing_information: [], next_state: 'completed',
+        reason_code: 'CALL_CONSENT_ACCEPTED', confidence: 1, retrieval_used: null,
+      },
+      model: { provider: 'botpress', model: 'test-model', prompt_version: 'v-call-correction' },
+    })).rejects.toMatchObject({ reason: 'CALL_PHONE_CONFIRMATION_PENDING' });
+    expect(await db!`SELECT id FROM call_sessions WHERE contact_id=${identity.contact_id}::uuid`).toHaveLength(0);
+    expect(await db!`SELECT id FROM messages WHERE in_reply_to=${callAgain.turn_id}::uuid AND direction='outbound'`).toHaveLength(0);
+    expect(await db!`SELECT d.id FROM outbound_deliveries d JOIN messages m ON m.id=d.message_id
+      WHERE m.in_reply_to=${callAgain.turn_id}::uuid`).toHaveLength(0);
+    const [after] = await db!`SELECT phone, contact_profile_v1->'fields'->'telefono'->>'value' AS telefono
+      FROM contacts WHERE id=${identity.contact_id}::uuid`;
+    expect(after.phone).toBe(firstEnvelope.phone_e164);
+    expect(after.telefono).toBe(identity.telefono);
   });
 
   it('enforces the 30-minute decline cooldown across turns from the durable decision log', async () => {

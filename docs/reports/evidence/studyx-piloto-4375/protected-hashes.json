@@ -1,0 +1,13 @@
+{
+  "base": "4e5a92fbebbbf130b1877741af0c755ff8daf3c8",
+  "brain": "v218",
+  "prompt": "v126",
+  "model": "deepseek-v4-flash",
+  "commercial_planning": false,
+  "sha256": {
+    "docs/authority/prompt-agente-a-studyx-v2.md": "2d98af00a53d776b42e297fc570dc2f10032decfc295ccc4c4e016983ace1051",
+    "docs/authority/spec-backend-bonificacion.md": "446ff46d84ff28670c6754ce2fcc270ab592db68ca35fe49c189707f78be1e11",
+    "botpress-agent/src/prompts/agent-a-brain-v1.ts": "2f38612dbe46d567c5c50722900785ee57e9730f482146824ac8f432e4cfd074",
+    "botpress-agent/src/prompts/studyx-agent-a-canonical.generated.ts": "063271820eaeec36a49d0ede11de8a8ec6ef152bfe4bd8b145ec6d6b3c6801c4"
+  }
+}

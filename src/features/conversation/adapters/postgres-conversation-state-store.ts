@@ -14,6 +14,8 @@ interface ConversationStateRowV1 extends Omit<
   ConversationStateV1,
   'created_at' | 'updated_at' | 'payment_reported_at' | 'human_review_requested_at' | 'version'
 > {
+  silence_offer_reservation?: string | null;
+  silence_offer_until?: Date | null;
   created_at: Date | string;
   updated_at: Date | string;
   payment_reported_at: Date | string | null;
@@ -43,8 +45,9 @@ function isoOrNull(value: Date | string | null): string | null {
  * que `toBe` falla y `===` en producción también.
  */
 function mapRow(row: ConversationStateRowV1): ConversationStateV1 {
+  const { silence_offer_reservation: _reservation, silence_offer_until: _until, ...visible } = row;
   return {
-    ...row,
+    ...visible,
     version: parseConversationStateVersionV1(row.version),
     created_at: iso(row.created_at),
     updated_at: iso(row.updated_at),

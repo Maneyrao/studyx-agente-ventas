@@ -1,3 +1,4 @@
+import { isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import { isExplicitOptOut } from '@/lib/heuristics/opt-out';
 import { sql } from '@/lib/db/orchestrator';
 import type { DbClient } from '@/lib/db/types';
@@ -22,14 +23,14 @@ export type DirectWhatsAppDeps = {
   recordReport?: typeof recordDeliveryReport;
   sleep?: (ms: number) => Promise<void>;
 };
-type Part = { destination: string; content: string; metadata: Record<string, unknown>; contact_id: string; window_open: boolean; fresh: boolean; opt_out_ack: boolean; inbound_content: string };
+type Part = { conversation_id:string; destination: string; content: string; metadata: Record<string, unknown>; contact_id: string; window_open: boolean; fresh: boolean; opt_out_ack: boolean; inbound_content: string };
 type Attempt = { outbound_id: string; trace_id: string; attempt: number; provider_message_id: string | null; accepted_at: Date | null;
   delivered_at: Date | null; read_at: Date | null; failed_at: Date | null; route_token: string; error_code: string | null };
 
 /** Persisted part identity is authoritative. Input text never grants authorization. */
 async function loadPart(db: DbClient, i: DirectWhatsAppInput, part: AuthorizedWhatsAppPart): Promise<Part | null> {
   const s = i.scope;
-  const [row] = await db<Part[]>`SELECT od.destination,m.content,m.metadata,od.contact_id,origin.content AS inbound_content,
+  const [row] = await db<Part[]>`SELECT od.conversation_id,od.destination,m.content,m.metadata,od.contact_id,origin.content AS inbound_content,
     (ad.intent='opt_out' AND ad.response_type='opt_out_ack' AND ad.reason_code='EXPLICIT_OPT_OUT_ACK'
       AND p.part_index=0 AND origin.metadata @> '{"opt_out_ack_eligible":true}'::jsonb) AS opt_out_ack,
     EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox cap WHERE cap.kind='message'
@@ -113,6 +114,8 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
     const requiredMs = (config?.requestTimeoutMs ?? 5000) + 500;
     if ((i.deadlineAt ?? Infinity)-Date.now() < requiredMs + (results.length ? 1500 : 0)) { results.push(held('SEND_DEADLINE_PENDING')); break; }
     if (results.length) await (deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(1500);
+    const candidate = await loadPart(db,i,part);
+    if(!candidate || !await isPilotConversationAllowed(db,{workspaceId:i.scope.workspaceId,contactId:candidate.contact_id,conversationId:candidate.conversation_id},candidate.destination,'message')) {results.push(held('PILOT_SCOPE_DENIED'));break;}
     const reservation = await routes.reserveIntent(i.scope, 'meta', i.revision, {logicalKey:`part:${part.id}`,outboundId:part.id,attempt:part.attempt,traceId:i.traceId});
     if (!reservation) {
       const row = await loadPart(db, i, part);
@@ -130,6 +133,7 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
       const content = verifyAuthorizedEgress({ content: row.content, manifest: row.metadata.authorized_egress });
       if (!content.ok) { results.push(held(`EGRESS_${content.reason}`)); break; }
       const asset = media(row.metadata);
+      if(!await isPilotConversationAllowed(db,{workspaceId:i.scope.workspaceId,contactId:row.contact_id,conversationId:row.conversation_id},row.destination,asset?'media':'message')) {results.push(held('PILOT_SCOPE_DENIED'));break;}
       if (!await routes.markSending(i.scope,reservation.token)) { results.push(held('SEND_INTENT_OWNER_CHANGED')); break; }
       disposition = 'uncertain';
       const fence = await (deps.authorizeContinuation ?? authorizeDeliveryContinuation)({ outbound_id: part.id, trace_id: i.traceId, delivery_attempt: part.attempt });
@@ -147,6 +151,7 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
       try {
         const input = { destination: row.destination.replace(/^\+/u,''), correlationId: part.id };
         for (let request = 1; request <= 3; request++) {
+          if(!await isPilotConversationAllowed(db,{workspaceId:i.scope.workspaceId,contactId:row.contact_id,conversationId:row.conversation_id},row.destination,asset?'media':'message')) throw new ConfirmedChannelError('permanent','PILOT_SCOPE_DENIED');
           await db`UPDATE studyx_private.whatsapp_direct_attempts SET request_count=request_count+1,retry_available_at=NULL
             WHERE outbound_id=${part.id}::uuid AND accepted_at IS NULL`;
           try {

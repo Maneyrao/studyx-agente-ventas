@@ -53,6 +53,7 @@ export interface AgentAContextV1 {
   };
   readonly continuity?: {
     readonly assistant_has_spoken: boolean;
+    readonly opening_reply?: 2 | 3;
     readonly first_name_status: 'missing' | 'requested' | 'known';
     readonly last_agent_reply: string | null;
   };

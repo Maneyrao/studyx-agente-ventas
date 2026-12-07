@@ -1,8 +1,9 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 import { PostgresWhatsAppScopedIdentity } from '@/features/messaging/adapters/postgres-whatsapp-scoped-identity';
 import type { WhatsAppScope } from '@/features/messaging/ports/whatsapp-route';
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { processInboundMessage, type InboundEnvelope } from '@/lib/services/ingestion.service';
 import { PostgresOrchestrationStore } from '@/features/orchestration/adapters/postgres-orchestration-store';
@@ -15,7 +16,7 @@ import { BOTPRESS_WORKSPACE_MIGRATION_STALE_ROUTE_REASON } from '@/lib/services/
 
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
-afterAll(async () => { await db?.end(); await sql.end(); });
+afterAll(async () => { vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
 
 function envelope(): InboundEnvelope {
   const id = randomUUID();
@@ -282,6 +283,7 @@ run('Meta scoped canonical identity', () => {
     const routes = new PostgresWhatsAppRouteStore(db!); const identities = new PostgresWhatsAppScopedIdentity(db!);
     await routes.create(scope,'meta');
     const sender = `54911${Math.floor(10_000_000+Math.random()*89_999_999)}`;
+    stubWhatsAppPilotFixture(scope, '+'+sender, ['turn']);
     const capture = await captured(scope,sender,2);
     const first = await identities.resolveIncoming(scope,capture);
     expect(first).not.toBeNull();
@@ -306,6 +308,7 @@ run('Meta scoped canonical identity', () => {
       FROM conversations c JOIN channel_account_thread_bindings b ON b.canonical_thread_id=c.channel_thread_id
       WHERE c.id=${first.conversation_id}::uuid`;
     const scope = { workspaceId:legacy.workspace_id as string,wabaId:'801',phoneNumberId:'701' };
+    stubWhatsAppPilotFixture(scope, input.phone_e164!, ['turn']);
     const routes = new PostgresWhatsAppRouteStore(db!); const identities = new PostgresWhatsAppScopedIdentity(db!);
     await routes.create(scope,'botpress');
     expect(await identities.bindVerifiedLegacy(scope,input.integration_id,legacy.canonical_thread_id,'unverified')).toBe(false);

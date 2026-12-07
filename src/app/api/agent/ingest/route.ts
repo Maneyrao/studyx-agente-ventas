@@ -14,6 +14,7 @@ import { isTransientDatabaseAvailabilityError } from '@/lib/db/types';
 import { timedStage } from '@/lib/observability/structured-log';
 import { flushSheetProjectionsAfterMutation } from '@/lib/services/sheet-projection-trigger';
 import { InboundEnvelopeSchema } from '@/lib/contracts/inbound-envelope';
+import { WhatsAppDirectHold } from '@/features/messaging/adapters/postgres-whatsapp-direct-ingress';
 
 const legacySchema = z.object({
   phone: z.string().min(1),
@@ -109,6 +110,9 @@ export async function POST(request: NextRequest) {
         { error: err.code, retryable: err.retryable },
         { status: err.retryable ? 425 : 409 }
       );
+    }
+    if (err instanceof WhatsAppDirectHold && ['LEGACY_ROUTE_NOT_OWNED', 'LEGACY_ACCOUNT_AMBIGUOUS'].includes(err.code)) {
+      return NextResponse.json({ error: err.code }, { status: 409 });
     }
     // A serialization/deadlock failure that survived the in-process retries,
     // or a provider-side connection interruption, is still transient: ingest

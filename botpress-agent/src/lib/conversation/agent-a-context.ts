@@ -10,7 +10,7 @@ import {
 } from '../../../../src/features/orchestration/domain/sales-signal';
 import { supportsChatPreferenceV1 } from './channel-preference-evidence';
 import { mayOfferCallV1 } from '../../../../src/shared/conversation/bonus-ladder';
-import { isBonusCheckoutStateV1 } from '../../../../src/shared/conversation/deterministic-sales-rules';
+import { isBonusCheckoutStateV1, isCheckoutStateV1 } from '../../../../src/shared/conversation/deterministic-sales-rules';
 import { STUDYX_GENERAL_FACTS_V1 } from '../../../../src/shared/catalog/studyx-general-facts';
 import { currentFactualCourseReferencesV1, latestAgentTurnMessages,
   type FactualCourseReferenceV1 } from '../../../../src/features/orchestration/domain/course-focus';
@@ -710,7 +710,7 @@ export function buildAgentAContextV1(
         ? 'confirm_availability' as const
         : 'none' as const;
 
-  const mayOfferCall = mayOfferCallV1({
+  const mayOfferCall = !claimed.context.silence_offer_reserved && mayOfferCallV1({
     may_respond: claimed.policy.may_respond,
     blocked: claimed.contact.blocked,
     active_call: claimed.sales_context.active_call,
@@ -720,6 +720,17 @@ export function buildAgentAContextV1(
     payment_reported: effectivePaymentReported,
     call_offer_count: callOfferCount,
   });
+  // An idle session or a new course must never restart the lead's opening.
+  const prior = claimed.context.prior_lead_replies;
+  const openingReply = (prior === 1 || prior === 2) && previousAgentReplies.length === prior
+    && claimed.contact.status === 'prospecto' && mayOfferCall && callOfferCount === 0
+    && effectiveCallOfferStatus === 'not_offered' && !currentCallRequest && callIntentRemainsActive
+    && !claimed.sales_context.last_call_result && !claimed.sales_context.open_call_offer
+    && !claimed.chat_followup?.reply_is_chat_only && hasReadableCurrentInput
+    && effectiveAwaitingReply !== 'call_or_chat' && effectiveStage !== 'plan_selected'
+    && !state.selected_payment_plan && !isCheckoutStateV1({ stage: effectiveStage,
+      awaiting_reply: effectiveAwaitingReply, payment_link_request_pending: state.payment_link_request?.status === 'pending' })
+    ? (prior === 1 ? 2 as const : 3 as const) : null;
   // Persisted data only (decision memories, sales state, promotion tables). The
   // vector top-5 below can drop the customer's goal; this block cannot.
   const emptyProfile = { objective: [], experience: [], tentative_interest: [], objections: [],
@@ -779,6 +790,7 @@ export function buildAgentAContextV1(
     },
     continuity: {
       assistant_has_spoken: previousAgentReplies.length > 0,
+      ...(openingReply ? { opening_reply: openingReply } : {}),
       first_name_status: firstNameStatus,
       last_agent_reply: lastAgentReply,
       ...(claimed.continuity && claimed.continuity.prior_already_said.length > 0

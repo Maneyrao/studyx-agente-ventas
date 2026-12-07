@@ -212,11 +212,10 @@ export async function reserveCallForDecision(
 
   const offers = await db<Array<{ decision_id: string; offered_at: Date }>>`
     SELECT ad.id AS decision_id, ad.created_at AS offered_at
-    FROM agent_decisions AS ad
+    FROM agent_a_voice_offers AS ad
     JOIN messages AS m ON m.id = ad.turn_id
     WHERE m.contact_id = ${input.contact_id}::uuid
       AND m.conversation_id = ${input.conversation_id}::uuid
-      AND ad.response_type = 'call_offer'
     ORDER BY ad.created_at DESC
     LIMIT 1
   `;

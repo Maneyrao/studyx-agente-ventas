@@ -890,7 +890,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (workspace.route_current === false) throw new Error('WHATSAPP_SCHEDULE_OWNER_CHANGED');
     const scheduledAt = resolveRetellFollowupTimestamp(input.whenText);
     const { resolveOwnedWhatsAppRoute } = await import('@/features/messaging/adapters/whatsapp-owned-outbound');
-    const route = await resolveOwnedWhatsAppRoute(this.db,{workspaceId:workspace.id,contactId:input.contactId,conversationId:workspace.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
+    const route = await resolveOwnedWhatsAppRoute(this.db,{workspaceId:workspace.id,contactId:input.contactId,conversationId:workspace.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1],'followup');
     let available = false;
     try {
       if (route && route !== 'hold' && route.owner === 'meta') {

@@ -1,3 +1,8 @@
+import { NextRequest } from 'next/server';
+import { GET as appointmentCron } from '@/app/api/cron/call-appointments/route';
+import { sendSilenceOffers } from '@/features/conversation/application/silence-call-offers';
+import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID, randomInt } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -47,6 +52,7 @@ run('direct WhatsApp end to end through the drain', () => {
   const drain = (workerId: string) => drainWhatsAppInbox({ enabled: true, jobs: jobs(), workerId, deadlineMs: 45_000, processCapture, processStatus });
 
   async function capture(sender: string, text: string) {
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
     const messageId = `wamid.${randomUUID()}`;
     await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
       occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'text', text: { body: text } } } }], db);
@@ -130,4 +136,109 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(transport.requests).toBe(1);
     expect(await jobStates([id])).not.toEqual(['completed']);
   }, 120_000);
+
+  async function silentTurn() {
+    // An uncertain send intentionally fences the entire number. Give each
+    // scenario its own route rather than releasing another test's reservation.
+    account.phoneNumberId = String(randomInt(10000000, 99999999));
+    vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID',account.phoneNumberId);
+    await new PostgresWhatsAppRouteStore(db).create({
+      workspaceId, wabaId:account.businessAccountId, phoneNumberId:account.phoneNumberId,
+    },'meta');
+    const transport: Transport = { requests: 0, sends: 0, instructions: [] };
+    stubTransport(transport);
+    const sender = `1512${randomInt(10000000,99999999)}`;
+    const id = await capture(sender, 'Me interesa inglés');
+    await drain('silence');
+    expect(transport.sends).toBe(1);
+    const scope = { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId };
+    const enable = () => stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','followup']);
+    const [row] = await db`SELECT d.id,d.contact_id,d.conversation_id FROM outbound_deliveries d
+      JOIN messages m ON m.id=d.message_id JOIN messages origin ON origin.id=m.in_reply_to
+      JOIN studyx_private.whatsapp_webhook_inbox cap ON cap.direct_batch_id=origin.batch_id
+      WHERE cap.id=${id} AND d.state='submitted'`;
+    const age = async (minutes:number) => {
+      await db`UPDATE outbound_deliveries SET submitted_at=now()-make_interval(mins=>${minutes}) WHERE id=${row.id}`;
+    };
+    const compose = vi.fn(async () => 'Te gustaría que sigamos por llamada para resolver tus dudas?');
+    const execute = (before?:()=>Promise<void>) => sendSilenceOffers(db,
+      {workspaceSlug:slug,phoneId:scope.phoneNumberId}, {compose,
+        sender:(dest, check)=>createManagedOutboundSender(db,dest,undefined,true,async()=>{
+          await before?.();
+          return check();
+        })});
+    const state = async () => (await db`SELECT call_offer_count,silence_offer_reservation,awaiting_reply
+      FROM conversation_sales_context_states_v1 WHERE conversation_id=${row.conversation_id}`)[0];
+    return { sender,transport,scope,enable,row,age,compose,execute,state };
+  }
+
+  it('silence: a real direct turn enters the minute cron only with permission, once and without dialing',async()=>{
+    const f = await silentTurn();
+    await f.age(16);
+    expect((await f.execute()).sent).toBe(0); // message permission alone is insufficient
+    stubWhatsAppPilotFixture(f.scope,'+1415'+f.sender.slice(4),['turn','message','followup']);
+    expect((await f.execute()).sent).toBe(0);
+    f.enable();
+    for (const minutes of [14,30]) {
+      await f.age(minutes);
+      expect((await f.execute()).sent).toBe(0);
+    }
+    expect(f.compose).not.toHaveBeenCalled();
+    await f.age(15);
+    expect(await db`SELECT 1 FROM agent_a_silence_offers WHERE contact_id=${f.row.contact_id}`).toHaveLength(0);
+    for (const key of ['BOTPRESS_MANAGED_EGRESS_TOKEN','BOTPRESS_MANAGED_EGRESS_BOT_ID']) vi.stubEnv(key,undefined);
+    vi.stubEnv('STUDYX_SILENCE_CALL_PHONE_NUMBER_ID',f.scope.phoneNumberId);
+    vi.stubEnv('STUDYX_SILENCE_CALL_OFFERS_ENABLED','false');
+    const cron = async()=> (await appointmentCron(new NextRequest('https://example.test/api/cron/call-appointments',
+      {headers:{authorization:'Bearer fixture'}}))).json();
+    expect((await cron()).silence_offers).toBeUndefined();
+    vi.stubEnv('STUDYX_SILENCE_CALL_OFFERS_ENABLED','true');
+    const sent = vi.fn(async (url: RequestInfo | URL, init?:RequestInit)=>{
+      if(String(url).startsWith('https://api.deepseek.com/')) return Response.json({output_text:JSON.stringify({
+        schema_version:1,text:'Te gustaría que sigamos por llamada para resolver tus dudas?'})});
+      expect(String(url)).toContain('graph.facebook.com/');
+      expect(JSON.parse(String(init?.body)).to).toBe(f.sender);
+      return Response.json({messages:[{id:'wamid.'+randomUUID()}]});
+    });
+    vi.stubGlobal('fetch',sent);
+    expect((await cron()).silence_offers).toMatchObject({sent:1});
+    expect((await cron()).silence_offers.sent).toBe(0);
+    expect(sent).toHaveBeenCalledTimes(2);
+    expect(await f.state()).toMatchObject({call_offer_count:1,awaiting_reply:'call_or_chat',silence_offer_reservation:null});
+    expect(await db`SELECT 1 FROM agent_a_silence_offers f JOIN agent_a_voice_offers v ON v.id=f.decision_id AND f.offered_at=v.created_at
+      WHERE f.contact_id=${f.row.contact_id}`).toHaveLength(1);
+    expect(await db`SELECT 1 FROM call_sessions WHERE contact_id=${f.row.contact_id}`).toHaveLength(0);
+  },60000);
+
+  it('silence: a new signed capture stops the reserved send before ingestion',async()=>{
+    const f=await silentTurn(); f.enable(); await f.age(16);
+    const result=await f.execute(async()=>{
+      await capture(f.sender,'Prefiero chat');
+      f.enable();
+    });
+    expect(result.stopped).toBe(1);
+    expect(f.transport.sends).toBe(1);
+    expect(await f.state()).toMatchObject({call_offer_count:0,silence_offer_reservation:null});
+  },60000);
+
+  it('silence: an ambiguous Meta acknowledgement never redials or opens consent',async()=>{
+    const f=await silentTurn(); f.enable(); await f.age(16);
+    f.transport.failSends=true;
+    expect((await f.execute()).stopped).toBe(1);
+    await f.execute();
+    expect(f.transport.sends).toBe(2);
+    expect((await f.state()).call_offer_count).toBe(0);
+    expect((await f.state()).silence_offer_reservation).toBeTruthy();
+    expect(await db`SELECT 1 FROM agent_a_silence_offers WHERE contact_id=${f.row.contact_id} AND offered_at IS NOT NULL`).toHaveLength(0);
+  },60000);
+
+  it('silence: a different owner revision invalidates the earlier reply',async()=>{
+    const f=await silentTurn(); f.enable(); await f.age(16);
+    const routes=new PostgresWhatsAppRouteStore(db);
+    await routes.changeOwner(f.scope,1,'paused');
+    await routes.changeOwner(f.scope,2,'meta');
+    expect((await f.execute()).sent).toBe(0);
+    expect(f.compose).not.toHaveBeenCalled();
+    expect(f.transport.sends).toBe(1);
+  },60000);
 });

@@ -1,0 +1,73 @@
+{
+  "plan": "docs/superpowers/plans/2026-12-07-studyx-piloto-4375.md",
+  "base_sha": "4e5a92fbebbbf130b1877741af0c755ff8daf3c8",
+  "application_sha": "2aa7699d13c6627f342ff17d84b15cb2eb6271c1",
+  "brain": "v218",
+  "prompt": "v126",
+  "model": "deepseek-v4-flash",
+  "commercial_planning": false,
+  "tests": {
+    "integration": {
+      "passed": 1288,
+      "failed": 0,
+      "skipped": 21,
+      "todo": 0,
+      "log_sha256": "267f7e7330f0f4916a9b16d74fddf332869ad5df55c242eeb4d0313504a287ac"
+    },
+    "unit": {
+      "passed": 5877,
+      "failed": 0,
+      "skipped": 17,
+      "todo": 7,
+      "log_sha256": "821e14cc1ce9450e5863b4f9c7390ee78e989508a8e67a746670240fba3613d2"
+    },
+    "projection_db": {
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "log_sha256": "519f837e4e56cb3a09897db0f44ba801d72eff67087d2ad82d25c9bbd156d1c0"
+    }
+  },
+  "next_runtime": {
+    "event": "pilot.next.local_milestone",
+    "capture_ms": 40,
+    "reply_ms": 5495,
+    "logical_replies": 1,
+    "model_requests_intercepted": 1,
+    "after_runtime": "real-next-start",
+    "material_check_exit": 0,
+    "materials": {
+      "checked": 114,
+      "failed": 0
+    }
+  },
+  "checks": {
+    "build": {
+      "exit_code": 0,
+      "log_sha256": "295a52cb3cd6da38df16bbd142bd79e45f13dcce07bbfbf0be76ac7a154f43a7"
+    },
+    "lint": {
+      "exit_code": 0,
+      "log_sha256": "58be5986f675e359bb75562f0fdc333a2164d337b11c4863ab9c053f09d33b10"
+    },
+    "typecheck": {
+      "exit_code": 0,
+      "log_sha256": "96efe7fb66fd4d0be314274311b86918b947c19bb6f1bdf96952bc2f7304db38"
+    }
+  },
+  "next_build_id": "3kW6HW7pSU7_Q3ow4pAeg",
+  "instrumentation_tool_sha256": "9b504140cf3ff23336b9f2511f333b368befdf41dc659bcf3c8a7a60e5633e7c",
+  "protected_sha256": {
+    "docs/authority/prompt-agente-a-studyx-v2.md": "2d98af00a53d776b42e297fc570dc2f10032decfc295ccc4c4e016983ace1051",
+    "docs/authority/spec-backend-bonificacion.md": "446ff46d84ff28670c6754ce2fcc270ab592db68ca35fe49c189707f78be1e11",
+    "botpress-agent/src/prompts/agent-a-brain-v1.ts": "2f38612dbe46d567c5c50722900785ee57e9730f482146824ac8f432e4cfd074",
+    "botpress-agent/src/prompts/studyx-agent-a-canonical.generated.ts": "063271820eaeec36a49d0ede11de8a8ec6ef152bfe4bd8b145ec6d6b3c6801c4"
+  },
+  "local_database": "studyx_pilot_acceptance at 127.0.0.1:55432",
+  "network": "synthetic test environment; provider transports intercepted; external sockets blocked",
+  "remote_writes": false,
+  "paid_model_calls": 0,
+  "real_whatsapp_acceptance": "pending coordinated window; not executed",
+  "bundle_and_zip": "verified after final documentation commit; final receipt outside Git"
+}

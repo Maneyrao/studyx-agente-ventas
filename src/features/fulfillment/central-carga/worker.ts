@@ -1,3 +1,4 @@
+import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { lockPaymentSaleV1, paymentSaleScopeV1 } from '@/features/payments/application/negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
@@ -37,6 +38,7 @@ interface ClaimedJob {
 
 interface SourceRow extends EnrollmentSource {
   payment_status: string;
+  source_conversation_id: string | null;
   sandbox_contact: boolean;
   negotiation_lineage?: boolean;
   negotiation_blocked?: boolean;
@@ -125,6 +127,7 @@ export async function runEnrollmentWorker(
 
   while (result.claimed < limit) {
     if (deadlineMs - (now() - startedAt) < MIN_JOB_BUDGET_MS) break;
+    await quarantinePilotEffectQueue(sql,'enrollment');
     const claimed = input.scoped ? await sql<ClaimedJob[]>`
       SELECT id, payment_id, workspace_id, attempt_count, max_attempts
       FROM claim_central_enrollment_jobs(${workerId}, ${config.environment}, ${config.paidAfter},
@@ -142,6 +145,10 @@ export async function runEnrollmentWorker(
       try {
         terminal = await decide(connection, job, config, bonusConfig, client, now);
       } catch (error) {
+        if(error instanceof Error && error.message==='PILOT_SCOPE_DENIED'){
+          await quarantinePilotEffectQueue(connection,'enrollment');
+          return null;
+        }
         terminal = { kind: 'retry', code: 'worker_error' };
         logger.error({event:'central_carga.worker_error',payment_id:job.payment_id,job_id:job.id,
           error_name:error instanceof Error ? error.name : 'unknown'});
@@ -176,7 +183,7 @@ export async function runEnrollmentWorker(
 async function loadSource(sql: postgres.Sql, paymentId: string): Promise<SourceRow | null> {
   const rows = await sql<SourceRow[]>`
     SELECT
-      p.id AS payment_id, p.workspace_id, p.contact_id, p.environment, p.provider,
+      p.id AS payment_id, p.workspace_id, p.contact_id, p.source_conversation_id, p.environment, p.provider,
       p.provider_session_id, p.paid_at, p.amount::text AS amount, p.currency,
       p.plan_code, p.status AS payment_status,
       EXISTS(SELECT 1 FROM payment_intent_supersessions s WHERE s.workspace_id=p.workspace_id
@@ -246,6 +253,11 @@ async function decide(
 ): Promise<Terminal> {
   const source = initialSource === undefined ? await loadSource(sql, job.payment_id) : initialSource;
   if (!source) return { kind: 'dead_letter', code: 'payment_not_found' };
+  const allowed=async()=>{
+    const [current]=await sql`SELECT id FROM fulfillment_jobs WHERE id=${job.id}::uuid AND pilot_quarantined_at IS NULL`;
+    return !!current && isPilotPaymentEffectAllowed(sql,{paymentId:job.payment_id,workspaceId:source.workspace_id,contactId:source.contact_id},'enrollment');
+  };
+  if(!await allowed())throw new Error('PILOT_SCOPE_DENIED');
   if (source.negotiation_lineage && source.negotiation_blocked) {
     return {kind:'dead_letter',code:'payment_reconciliation_required'};
   }
@@ -288,6 +300,7 @@ async function decide(
     const expectedBonusCodes = request.data.schema_version === 2
       ? request.data.bonus_offerings.map((offering) => offering.code)
       : [];
+    if(!await allowed())throw new Error('PILOT_SCOPE_DENIED');
     const existing = await client.getEnrollment(job.payment_id, expectedBonusCodes);
     if (existing.kind === 'partial') recoveryBody = existing.body;
     if (existing.kind === 'success' || existing.kind === 'processing'
@@ -357,6 +370,7 @@ async function decide(
       expires_at: config.sandboxLiveUntil!.toISOString(),
     });
   }
+  if(!await allowed())throw new Error('PILOT_SCOPE_DENIED');
   const outcome = fromOutcome(await client.createEnrollment(outbound), null);
   // GET evidence survives a subsequent POST timeout or permanent failure.
   if (recoveryBody && (outcome.kind === 'retry' || outcome.kind === 'dead_letter') && !outcome.body) {
@@ -467,7 +481,7 @@ async function settleStatus(
         UPDATE fulfillment_jobs
         SET status = 'completed', completed_at = now(), lease_until = NULL, leased_by = NULL,
             last_error_code = NULL, last_error_detail = NULL
-        WHERE id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
+        WHERE pilot_quarantined_at IS NULL AND id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
           AND attempt_count = ${job.attempt_count}
         RETURNING id
       `;
@@ -488,7 +502,7 @@ async function settleStatus(
       SET status = 'failed_retryable', available_at = now() + make_interval(secs => ${delay}),
           lease_until = NULL, leased_by = NULL,
           last_error_code = ${terminal.code}, last_error_detail = ${detail(terminal.code)}
-      WHERE id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
+      WHERE pilot_quarantined_at IS NULL AND id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
         AND attempt_count = ${job.attempt_count}
       RETURNING id
     `;
@@ -508,7 +522,7 @@ async function settleStatus(
       UPDATE fulfillment_jobs
       SET status = 'skipped', lease_until = NULL, leased_by = NULL,
           last_error_code = ${terminal.code}, last_error_detail = ${detail(terminal.code)}
-      WHERE id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
+      WHERE pilot_quarantined_at IS NULL AND id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
         AND attempt_count = ${job.attempt_count}
       RETURNING id
     `;
@@ -525,7 +539,7 @@ async function settleStatus(
     UPDATE fulfillment_jobs
     SET status = 'dead_letter', lease_until = NULL, leased_by = NULL,
         last_error_code = ${terminal.code}, last_error_detail = ${detail(terminal.code)}
-    WHERE id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
+    WHERE pilot_quarantined_at IS NULL AND id = ${job.id}::uuid AND status = 'leased' AND leased_by = ${workerId}
       AND attempt_count = ${job.attempt_count}
     RETURNING id
   `;

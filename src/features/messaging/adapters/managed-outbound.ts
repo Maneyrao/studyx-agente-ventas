@@ -1,3 +1,4 @@
+import { isPilotConversationAllowed, isPilotOutboundQuarantined } from './postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute, ownedWhatsAppIdentities, sendOnOwnedWhatsAppRoute, ownedRouteHold } from './whatsapp-owned-outbound';
 import type { ChannelIdentityStore } from '../ports/channel-identity-store';
 import type postgres from 'postgres';
@@ -33,7 +34,7 @@ export type ManagedOutboundSender = (
  * remains independent. Paused, ambiguous and stale routes hold the send.
  */
 export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?: string,
-  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false): ManagedOutboundSender {
+  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false, beforeSend?: () => Promise<boolean>): ManagedOutboundSender {
   const botpress = loadBotpressManagedMessagingConfig();
   const messaging = botpress ? null : loadMessagingChannelsConfig();
   const channels: Partial<Record<MessagingChannelName, MessageChannel>> = {};
@@ -79,17 +80,19 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
   } : identities;
   const legacySender: ManagedOutboundSender = (input) => sendOutboundMessage(input, {
     identities: routedIdentities,
+    beforeSend,
     channels,
     preferenceOrder: messaging?.channelPreference ?? ['whatsapp', 'telegram'],
     contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
     sideEffectAuthorizer: {
-      authorize: async ({ destination }) => pinnedDestination && destination !== pinnedDestination
+      authorize: async ({ destination, channel }) => channels[channel]?.provider === 'whatsapp_cloud' ? {allowed:false as const,reason:'PILOT_VERIFIED_SCOPE_REQUIRED'} : pinnedDestination && destination !== pinnedDestination
         ? { allowed: false as const, reason: 'POST_SALE_WRONG_CONVERSATION' }
         : { allowed: true as const, reason: null },
     },
     db,
   });
   return async input => {
+    if(await isPilotOutboundQuarantined(db,input))return ownedRouteHold('PILOT_SCOPE_DENIED');
     if (input.preferredChannel === 'telegram') return legacySender(input);
     const owned = await resolveOwnedWhatsAppRoute(db, input);
     // Durable schedule ownership survives provider events and recovery. Never reassign at send time.
@@ -121,11 +124,12 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
       return ownedRouteHold('POST_SALE_WRONG_CONVERSATION');
     return sendOnOwnedWhatsAppRoute(db, input, owned, onFailure => sendOutboundMessage({ ...input,
       conversationId: owned.conversationId, preferredChannel: 'whatsapp' }, {
-      identities: ownedWhatsAppIdentities(db, owned), channels: { whatsapp: {channel:ownedChannel.channel,provider:ownedChannel.provider,integrationId:ownedChannel.integrationId,
+      beforeSend, identities: ownedWhatsAppIdentities(db, owned), channels: { whatsapp: {channel:ownedChannel.channel,provider:ownedChannel.provider,integrationId:ownedChannel.integrationId,
         maxTextLength:ownedChannel.maxTextLength,approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate,
         sendText:async value=>{try{return await ownedChannel.sendText(value);}catch(error){onFailure(error);throw error;}}} }, preferenceOrder: ['whatsapp'],
       contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
-      sideEffectAuthorizer: { authorize: async () => ({ allowed: true as const, reason: null }) }, db,
+      sideEffectAuthorizer: { authorize: async ({destination}) => await isPilotOutboundQuarantined(db,input) || owned.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:owned.conversationId},destination,'message')
+        ? {allowed:false as const,reason:'PILOT_SCOPE_DENIED'} : { allowed: true as const, reason: null } }, db,
     }), {approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate});
   };
 }

@@ -1,3 +1,5 @@
+import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { lockPaymentSaleV1, readNegotiationPaymentStateV1 } from '@/features/payments/application/negotiation-payment-state';
 import { createHash, randomUUID } from 'node:crypto';
@@ -557,6 +559,7 @@ interface FollowupSource {
 }
 
 async function followupSource(db: DbClient, id: string): Promise<FollowupSource | null> {
+  await quarantinePilotEffectQueue(db,'followup');
   const rows = await db<FollowupSource[]>`
     SELECT f.id, f.offer_id, f.kind, f.status, f.claim_token, f.attempt_count, f.whatsapp_narrative,
       studyx_private.followup_route_current(po.conversation_id,f.whatsapp_route) AS route_current,
@@ -589,7 +592,7 @@ async function followupSource(db: DbClient, id: string): Promise<FollowupSource 
       ON promotion_context.workspace_id = po.workspace_id
      AND promotion_context.conversation_id = po.conversation_id
      AND promotion_context.contact_id = po.contact_id
-    WHERE f.id = ${id}::uuid
+    WHERE f.pilot_quarantined_at IS NULL AND f.id = ${id}::uuid
     LIMIT 1
   `;
   return rows[0] ?? null;
@@ -657,6 +660,7 @@ export async function claimCommercialFollowupV1(
   const db = deps.db ?? await defaultDatabase();
   return db.begin(async (tx) => {
     const source = await followupSource(tx, id);
+    if(source?.route_owner==='meta' && !await isPilotConversationAllowed(tx,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {claimed:false as const};
     if (!source || !source.route_current || !(deps.consumer === 'meta' ? source.route_owner === 'meta' : ['legacy','botpress'].includes(source.route_owner)) || source.botpress_conversation_id !== botpressConversationId) return { claimed: false as const };
     if (source.route_owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return { claimed: false as const };
     const reason = await cancellationReason(tx, source);
@@ -664,7 +668,7 @@ export async function claimCommercialFollowupV1(
       await tx`
         UPDATE course_bonus_followups SET status = 'cancelled', terminal_reason = ${reason},
           claim_token = NULL, claimed_by = NULL, lease_until = NULL
-        WHERE id = ${id}::uuid AND status IN ('pending','processing')
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status IN ('pending','processing')
       `;
       if (source.kind === 'promotion_review') await tx`
         UPDATE promotion_offers SET status = 'cancelled', cancel_reason = ${reason}
@@ -677,7 +681,7 @@ export async function claimCommercialFollowupV1(
       UPDATE course_bonus_followups SET status = 'processing', claim_token = ${token}::uuid,
         claimed_by = ${deps.consumer === 'meta' ? 'meta-commercial-followup' : 'botpress-commercial-followup'}, lease_until = now() + interval '120 seconds',
         attempt_count = attempt_count + 1, provider_event_id = COALESCE(provider_event_id, ${providerEventId})
-      WHERE id = ${id}::uuid AND due_at <= now() AND attempt_count < max_attempts
+      WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND due_at <= now() AND attempt_count < max_attempts
         AND (status = 'pending' OR (status = 'processing' AND lease_until <= now()))
       RETURNING id
     `;
@@ -714,7 +718,7 @@ export async function claimCommercialFollowupV1(
       await tx`
         UPDATE course_bonus_followups SET status = 'cancelled', terminal_reason = 'PROMOTION_SNAPSHOT_INVALID',
           claim_token = NULL, claimed_by = NULL, lease_until = NULL
-        WHERE id = ${id}::uuid AND status = 'processing' AND claim_token = ${token}::uuid
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing' AND claim_token = ${token}::uuid
       `;
       await tx`
         UPDATE promotion_offers SET status = 'cancelled', cancel_reason = 'PROMOTION_SNAPSHOT_INVALID'
@@ -964,6 +968,7 @@ export async function deliverCommercialFollowupV1(
   const narrative = CommercialFollowupNarrativeSchema.parse(input.narrative);
   const prepared = await db.begin(async (tx) => {
     const source = await followupSource(tx, id);
+    if(source?.route_owner==='meta' && !await isPilotConversationAllowed(tx,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {outcome:'not_authorized' as const};
     if (!source || !source.route_current || !(deps.consumer === 'meta' ? source.route_owner === 'meta' : ['legacy','botpress'].includes(source.route_owner)) || source.botpress_conversation_id !== input.botpress_conversation_id) {
       return { outcome: 'not_authorized' as const };
     }
@@ -975,7 +980,7 @@ export async function deliverCommercialFollowupV1(
       const cancelled = await tx<Array<{ id: string }>>`
         UPDATE course_bonus_followups SET status = 'cancelled', terminal_reason = ${reason},
           claim_token = NULL, claimed_by = NULL, lease_until = NULL
-        WHERE id = ${id}::uuid AND status = 'processing'
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing'
           AND claim_token = ${input.claim_token}::uuid AND lease_until > now()
         RETURNING id
       `;
@@ -1018,7 +1023,7 @@ export async function deliverCommercialFollowupV1(
     const locked = await tx<Array<{ id: string }>>`
       UPDATE course_bonus_followups SET status = 'ambiguous', terminal_reason = 'SEND_IN_PROGRESS',
         whatsapp_narrative = COALESCE(whatsapp_narrative,${tx.json(narrative)})
-      WHERE id = ${id}::uuid AND status = 'processing'
+      WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing'
         AND claim_token = ${input.claim_token}::uuid AND lease_until > now()
       RETURNING id
     `;
@@ -1048,7 +1053,7 @@ export async function deliverCommercialFollowupV1(
   if (isWhatsAppOperationalHold(result.reason)) {
     await db`UPDATE course_bonus_followups SET status='pending',claim_token=NULL,claimed_by=NULL,lease_until=NULL,
       provider_event_id=NULL,last_schedule_at=NULL,attempt_count=greatest(attempt_count-1,0),terminal_reason=${result.reason}
-      WHERE id=${id}::uuid AND status='ambiguous' AND claim_token=${input.claim_token}::uuid`;
+      WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='ambiguous' AND claim_token=${input.claim_token}::uuid`;
     return {outcome:'held' as const};
   }
   if (source.route_owner === 'meta' && result.outcome === 'retryable') {
@@ -1067,7 +1072,7 @@ export async function deliverCommercialFollowupV1(
         await db`UPDATE course_bonus_followups SET status='pending',claim_token=NULL,claimed_by=NULL,lease_until=NULL,
           provider_event_id=NULL,due_at=${attempt.retry_available_at},last_schedule_at=NULL,
           expected_conversation_seq=greatest(expected_conversation_seq,${attempt.message_seq}),terminal_reason='CONFIRMED_PROVIDER_REFUSAL'
-          WHERE id=${id}::uuid AND status='ambiguous' AND claim_token=${input.claim_token}::uuid`;
+          WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='ambiguous' AND claim_token=${input.claim_token}::uuid`;
         return {outcome:'retryable' as const};
       }
     }
@@ -1077,7 +1082,7 @@ export async function deliverCommercialFollowupV1(
     await db`
       UPDATE course_bonus_followups SET status = ${terminal}, terminal_reason = ${result.reason},
         lease_until = NULL
-      WHERE id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid
+      WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid
     `;
     return { outcome: terminal as 'ambiguous' | 'dead_letter' };
   }
@@ -1107,7 +1112,7 @@ export async function deliverCommercialFollowupV1(
     await tx`
       UPDATE course_bonus_followups SET status = 'sent', delivered_message_id = ${deliveredMessageId}::uuid,
         sent_at = now(), lease_until = NULL, terminal_reason = NULL
-      WHERE id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid
+      WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid
     `;
     if (source.kind === 'promotion_review') await tx`
       UPDATE promotion_offers SET status = 'offered', offered_at = now(),
@@ -1132,7 +1137,7 @@ export async function releaseCommercialFollowupV1(
       due_at = now() + interval '30 seconds',
       terminal_reason = CASE WHEN attempt_count >= max_attempts
         THEN 'CLAIM_ATTEMPTS_EXHAUSTED' ELSE 'NARRATIVE_GENERATION_FAILED' END
-    WHERE id = ${id}::uuid AND status = 'processing' AND claim_token = ${claimToken}::uuid
+    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing' AND claim_token = ${claimToken}::uuid
     RETURNING status
   `;
   if (!rows[0]) return { outcome: 'claim_lost' as const };
@@ -1148,6 +1153,7 @@ export async function scheduleCommercialFollowupRetryV1(
 ) {
   const db = deps.db ?? await defaultDatabase();
   const source = await followupSource(db, id);
+  if(source?.route_owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {scheduled:false as const,provider_event_id:null};
   if (source?.route_owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return {scheduled:false as const,provider_event_id:null};
   if (source?.route_current && source.route_owner === 'meta' && source.due_at.getTime() <= Date.now()) {
     const claim = await claimCommercialFollowupV1(id, source.botpress_conversation_id, `meta:${id}`, {db,consumer:'meta'});
@@ -1207,7 +1213,7 @@ export async function recordCommercialFollowupScheduledV1(
     UPDATE course_bonus_followups
     SET provider_event_id = COALESCE(provider_event_id, ${providerEventId}),
         terminal_reason = NULL
-    WHERE id = ${id}::uuid
+    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid
       AND status = 'pending'
       AND (provider_event_id IS NULL OR provider_event_id = ${providerEventId})
     RETURNING provider_event_id
@@ -1240,20 +1246,36 @@ export async function dispatchDueCommercialFollowupsV1(
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
   const lookaheadSeconds = Math.min(Math.max(input.lookahead_seconds ?? 60, 0), 300);
   const retryAfterSeconds = Math.min(Math.max(input.retry_after_seconds ?? 30, 0), 600);
+  await quarantinePilotEffectQueue(db,'followup');
+  // A pilot invocation may never sweep unrelated Botpress work. Preserve the
+  // legacy scheduler only when no direct pilot configuration is in use.
+  const pilotOnly = process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON !== undefined
+    || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true';
+  const pilot = loadWhatsAppPilotScope();
+  if (pilotOnly && (!pilot || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true'
+    || !pilot.allowedEffects.includes('followup'))) return result;
   const exhaustedClaims = await db<Array<{ id: string }>>`
     UPDATE course_bonus_followups
     SET status = 'ambiguous', claim_token = NULL, claimed_by = NULL, lease_until = NULL,
       provider_event_id = NULL, terminal_reason = 'CLAIM_ATTEMPTS_EXHAUSTED'
-    WHERE status = 'processing' AND lease_until <= now() AND attempt_count >= max_attempts
+    WHERE pilot_quarantined_at IS NULL AND status = 'processing' AND lease_until <= now() AND attempt_count >= max_attempts
+      AND (${!pilotOnly} OR (whatsapp_route->>'owner'='meta' AND EXISTS (
+        SELECT 1 FROM promotion_offers o WHERE o.id=course_bonus_followups.offer_id
+          AND studyx_private.followup_route_current(o.conversation_id,course_bonus_followups.whatsapp_route)
+          AND studyx_private.whatsapp_pilot_conversation_allowed(o.workspace_id,o.contact_id,o.conversation_id,${jsonbParam(db,pilot)},'followup'))))
     RETURNING id
   `;
   const exhaustedSchedules = await db<Array<{ id: string }>>`
     UPDATE course_bonus_followups
     SET status = 'ambiguous', claim_token = NULL, claimed_by = NULL, lease_until = NULL,
       provider_event_id = NULL, terminal_reason = 'EVENT_SCHEDULE_UNCONFIRMED'
-    WHERE ((status = 'pending' AND provider_event_id IS NULL)
+    WHERE pilot_quarantined_at IS NULL AND ((status = 'pending' AND provider_event_id IS NULL)
         OR (status = 'processing' AND lease_until <= now()))
       AND schedule_attempt_count >= max_schedule_attempts
+      AND (${!pilotOnly} OR (whatsapp_route->>'owner'='meta' AND EXISTS (
+        SELECT 1 FROM promotion_offers o WHERE o.id=course_bonus_followups.offer_id
+          AND studyx_private.followup_route_current(o.conversation_id,course_bonus_followups.whatsapp_route)
+          AND studyx_private.whatsapp_pilot_conversation_allowed(o.workspace_id,o.contact_id,o.conversation_id,${jsonbParam(db,pilot)},'followup'))))
     RETURNING id
   `;
   result.ambiguous = exhaustedClaims.length + exhaustedSchedules.length;
@@ -1267,11 +1289,13 @@ export async function dispatchDueCommercialFollowupsV1(
       SELECT followup.id
       FROM course_bonus_followups followup
       JOIN promotion_offers owner_offer ON owner_offer.id=followup.offer_id
-      WHERE studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
+      WHERE followup.pilot_quarantined_at IS NULL AND (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${jsonbParam(db,loadWhatsAppPilotScope())},'followup')) AND studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
           (followup.status = 'pending' AND followup.provider_event_id IS NULL)
           OR (followup.status = 'processing' AND followup.lease_until <= now()
             AND followup.attempt_count < followup.max_attempts)
         )
+        AND (${!pilotOnly} OR (followup.whatsapp_route->>'owner'='meta'
+          AND studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${jsonbParam(db,pilot)},'followup')))
         AND (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND followup.due_at <= now()))
         AND followup.schedule_attempt_count < followup.max_schedule_attempts
         AND followup.due_at <= now() + make_interval(secs => ${lookaheadSeconds})
@@ -1288,7 +1312,7 @@ export async function dispatchDueCommercialFollowupsV1(
         last_schedule_at = now(),
         terminal_reason = 'EVENT_SCHEDULE_RESERVED'
     FROM candidates
-    WHERE followup.id = candidates.id
+    WHERE followup.pilot_quarantined_at IS NULL AND followup.id = candidates.id
     RETURNING followup.id, followup.due_at, followup.schedule_attempt_count,
       followup.max_schedule_attempts
   `;

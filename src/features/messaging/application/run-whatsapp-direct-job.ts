@@ -1,3 +1,4 @@
+import { isPilotCaptureAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
 import type { WhatsAppInboxJob, WhatsAppInboxProcessors, WhatsAppInboxProcessResult } from '../ports/whatsapp-inbox-jobs';
 import type { ClaimedTurn } from '../../../../botpress-agent/src/schemas/contracts';
 import { runAgentATurn } from '@/features/orchestration/application/run-agent-a-turn';
@@ -74,6 +75,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
   const owns = async (job: WhatsAppInboxJob) => {
     const route = await routes.resolve(job.scope);
     if (route?.owner !== 'meta' || route.revision !== job.expectedRevision) return false;
+    if (job.kind !== 'message' || !await isPilotCaptureAllowed(sql,job.scope,job.captureId)) return false;
     if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') throw new Error('WHATSAPP_DIRECT_CONFIGURATION_PENDING');
     const readiness = directAgentAReadiness();
     if (readiness) {
@@ -103,6 +105,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
   return {
     owns, confirmed,
     async typing(job) {
+      if(!await isPilotCaptureAllowed(sql,job.scope,job.captureId,'media')) return ()=>{};
       const [{ loadMessagingChannelsConfig }, { WhatsAppCloudChannel, startWhatsAppTyping }] = await Promise.all([
         import('@/lib/config'), import('../adapters/whatsapp-cloud.channel'),
       ]);
@@ -131,7 +134,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
           AND sibling.payload#>>'{message,from}'=current_capture.payload#>>'{message,from}'
         WHERE current_capture.id=${job.captureId}::uuid AND current_capture.workspace_id=${s.workspaceId}::uuid
           AND current_capture.business_account_id=${s.wabaId} AND current_capture.phone_number_id=${s.phoneNumberId}
-          AND sibling.kind='message' AND sibling.direct_batch_id IS NULL
+          AND sibling.kind='message' AND sibling.pilot_quarantined_at IS NULL AND sibling.pilot_eligible_at IS NOT NULL AND sibling.direct_batch_id IS NULL
         ORDER BY sibling.occurred_at,sibling.received_at,sibling.id LIMIT 100`;
       let current: { batchId: string } | undefined;
       for (const capture of captures) {
@@ -185,11 +188,6 @@ async function configuredPorts(): Promise<DirectJobPorts> {
     },
     async receipt(job) {
       await delivery.reconcileDirectWhatsAppReceipt(job.scope, job.captureId);
-      const s = job.scope;
-      if (await owns(job)) {
-        const { resumeAcknowledgedDirectCalls } = await import('./whatsapp-direct-call-dispatch');
-        return resumeAcknowledgedDirectCalls({ scope: s, revision: job.expectedRevision }, { captureId: job.captureId });
-      }
       return { outcome: 'done' };
 
     },

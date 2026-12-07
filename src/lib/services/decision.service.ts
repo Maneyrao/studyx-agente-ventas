@@ -1468,6 +1468,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         const reserved = await reserveStripeVerificationLink(db, {
           workspace_id: canonicalWorkspaceId,
           contact_id: turn.contact_id,
+          conversation_id: turn.conversation_id,
           offering_id: payableOfferings[0].id,
           idempotency_key: `agent-a-stripe-verification:${turn.id}`,
           payment_link_url: configuredUrl,

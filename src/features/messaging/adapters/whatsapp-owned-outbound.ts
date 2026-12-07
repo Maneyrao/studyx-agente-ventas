@@ -1,3 +1,5 @@
+import type { WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
+import { isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import { ConfirmedChannelError } from '../ports/message-channel';
 import type { DbClient } from '@/lib/db/types';
 import type { SendOutboundMessageInput, SendOutboundMessageResult } from '../application/send-outbound-message';
@@ -10,7 +12,7 @@ import { evaluateSendEligibility } from '../domain/eligibility';
 export type OwnedWhatsAppRoute = { scope: WhatsAppScope; owner: 'meta' | 'botpress' | 'paused'; revision: number;
   senderId: string; conversationId: string; destination: string | null; windowExpiresAt: string | null };
 /** No scope after migration is a hold, never permission to fall back to legacy OAuth. */
-export async function resolveOwnedWhatsAppRoute(db: DbClient, input: SendOutboundMessageInput): Promise<OwnedWhatsAppRoute | 'hold' | null> {
+export async function resolveOwnedWhatsAppRoute(db: DbClient, input: SendOutboundMessageInput, effect:WhatsAppPilotEffect='message'): Promise<OwnedWhatsAppRoute | 'hold' | null> {
   const rows = await db<Array<{ workspace_id: string; waba_id: string; phone_number_id: string; owner: OwnedWhatsAppRoute['owner']; revision: number;
     sender_id: string; conversation_id: string; destination: string | null; window_expires_at: string | null }>>`
     SELECT si.workspace_id,si.waba_id,si.phone_number_id,r.owner,r.revision,si.sender_id,c.id AS conversation_id,
@@ -32,7 +34,9 @@ export async function resolveOwnedWhatsAppRoute(db: DbClient, input: SendOutboun
     WHERE c.contact_id=${input.contactId}::uuid AND c.channel='whatsapp' AND c.status='open'
       AND (${input.conversationId ?? null}::uuid IS NULL OR c.id=${input.conversationId ?? null}::uuid)`;
   if (rows.length === 1) {
-    const r = rows[0]; return { scope: { workspaceId: r.workspace_id, wabaId: r.waba_id, phoneNumberId: r.phone_number_id },
+    const r = rows[0];
+    if(r.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:r.conversation_id},r.sender_id,effect)) return 'hold';
+    return { scope: { workspaceId: r.workspace_id, wabaId: r.waba_id, phoneNumberId: r.phone_number_id },
       owner: r.owner, revision: Number(r.revision), senderId: r.sender_id, conversationId: r.conversation_id,
       destination: r.destination, windowExpiresAt: r.window_expires_at };
   }
@@ -62,6 +66,7 @@ export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutbound
   send: (onProviderFailure:(error:unknown)=>void) => Promise<SendOutboundMessageResult>,
   options:{approvedOutsideWindowTemplate?:true}={}): Promise<SendOutboundMessageResult> {
   if (route.owner === 'paused' || (route.owner === 'botpress' && !route.destination)) return ownedRouteHold('WHATSAPP_ROUTE_PAUSED_OR_UNBOUND');
+  if(route.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:route.conversationId},route.senderId,'message')) return ownedRouteHold('PILOT_SCOPE_DENIED');
   const routes = new PostgresWhatsAppRouteStore(db);
   let confirmedRetry=false;let reservedRecovery=false;
   const [recovery] = await db<{route_token:string;result:SendOutboundMessageResult|null;id:string|null;state:string|null;provider_message_id:string|null;confirmed_refusal:boolean;request_count:number;retry_available_at:Date|null}[]>`
@@ -116,6 +121,7 @@ export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutbound
     const [legacy] = await db`SELECT id FROM outbound_deliveries WHERE contact_id=${input.contactId}::uuid
       AND idempotency_key=${input.idempotencyKey} AND (state IN ('leased','submitted','delivered') OR (physical_send_state='started' AND NOT ${confirmedRetry}) OR (state='failed_retryable' AND NOT ${confirmedRetry})) LIMIT 1`;
     if (legacy) return ownedRouteHold('LOGICAL_SEND_ALREADY_RESERVED');
+    if(route.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:route.conversationId},current.senderId,'message')) return ownedRouteHold('PILOT_SCOPE_DENIED');
     if(!await routes.markSending(route.scope,reservation.token)) return ownedRouteHold('SEND_INTENT_OWNER_CHANGED');
     disposition = 'uncertain';
     let failure:unknown;
