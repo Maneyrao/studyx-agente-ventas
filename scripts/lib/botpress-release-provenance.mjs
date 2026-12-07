@@ -3,28 +3,12 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 
-// Last reviewed commit that changed deployable code (brain v218, prompt v126,
-// owner-only WhatsApp typing presence with bounded start/stop, natural
-// multipart cadence, the active StudyX WhatsApp release destination, and the
-// 2026-11-10 course switch / checkout revision / effect-rejection fixes, and the
-// 2026-11-10 intervention / structural validator / effect-only repair fixes, and the
-// 2026-11-10 link request that persists course and plan and sends the link, and the
-// 2026-11-11 advise-before-material / bubble split fixes, offer-then-send material,
-// advise-until-chosen, short useful course comparisons, and a single Google
-// rating mention per conversation (canonical v122), plus the destination-scoped
-// WhatsApp typing action and deterministic programme handoff, and the 2026-11-11
-// flexible unpaid sale: reopening after a link, verified cross-conversation
-// continuity and durable selections through unresolved course mentions, plus
-// workspace-scoped recovery of prior conversation markers, and the 2026-11-18
-// call-intake promise pruning and customer-requested programme resend, and the
-// 2026-11-18 self-managed missing level/plan question with its last-resort fallback,
-// the 2026-12-02 explicit one-call PSTN destination override, and the
-// 2026-12-02 owner-approved call invitation and availability policy, including
-// consistent post-checkpoint authorization and provider-only continuity, plus
-// voice-to-WhatsApp recap consent, appointment confirmation and voice scheduling deadline).
+// Last reviewed application commit: Meta transport ownership, durable ingress,
+// shared Agent A engine, post-sale and voice/followup adapters (brain v218,
+// prompt v126 unchanged). Local-only verification; this pin is not a release.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = 'e89623c577c1b5a4f9ab89a5bc6378483da8b580';
+export const BOT_RELEASE_BASE_SHA = 'dc82d66011d2b0cd5b1318b40d73ee12fd195ab8';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v218';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v126';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
@@ -35,8 +19,8 @@ export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
 ]);
 const REVIEWED_SOURCE_HASHES = Object.freeze({
   [BOT_RELEASE_SOURCE_PATHS[0]]: 'c1a85e1d95000cd56f885e02d3cf900d7900ea5102b08ed51910500387c2de93',
-  [BOT_RELEASE_SOURCE_PATHS[1]]: '391385794d340ef0e25bc3264be971b0e90c9ded25e744b06e4cb735fa5e12a9',
-  [BOT_RELEASE_SOURCE_PATHS[2]]: '77809dcfbf8e605affe2eeb746f56bcf5ce91ca07ef05726ec5fe20111c07fd2',
+  [BOT_RELEASE_SOURCE_PATHS[1]]: '9f1fadf241920281971fcb04c20160ea0c77035b59858653226690731c6dd92a',
+  [BOT_RELEASE_SOURCE_PATHS[2]]: 'd9b90b85b2548886216eb9fbbb43317b1e0c3eb7bf830057957b87be79a1da5e',
 });
 // Paths that may change after the pinned base without altering what is deployed.
 const NON_CODE_EXACT = new Set([
