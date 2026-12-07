@@ -1,5 +1,5 @@
 {
-  "application_sha": "63408bd5d1199713b045c3b0e364f1dccbb4213b",
+  "application_sha": "319414b8ba77cb629a5224615a25356bbff8feda",
   "baseline_sha": "24181349be505f9b99c8e8251879623cb437f2ca",
   "main_sha": "550d92d524794879da69ddcabb7b330e8142c70e",
   "branch": "codex/meta-direct-studyx",
@@ -13,34 +13,35 @@
     "commercial_planning": false
   },
   "artifact": {
-    "source_base_sha": "63408bd5d1199713b045c3b0e364f1dccbb4213b",
+    "source_base_sha": "319414b8ba77cb629a5224615a25356bbff8feda",
     "instrumentation_version": "studyx-release-provenance-v1",
-    "instrumentation_sha256": "202f4e8eadfbc0c545ebc5ee9b034de5d94ece5382ae28b715c54458a20a5155",
+    "instrumentation_sha256": "a2f83060523b616c49edf096ac1d65227b02d2104e15500acf8b61438fe44da8",
     "brain_version": "studyx-agent-a-brain-v218",
     "prompt_version": "studyx-agent-a-canonical-v126",
-    "artifact_sha256": "9219f79eaa3c3bc801213dec43ddf570b615ccdd13dfd02511c522b2c970bfd1",
+    "artifact_sha256": "bc8b0972445e79af635fd921784474e6a4a76a8449bcc590db9ee0a565aff872",
     "artifact_bytes": 21125178,
     "published": false
   },
-  "prepared_source_inventory_sha256": "26bf5b6228d7395f858cc41741504faa74603b056d652bc43d89608c656f1267",
+  "prepared_source_inventory_sha256": "7c78678fe3d4c84cd0762dd5935233074569be97c372d69ef8f911be627a88e2",
   "checks": {
     "unit_complete": {
       "passed": 5865,
       "failed": 0,
       "skipped": 17,
       "todo": 7,
-      "seconds": 18.47
+      "seconds": 18.7,
+      "note": "Final full run with local IPC allowed; earlier sandbox EPERM in tsx was environmental, no test/assertion changed."
     },
     "projection_omitted_then_local": {
       "passed": 17,
       "failed": 0
     },
     "integration_complete_raw": {
-      "passed": 1239,
-      "failed": 9,
+      "passed": 1240,
+      "failed": 8,
       "skipped": 21,
-      "seconds": 92.11,
-      "note": "8 matching baseline failures; the ninth is missing local pgcrypto, then passed in scoped rerun"
+      "seconds": 96.32,
+      "note": "All eight failures match the exact original baseline. Local extensions provisioned before this final complete run."
     },
     "baseline_failure_comparison": {
       "passed": 126,
@@ -59,11 +60,11 @@
     "preview_omitted_then_separate_local_database": {
       "passed": 20,
       "failed": 0,
-      "note": "12 initial + 7 other passing cases + 1 recovery fixture corrected to actual conversation_only contract"
+      "note": "Six files on a separate disposable preview DB; actual conversation_only fixture, no effects."
     },
     "next_build_webpack": {
       "exit_code": 0,
-      "seconds": 26.64
+      "seconds": 33.47
     },
     "next_build_turbopack": {
       "status": "FALLIDO_ENTORNO",
@@ -121,12 +122,12 @@
   "timing_scope": "Local fixture suite durations and ordering only; mocked acceptedAt clocks are not handset/model latencies. Real capture/typing/response/delivery/queue age remains PENDIENTE.",
   "logs": [
     {
-      "path": "/private/tmp/studyx-meta-parity/final-unit-63408bd.log",
-      "sha256": "4e29e44b378f20f1f1739f68a77e7c8ac37b628ed1c5414c6ab6cedb7741466f"
+      "path": "/private/tmp/studyx-meta-parity/final-unit-319414b-permitted.log",
+      "sha256": "94f4660180dfdb7076e442f929a15b51701fc00985e793bad4efb07009072d3a"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/final-integration-63408bd.log",
-      "sha256": "55d37ed5863f552caff17f674d362a1883b7e1e75aaccd9d726eb312dc3b9048"
+      "path": "/private/tmp/studyx-meta-parity/final-integration-319414b.log",
+      "sha256": "e563170bf31fa4f8ec38e1c83e7a48b1a2a28a4db6fac056cad019c3304aa2d2"
     },
     {
       "path": "/private/tmp/studyx-meta-parity/baseline-failure-comparison.log",
@@ -137,24 +138,12 @@
       "sha256": "34e76fae8abecea4efc606aae595c5ef587560cd9ac4eb5a02e3445db271247c"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/final-telegram-env-corrected.log",
-      "sha256": "d97c9c31481ded6cd19169518bfd943246e78a0b8c79653a07907837ee298d09"
+      "path": "/private/tmp/studyx-meta-parity/final-preview-319414b.log",
+      "sha256": "744fd4b14346aca387ae5a9843df2f02ad5f1d430fdc8a250b5db175ad332571"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/final-preview.log",
-      "sha256": "ce1585c16500a160f7cf1189fdea82cdbf485b5f4e1eeef568b45b9b905c2c14"
-    },
-    {
-      "path": "/private/tmp/studyx-meta-parity/final-preview-extra.log",
-      "sha256": "a554dc007a7542543add5f392f8bf308fb8a49414d36413936887b34cf1fb971"
-    },
-    {
-      "path": "/private/tmp/studyx-meta-parity/final-preview-recovery.log",
-      "sha256": "ca73e22c662932c95b7e507f6a055fe402463787f4c10e9fbb43def547bee6db"
-    },
-    {
-      "path": "/private/tmp/studyx-meta-parity/final-projection.log",
-      "sha256": "cf88a4fb331c31b0ee5cefc497ba1cb3f9bb09b8e4420f05b6ea47d386ddee0f"
+      "path": "/private/tmp/studyx-meta-parity/final-projection-319414b.log",
+      "sha256": "10c6ad6515ee227f908110f92ed7bad074be3c979d6eb0af5f932c2fde2b1358"
     },
     {
       "path": "/private/tmp/studyx-meta-parity/final-typecheck.log",
@@ -169,28 +158,28 @@
       "sha256": "58be5986f675e359bb75562f0fdc333a2164d337b11c4863ab9c053f09d33b10"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/final-next-build.log",
-      "sha256": "d9b20deb09c3dcc8622f2a3bc1d7a62f9fc3dc60e90718b6790f7ef100e0d352"
+      "path": "/private/tmp/studyx-meta-parity/final-next-build-319414b.log",
+      "sha256": "4b6762c57d8830f895adfd9f4e6c6d682aefe24e1e7e11cba631f703315203af"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/final-botpress-build.log",
-      "sha256": "cb1607d9e886f02a72775c0639ab7fb544f6d3e98b49e9d4a2bc279b3fb2268d"
+      "path": "/private/tmp/studyx-meta-parity/final-botpress-build-319414b.log",
+      "sha256": "eefb1f90ef3ca41d31a9f0e231b86d0bc4d55d1f1fe0c65839242c1660ffbe48"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/final-artifact-manifest.log",
-      "sha256": "ff224c031a7c4de415a80b141cee44f5ab435da36614662d4dbaa482ddb24d3e"
+      "path": "/private/tmp/studyx-meta-parity/final-artifact-319414b.log",
+      "sha256": "7e0313805571b1a2d5d62c1dae20a434fb1c298e53f463e1aba3fd58c5134bcb"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/final-bundle-scan.json",
+      "path": "/private/tmp/studyx-meta-parity/final-bundle-scan-319414b.json",
       "sha256": "e103b02e524c6504335d3e4658325efccf027f19686df18f8edf47b719de5172"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/setup-final.log",
-      "sha256": "0ddfb637e644a6260199bd3c4990ef390eb093015753f1211368e438d41d3c25"
+      "path": "/private/tmp/studyx-meta-parity/reset-final-319414b.log",
+      "sha256": "7b286c9009c44850efe155d3dbbacff0bedc4eb7a27f9ce384ee486142252494"
     },
     {
-      "path": "/private/tmp/studyx-meta-parity/reset-final.log",
-      "sha256": "97feec10a720cb8021ceb83a8332aa2465fed521a8a959cecae2f5a0e9e81337"
+      "path": "/private/tmp/studyx-meta-parity/final-unit-319414b.log",
+      "sha256": "c8fbedab947d60a07fe691b9c5b880855ad2833b8af261e69a034e9320bc9cc4"
     }
   ],
   "commands": {
@@ -200,9 +189,9 @@
     "unit_complete": "env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=/private/tmp NODE_OPTIONS=\"--require=$PWD/tests/helpers/local-only-network.cjs\" npm run test:unit",
     "integration_complete": "same isolated env + NODE_ENV=test TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55432/studyx_test; npm run test:integration",
     "preview": "same isolated env + TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55433/studyx_whatsapp_preview; targeted six preview files named in report",
-    "prepare": "node scripts/prepare-instrumented-botpress-release.mjs prepare --base-sha 63408bd5d1199713b045c3b0e364f1dccbb4213b --output /private/tmp/studyx-meta-build-63408bd",
+    "prepare": "node scripts/prepare-instrumented-botpress-release.mjs prepare --base-sha 319414b8ba77cb629a5224615a25356bbff8feda --output /private/tmp/studyx-meta-build-319414b",
     "botpress_build": "env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=/private/tmp DO_NOT_TRACK=1 npm run build in prepared botpress-agent with dependencies/public interfaces",
-    "finalize": "node scripts/prepare-instrumented-botpress-release.mjs finalize --output /private/tmp/studyx-meta-build-63408bd --bundle /private/tmp/studyx-meta-build-63408bd/botpress-agent/.adk/bot/.botpress/dist/index.cjs",
+    "finalize": "node scripts/prepare-instrumented-botpress-release.mjs finalize --output /private/tmp/studyx-meta-build-319414b --bundle /private/tmp/studyx-meta-build-319414b/botpress-agent/.adk/bot/.botpress/dist/index.cjs",
     "next_build": "env -i PATH=\"$PATH\" HOME=\"$HOME\" TMPDIR=/private/tmp DATABASE_URL=postgresql://postgres@127.0.0.1:55432/studyx_test BUSINESS_WORKSPACE_SLUG=studyx NEXT_TELEMETRY_DISABLED=1 NODE_OPTIONS=<local-only-network preload> npm run build -- --webpack in prepared root",
     "git": "git diff --check origin/main...HEAD; git status -sb; git log --oneline origin/main..HEAD"
   }

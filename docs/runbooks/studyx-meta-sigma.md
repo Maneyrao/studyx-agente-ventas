@@ -1,6 +1,6 @@
 # StudyX Meta directo — entrega local para Sigma
 
-Estado: código local congelado `63408bd5d1199713b045c3b0e364f1dccbb4213b` con verificación local registrada; **no publicado ni desplegado**. Este runbook prepara la operación posterior de Lucas y Thiago, que exige autorización expresa. El número comercial sigue con Botpress y la configuración de retorno del piloto se conserva.
+Estado: código local congelado `319414b8ba77cb629a5224615a25356bbff8feda` con verificación local registrada; **no publicado ni desplegado**. Este runbook prepara la operación posterior de Lucas y Thiago, que exige autorización expresa. El número comercial sigue con Botpress y la configuración de retorno del piloto se conserva.
 
 ## Referencia y activación
 
@@ -89,6 +89,6 @@ Build local: Next se verificará con `npm run build -- --webpack` porque Turbopa
 
 El inventario exacto del candidato frente a main está en `docs/reports/studyx-meta-main-diff.txt`; el informe distingue base piloto, código congelado, instrumentación y artefacto. Revisar también el parche completo de `git diff origin/main...HEAD`. Los commits posteriores al código congelado sólo preparan herramientas de procedencia y evidencia local. La preparación no autoriza push, deploy, cambio de suscripciones ni migraciones compartidas.
 
-Resultado:unitarios completos5865/0,17 proyecciones adicionales aprobadas;NextWebpack yADK aprobados. Integración completa conserva ocho fallos de la referencia original (más un fallo local de pgcrypto corregido y verificado aparte). Preview20/20 en base separada. Aceptación comercial y No-romper general:PENDIENTES. Ver la tabla y los nombres exactos en el informe/JSON antes de integrar. Esta evidencia no autoriza un corte ni un deploy.
+Resultado:unitarios completos5865/0,17 proyecciones adicionales aprobadas;NextWebpack yADK aprobados. Integración completa conserva ocho fallos de la referencia original;las extensiones locales estaban completas antes de la corrida final. Preview20/20 en base separada. Aceptación comercial y No-romper general:PENDIENTES. Ver la tabla y los nombres exactos en el informe/JSON antes de integrar. Esta evidencia no autoriza un corte ni un deploy.
 
 Para reproducir localmente, provisionar PostgreSQL17 con pgvector en `extensions`,pgcrypto y search_path `public,extensions`;usar sólo los puertos permitidos por `tests/helpers/db.ts`,base limpia para la suite y otra llamada `studyx_whatsapp_preview` para esos20 casos. Ejecutar bajo `env -i`,sin archivos de entorno,y preload de red local. El JSON conserva comandos,resultados y hashes de logs bajo `/private/tmp/studyx-meta-parity/`. No usar el pool ni el proceso del piloto existente.

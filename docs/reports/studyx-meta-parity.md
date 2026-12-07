@@ -82,26 +82,26 @@ El control de configuración directa también conserva trabajo como `waiting` si
 
 ## Verificación final del candidato
 
-Código de aplicación congelado: `63408bd5d1199713b045c3b0e364f1dccbb4213b`. Los resultados finales se completan después de los comandos completos. El pin de procedencia se actualiza en un commit de herramientas/documentación posterior; no modifica el código desplegable. Todos los comandos usan `env -i`, dependencias reales y configuración local sintética. Integración rechaza destinos remotos sin modificar el guard; preload `tests/helpers/local-only-network.cjs` bloquea sockets externos antes de DNS. PostgreSQL17+pgvector descartable:55434 para actualización desde la base previa;55432 para esquema completo limpio;55433 para regresión preview separada. El piloto en uso no se detuvo ni modificó.
+Código de aplicación congelado: `319414b8ba77cb629a5224615a25356bbff8feda`. Los resultados finales se completan después de los comandos completos. El pin de procedencia se actualiza en un commit de herramientas/documentación posterior; no modifica el código desplegable. Todos los comandos usan `env -i`, dependencias reales y configuración local sintética. Integración rechaza destinos remotos sin modificar el guard; preload `tests/helpers/local-only-network.cjs` bloquea sockets externos antes de DNS. PostgreSQL17+pgvector descartable:55434 para actualización desde la base previa;55432 para esquema completo limpio;55433 para regresión preview separada. El piloto en uso no se detuvo ni modificó.
 
 Revisión final del architect cerrada sin hallazgos materiales pendientes después del ajuste de contención/TOCTOU. Paquete afectado final:38/38 PostgreSQL (26 entrega+12 motor/llamadas). El detalle exacto del candidato contra main está en [studyx-meta-main-diff.txt](studyx-meta-main-diff.txt); incluye las diferencias heredadas del piloto, no sólo los commits de esta sesión.
 
 ### Resultado final local
 
-Aplicación: `63408bd5d1199713b045c3b0e364f1dccbb4213b`. Procedencia/instrumentación y resultados completos: [studyx-meta-verification.json](studyx-meta-verification.json). Rama `codex/meta-direct-studyx`; los commits posteriores son herramientas, tests y documentación. No push ni despliegue.
+Aplicación: `319414b8ba77cb629a5224615a25356bbff8feda`. Procedencia/instrumentación y resultados completos: [studyx-meta-verification.json](studyx-meta-verification.json). Rama `codex/meta-direct-studyx`; los commits posteriores son herramientas, tests y documentación. No push ni despliegue.
 
 | Recorrido | Estado | Evidencia | Riesgo o próximo paso |
 |---|---|---|---|
-| Unitarios completos | APROBADO |5865 aprobados,0 fallidos;18,47s;322 archivos aprobados |17 omitidos por requerir DB se corrieron aparte;7 TODO previos |
+| Unitarios completos | APROBADO |5865 aprobados,0 fallidos;18,70s;322 archivos aprobados |17 omitidos por requerir DB se corrieron aparte;7 TODO previos |
 | Proyección/Sheets con DB local y proveedor simulado | APROBADO |17/17 aparte |No acredita escritura real en Sheets |
-| Integración completa, resultado bruto | FALLIDO |1239 aprobados,9 fallidos,21 omitidos;92,11s |8 fallos idénticos al piloto original;1 dependencia local corregida después |
+| Integración completa, resultado bruto | FALLIDO |1240 aprobados,8 fallidos,21 omitidos;96,32s |8 fallos idénticos al piloto original;extensiones locales completas antes de esta corrida |
 | PostgreSQL/extensiones | APROBADO |Base limpia+upgrade;pgvector,pgcrypto;search_path public,extensions;5/5 referencia y1/1 Telegram candidato |Histórico de migraciones compartidas sin consultar |
-| Preview omitido por nombre de DB | APROBADO |20/20 en cluster separado55433:12+7+1 |Fixture de recuperación declara ahora conversation_only igual que el piloto real; sin ampliar permisos |
+| Preview omitido por nombre de DB | APROBADO |20/20 en cluster separado55433:seis archivos juntos sobre el SHA final |Fixture de recuperación declara ahora conversation_only igual que el piloto real; sin ampliar permisos |
 | Texto/motor/material/entrega Meta | APROBADO local |26 entrega+12 turnos/llamadas; replay y cortes de proceso |Modelos/transportes interceptados; no prueba naturalidad |
 | Pago repetido/alta/postventa | APROBADO local |Stripe18/18;worker Central45/45;postventa16/16 |Sin cobros, altas ni credenciales reales |
 | Voz, citas y seguimiento | APROBADO local |Retell24/24;posllamada21/21;directos23/23;bonus followup27/27;call store4/4 |Proveedor de voz interceptado; confirmación y propiedad siguen obligatorias |
 | Typecheck raíz+Botpress; ESLint | APROBADO |exit0 en ambos paquetes y lint completo |No sustituye pruebas comerciales |
-| Next producción con Webpack | APROBADO |`npm run build -- --webpack`,exit0;26,64s;28 programas/114 rutas de material |Turbopack predeterminado FALLIDO por EPERM local en PostCSS; no se cambió bundler |
+| Next producción con Webpack | APROBADO |`npm run build -- --webpack`,exit0;33,47s;28 programas/114 rutas de material |Turbopack predeterminado FALLIDO por EPERM local en PostCSS; no se cambió bundler |
 | Consumidor real Botpress | APROBADO |ADK build exit0;bundle instrumentado21.125.178bytes;finalize validó inventario completo |Sólo caché pública de tres interfaces versionadas;sin secretos/auth/publish |
 | Ausencia de stub en artefactos | APROBADO |207 archivos Next+2 BP sin test-stub;importación física Node prohíbe runtime |Botpress nativo conserva su runtime real |
 | Golden DeepSeek real / aceptación comercial | PENDIENTE |No ejecutada por exclusión de créditos del plan |Presupuesto y staging autorizados;No-romper general aún no certificado por los fallos previos |
@@ -124,15 +124,15 @@ Los nombres exactos, hashes de logs y las dos referencias están en el JSON. No 
 
 ### Tiempos y operación pendiente
 
-Duraciones medidas de suite:unitarios18,47s;integración92,11s;Next26,64s. En la corrida completa:26 pruebas de entrega3,411s;12 turnos/llamadas1,937s;23 seguimientos0,508s;16 postventa0,367s. Son tiempos de fixtures locales con proveedores interceptados. Los timestamps `acceptedAt` de esos dobles no sirven para medir latencia real y no se usan como tal.
+Duraciones medidas de suite:unitarios18,70s;integración96,32s;Next33,47s. En la corrida completa final, cada archivo conserva su duración en el log y en la evidencia; esos valores incluyen trabajo local y transportes interceptados. Son tiempos de fixtures locales con proveedores interceptados. Los timestamps `acceptedAt` de esos dobles no sirven para medir latencia real y no se usan como tal.
 
 Captura→primer indicador→respuesta→entrega al teléfono y antigüedad de cola alojada:PENDIENTE. Se probó orden del typing antes de normalizar,refresh20s,pausa1,5s y vencimientos/reintentos;el límite del drain es45s con lease120s. El diagnóstico local final registró98 capturas/74 vinculadas directas y ninguna fila de trabajo restante;son datos descartables y no acreditan salud de una cola real. HTTP200 sigue significando aceptación, nunca entrega física.
 
 ### Procedencia y entrega a Lucas
 
-- SHA de aplicación:`63408bd5d1199713b045c3b0e364f1dccbb4213b`.
-- Instrumentación:`studyx-release-provenance-v1`,SHA256 `202f4e8eadfbc0c545ebc5ee9b034de5d94ece5382ae28b715c54458a20a5155`.
-- Bundle BP instrumentado SHA256:`9219f79eaa3c3bc801213dec43ddf570b615ccdd13dfd02511c522b2c970bfd1`;no es la fuente sin modificar y no se publicó.
+- SHA de aplicación:`319414b8ba77cb629a5224615a25356bbff8feda`.
+- Instrumentación:`studyx-release-provenance-v1`,SHA256 `a2f83060523b616c49edf096ac1d65227b02d2104e15500acf8b61438fe44da8`.
+- Bundle BP instrumentado SHA256:`bc8b0972445e79af635fd921784474e6a4a76a8449bcc590db9ee0a565aff872`;no es la fuente sin modificar y no se publicó.
 - Runbook:[studyx-meta-sigma.md](../runbooks/studyx-meta-sigma.md). Inventario exacto:[studyx-meta-main-diff.txt](studyx-meta-main-diff.txt).
 
 | Recorrido | Estado | Evidencia | Riesgo o próximo paso |
@@ -144,4 +144,8 @@ Captura→primer indicador→respuesta→entrega al teléfono y antigüedad de c
 |Prueba real del7602|PENDIENTE|Sin cambios al piloto en uso ni envío real|Aislamiento,participante y proveedor de prueba autorizados |
 |Corte del4375|NO APLICA|Sin orden de corte ni cambios de producción|Aceptación y orden expresa posterior |
 
-Texto para Lucas:“La rama local `codex/meta-direct-studyx` conserva brain v218/prompt v126 y habilita transporte Meta detrás de flags apagados y rutas explícitas. Aplicación63408bd;ver runbook y evidencia. Unitarios/builds aprobados;integración conserva ocho fallos reproducidos del piloto original. No está publicada/desplegada ni aceptada comercialmente. Revisar esos fallos y presupuestar recuperación/golden antes de probar el número aislado;no cortar producción.”
+Texto para Lucas:“La rama local `codex/meta-direct-studyx` conserva brain v218/prompt v126 y habilita transporte Meta detrás de flags apagados y rutas explícitas. Aplicación319414b;ver runbook y evidencia. Unitarios/builds aprobados;integración conserva ocho fallos reproducidos del piloto original. No está publicada/desplegada ni aceptada comercialmente. Revisar esos fallos y presupuestar recuperación/golden antes de probar el número aislado;no cortar producción.”
+
+El chequeo final contra main corrigió sólo dos líneas vacías al final de módulos portables;se volvió a fijar la procedencia y a ejecutar las suites/builds sobre319414b. Una ejecución unitaria sin permiso de IPC tuvo EPERM en tsx;la corrida completa final con ese permiso local pasó5865/5865 sin modificar tests ni abrir red externa. `git diff --check origin/main...HEAD` y el chequeo del árbol de trabajo pasaron. El JSON no oculta los fallos previos ni los diagnósticos de entorno.
+
+Revisión de cierre del architect:sin hallazgos materiales pendientes en código/documentación revisados. Confirmó orden de migraciones,reversión con propiedad,prerequisitos de scheduler,estados de aceptación y coincidencia de los15 hashes de logs con el inventario exacto del candidato. La rama/worktree se conservan para Lucas;la fuente congelada y el artefacto se distinguen del HEAD posterior de documentación.
