@@ -45,7 +45,8 @@ run('legacy ingest route fencing', () => {
       await routes.changeOwner(scope, revision, owner);
       const key = randomUUID();
       const response = await POST(request(key));
-      expect(response.status).toBeGreaterThanOrEqual(400);
+      expect(response.status).toBe(409);
+      expect(await response.json()).toEqual({ error: 'LEGACY_ROUTE_NOT_OWNED' });
       await expect(processInboundMessage({ ...envelope, external_message_id: randomUUID(), trace_id: randomUUID() }))
         .rejects.toMatchObject({ code: 'LEGACY_ROUTE_NOT_OWNED' });
       expect(await db!`SELECT id FROM channel_events WHERE integration_id='legacy-api' AND external_message_id=${key}`).toHaveLength(0);
