@@ -25,4 +25,3 @@ export const ContactProfileReceiptSchema = z.object({
     }).strict(),
   }).strict().optional(),
 }).strict()
-
