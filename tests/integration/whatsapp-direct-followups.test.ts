@@ -114,6 +114,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
     vi.stubEnv('CRON_SECRET', 'fixture-cron-selector');
     vi.stubEnv('AGENT_A_ADVISOR_NAME', 'Emma');
     vi.stubEnv('DEEPSEEK_API_KEY', 'fixture');
+    const fixtureFollowupIds:string[]=[];
     const previousManagedToken=process.env.BOTPRESS_MANAGED_EGRESS_TOKEN;
     const previousManagedBotId=process.env.BOTPRESS_MANAGED_EGRESS_BOT_ID;
     // Complete synthetic credentials make accidental legacy scheduling observable.
@@ -132,6 +133,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
         paid_offering_code:f.course,source_turn_id:f.turn.turnId,source_outbound_message_id:outbound.id,now:new Date(Date.now()-120000),
         action:{type:'request_promotion_review',reason:'persistent_price_objection',bonus_offering_code:bonusCode}}));
       expect(result.followup).toBeTruthy();
+      fixtureFollowupIds.push(result.followup!.id);
       return result.followup!.id;
     }
     const mainId = await review(main);
@@ -180,8 +182,14 @@ run('owned direct WhatsApp scheduled followups',()=>{
       expect(foreignRequests).toEqual([]);
     }
     } finally {
+      // Only this test's synthetic rows: retain the evidence, stop later global sweeps.
+      try {
+        if(fixtureFollowupIds.length) await db`UPDATE course_bonus_followups SET status='cancelled'
+          WHERE id=ANY(${fixtureFollowupIds}::uuid[]) AND status='pending'`;
+      } finally {
       vi.stubEnv('BOTPRESS_MANAGED_EGRESS_TOKEN', previousManagedToken);
       vi.stubEnv('BOTPRESS_MANAGED_EGRESS_BOT_ID', previousManagedBotId);
+      }
     }
   });
   it('records late authentic result and revocation after owner change, without applying optional selection',async()=>{
