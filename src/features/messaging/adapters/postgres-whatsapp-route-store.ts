@@ -50,3 +50,55 @@ export class PostgresWhatsAppRouteStore implements WhatsAppRouteStore {
     return row.found;
   }
 }
+
+export type WhatsAppUnsentEffect =
+  | {kind:'part';outboundId:string;attempt:number;traceId:string}
+  | {kind:'call';callId:string;traceId:string};
+/** A reservation may finish between failed reserve and classification. A free
+ * unchanged route is retryable only with durable proof our own effect is unsent. */
+export async function isWhatsAppNumberBusyForOtherContact(db: DbClient, scope: WhatsAppScope,
+  owner: 'meta' | 'botpress', revision: number, contactId: string, effect?: WhatsAppUnsentEffect): Promise<boolean> {
+  const logicalKey=effect ? effect.kind==='part' ? `part:${effect.outboundId}` : `call:${effect.callId}` : null;
+  const [row] = await db<{ busy: boolean }[]>`WITH own_effect AS (
+    SELECT (
+      (${effect?.kind ?? null}::text='part' AND EXISTS (
+        SELECT 1 FROM public.outbound_deliveries od JOIN public.agent_decision_outbound_parts part ON part.message_id=od.message_id
+        JOIN public.agent_decisions ad ON ad.id=part.decision_id
+        JOIN public.conversations conversation ON conversation.id=od.conversation_id AND conversation.contact_id=od.contact_id
+        JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=conversation.channel_thread_id AND si.contact_id=od.contact_id
+          AND si.workspace_id=${scope.workspaceId}::uuid AND si.waba_id=${scope.wabaId} AND si.phone_number_id=${scope.phoneNumberId}
+        WHERE od.message_id=${effect?.kind==='part'?effect.outboundId:null}::uuid AND od.contact_id=${contactId}::uuid
+          AND od.attempt_count=${effect?.kind==='part'?effect.attempt:null}::integer
+          AND od.physical_send_state='reserved' AND od.state='leased' AND od.provider_message_id IS NULL
+          AND ad.trace_id=${effect?.traceId ?? null}::uuid))
+      OR (${effect?.kind ?? null}::text='call' AND EXISTS (
+        SELECT 1 FROM public.call_sessions cs JOIN public.agent_decisions ad ON ad.turn_id=cs.source_turn_id
+        JOIN public.messages origin ON origin.id=cs.source_turn_id AND origin.contact_id=cs.contact_id
+        JOIN public.conversations conversation ON conversation.id=origin.conversation_id AND conversation.contact_id=cs.contact_id
+        JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=conversation.channel_thread_id AND si.contact_id=cs.contact_id
+          AND si.workspace_id=${scope.workspaceId}::uuid AND si.waba_id=${scope.wabaId} AND si.phone_number_id=${scope.phoneNumberId}
+        WHERE cs.id=${effect?.kind==='call'?effect.callId:null}::uuid AND cs.contact_id=${contactId}::uuid
+          AND (cs.workspace_id IS NULL OR cs.workspace_id=${scope.workspaceId}::uuid) AND cs.status='requested' AND cs.provider_call_id IS NULL
+          AND ad.trace_id=${effect?.traceId ?? null}::uuid))
+    ) AND NOT EXISTS (
+      SELECT 1 FROM studyx_private.whatsapp_send_intents own
+      WHERE own.workspace_id=${scope.workspaceId}::uuid AND own.waba_id=${scope.wabaId} AND own.phone_number_id=${scope.phoneNumberId}
+        AND own.logical_key=${logicalKey} AND (own.phase IN ('sending','uncertain') OR own.contact_id<>${contactId}::uuid
+          OR own.trace_id IS DISTINCT FROM ${effect?.traceId ?? null}::uuid
+          OR own.outbound_id IS DISTINCT FROM ${effect?.kind==='part'?effect.outboundId:null}::uuid
+          OR own.attempt IS DISTINCT FROM ${effect?.kind==='part'?effect.attempt:null}::integer)
+    ) AS unsent
+  ) SELECT EXISTS (
+    SELECT 1 FROM studyx_private.whatsapp_routes r CROSS JOIN own_effect proof
+    WHERE r.workspace_id=${scope.workspaceId}::uuid AND r.waba_id=${scope.wabaId} AND r.phone_number_id=${scope.phoneNumberId}
+      AND r.owner=${owner} AND r.revision=${revision} AND r.reservation_uncertain=false
+      AND (${effect?.kind ?? null}::text IS NULL OR proof.unsent)
+      AND ((r.reservation_token IS NULL AND proof.unsent) OR EXISTS (
+        SELECT 1 FROM studyx_private.whatsapp_send_intents intent
+        WHERE intent.workspace_id=r.workspace_id AND intent.waba_id=r.waba_id AND intent.phone_number_id=r.phone_number_id
+          AND intent.route_token=r.reservation_token AND intent.owner=r.owner AND intent.revision=r.revision
+          AND intent.contact_id<>${contactId}::uuid AND intent.phase IN ('reserved','sending') AND intent.lease_until>clock_timestamp()
+      ))
+  ) AS busy`;
+  return row?.busy === true;
+}

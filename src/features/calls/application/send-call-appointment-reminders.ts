@@ -1,3 +1,4 @@
+import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { APPOINTMENT_TEMPLATE_TEXT, appointmentReminderKey, appointmentTemplateConfig } from '../domain/call-appointments';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
@@ -68,9 +69,10 @@ export async function sendCallAppointmentReminders(deps: {
         idempotencyKey: appointmentReminderKey(appointment.id, appointment.revision),
         preferredChannel: 'whatsapp', purpose: 'conversational',
       });
+      if (isWhatsAppOperationalHold(sent.reason)) { totals.retryable += 1; return; }
       const deliveryId = sent.outcome === 'sent' && sent.channel === 'whatsapp' ? sent.deliveryId : null;
       if (sent.outcome === 'retryable' && sent.reason
-        && /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|DELIVERY_(?:IN_PROGRESS|LEASE_NOT_ACQUIRED))$/u.test(sent.reason)) {
+        && /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|WHATSAPP_(?:429|4|80007|130429|131056|131048)|CONFIRMED_RETRY_PENDING|DELIVERY_(?:IN_PROGRESS|LEASE_NOT_ACQUIRED))$/u.test(sent.reason)) {
         // Confirmed failure/no attempt: keep the lease, immutable copy and key.
         // An ambiguous provider send is *not* retried blindly.
         totals.retryable += 1;

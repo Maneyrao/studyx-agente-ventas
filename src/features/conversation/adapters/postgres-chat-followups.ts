@@ -1,3 +1,4 @@
+import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import {
   CHAT_FOLLOWUP_GRACE_MINUTES, CHAT_FOLLOWUP_WINDOW_MARGIN_MS,
   chatFollowupsEnabled, isChatFollowupTimeAllowed,
@@ -27,16 +28,16 @@ interface WhatsAppWindow {
 async function loadWindow(db: DbClient, scope: ChatScope): Promise<WhatsAppWindow | null> {
   const [row] = await db<WhatsAppWindow[]>`
     SELECT workspace.id AS workspace_id, thread.id AS thread_id,
-      thread.metadata->>'botpress_conversation_id' AS destination,
+      COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id AND r.owner='meta'), thread.metadata->>'botpress_conversation_id') AS destination,
       workspace.display_name AS academy_name, contact.name AS contact_name,
       now() AS now, permission.reply_window_expires_at AS deadline
     FROM conversations conv
     JOIN contacts contact ON contact.id = conv.contact_id AND contact.deleted_at IS NULL
       AND contact.lifecycle_status = 'active' AND contact.status <> 'inactivo'
-    JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
-      AND thread.unusable_at IS NULL AND NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL
-    JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id AND binding.contact_id = contact.id
-    JOIN workspaces workspace ON workspace.id = binding.workspace_id AND workspace.status = 'active'
+    JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider IN ('botpress','whatsapp_cloud')
+      AND thread.unusable_at IS NULL AND (NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id))
+    LEFT JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id AND binding.contact_id = contact.id
+    JOIN workspaces workspace ON workspace.id = COALESCE(binding.workspace_id,(SELECT si.workspace_id FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id)) AND workspace.status = 'active'
     JOIN workspace_contacts member ON member.workspace_id = workspace.id AND member.contact_id = contact.id
       AND member.lifecycle_status = 'active'
     JOIN contact_channel_permissions permission ON permission.contact_id = contact.id AND permission.channel = 'whatsapp'
@@ -50,7 +51,13 @@ async function loadWindow(db: DbClient, scope: ChatScope): Promise<WhatsAppWindo
       )
     LIMIT 1
   `;
-  return row ?? null;
+  if (!row) return null;
+  const owned = await resolveOwnedWhatsAppRoute(db,{workspaceId:row.workspace_id,contactId:scope.contact_id,conversationId:scope.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
+  if (owned) {
+    if (owned === 'hold' || owned.owner === 'paused' || !owned.windowExpiresAt || new Date(owned.windowExpiresAt)<=row.now) return null;
+    return {...row,deadline:new Date(owned.windowExpiresAt),destination:owned.owner === 'meta' ? owned.senderId : owned.destination!};
+  }
+  return row;
 }
 
 async function findChatFollowupReply(db: DbClient, scope: InboundScope, window: WhatsAppWindow) {
@@ -59,7 +66,7 @@ async function findChatFollowupReply(db: DbClient, scope: InboundScope, window: 
     FROM agent_a_chat_followups f
     JOIN outbound_deliveries d ON ((f.state = 'offered' AND d.message_id = f.offer_message_id)
       OR (f.state = 'sent' AND d.id = f.delivery_id))
-      AND d.provider = 'botpress' AND d.state IN ('submitted','delivered')
+      AND d.provider IN ('botpress','whatsapp_cloud') AND d.state IN ('submitted','delivered')
       AND d.channel = 'whatsapp' AND d.submitted_at IS NOT NULL
     JOIN messages offer ON offer.id = d.message_id AND offer.contact_id = f.contact_id
       AND offer.conversation_id = f.conversation_id AND offer.direction = 'outbound'
@@ -202,7 +209,9 @@ export class PostgresChatFollowups implements ChatFollowupStore {
     return this.db<DueChatFollowup[]>`
       WITH due AS (
         SELECT id FROM agent_a_chat_followups
-        WHERE state = 'scheduled' AND scheduled_at <= now()
+        WHERE (whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR ${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'})
+          AND studyx_private.followup_route_current(conversation_id,whatsapp_route)
+          AND state = 'scheduled' AND scheduled_at <= now()
           AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
           AND (lease_until IS NULL OR lease_until <= now())
         ORDER BY scheduled_at, id LIMIT 5 FOR UPDATE SKIP LOCKED
@@ -216,7 +225,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
   async destination(row: DueChatFollowup) {
     const [active] = await this.db<{ id: string }[]>`
       SELECT id FROM agent_a_chat_followups
-      WHERE id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
+      WHERE studyx_private.followup_route_current(conversation_id,whatsapp_route) AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
         AND lease_until > now()
         AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
     `;
@@ -239,7 +248,10 @@ export class PostgresChatFollowups implements ChatFollowupStore {
   async finish(row: DueChatFollowup, deliveryId: string | null, reason: string | null): Promise<void> {
     await this.db`
       UPDATE agent_a_chat_followups
-      SET state = ${deliveryId ? 'sent' : 'blocked'}, delivery_id = ${deliveryId}::uuid,
+      SET state = CASE WHEN ${deliveryId}::uuid IS NULL AND NOT studyx_private.followup_route_current(conversation_id,whatsapp_route)
+          AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
+          AND NOT EXISTS (SELECT 1 FROM contact_channel_permissions permission WHERE permission.contact_id=agent_a_chat_followups.contact_id AND permission.consent_status='revoked')
+          THEN 'scheduled' ELSE ${deliveryId ? 'sent' : 'blocked'} END, delivery_id = ${deliveryId}::uuid,
         result_reason = ${reason}, lease_token = NULL, lease_until = NULL
       WHERE id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
     `;

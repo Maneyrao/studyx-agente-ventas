@@ -1,0 +1,252 @@
+import { randomInt, randomUUID } from 'node:crypto';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { openLocalTestDatabase } from '../helpers/db';
+import { sql } from '@/lib/db/orchestrator';
+import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
+import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { ingestDirectWhatsAppCapture } from '@/lib/services/ingestion.service';
+import { PostgresChatFollowups } from '@/features/conversation/adapters/postgres-chat-followups';
+import { sendChatFollowups } from '@/features/conversation/application/send-chat-followups';
+import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
+import { buildAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
+import { MetaAppointmentTemplateChannel } from '@/features/messaging/adapters/meta-appointment-template.channel';
+import { CallEventSchema } from '@/lib/contracts/call-event';
+import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
+import { hashCallContext } from '@/features/calls/domain/call-context';
+import { PostgresPostCallFollowupStore } from '@/features/calls/adapters/postgres-post-call-followup-store';
+import { PostgresRetellOrchestrationStore } from '@/features/calls/adapters/postgres-retell-orchestration-store';
+import { PostgresCallAppointmentReminders, loadWhatsAppAppointmentDeadline } from '@/features/calls/adapters/postgres-call-appointments';
+import { sendCallAppointmentReminders } from '@/features/calls/application/send-call-appointment-reminders';
+import type { TerminalCallForFollowup } from '@/features/calls/ports/post-call-followup-store';
+import { commitCommercialActionV1, claimCommercialFollowupV1, scheduleCommercialFollowupRetryV1, dispatchDueCommercialFollowupsV1 } from '@/features/promotions/application/commercial-followup-service';
+import { APPOINTMENT_TEMPLATE_TEXT } from '@/features/calls/domain/call-appointments';
+
+const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+run('owned direct WhatsApp scheduled followups',()=>{
+  let db:ReturnType<typeof openLocalTestDatabase>;
+  const slug=`direct-followups-${randomUUID()}`;
+  let workspaceId:string;
+  beforeAll(async()=>{db=openLocalTestDatabase();vi.stubEnv('BUSINESS_WORKSPACE_SLUG',slug);
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');vi.stubEnv('BOTPRESS_API_TOKEN','');vi.stubEnv('BOTPRESS_BOT_ID','');
+    const [w]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Studyx') RETURNING id`;workspaceId=w.id;});
+  afterEach(async()=>{await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE workspace_id=${workspaceId}::uuid AND state='scheduled'`;});
+  afterAll(async()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();await db?.end();await sql.end();});
+  async function fixture(){
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    const scope={workspaceId,wabaId:String(randomInt(1e6,1e7)),phoneNumberId:String(randomInt(1e6,1e7))};
+    await new PostgresWhatsAppRouteStore(db).create(scope,'meta');
+    const sender=`1512${randomInt(1e8,1e9)}`,id=`wamid.${randomUUID()}`;
+    await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
+      {kind:'message',message_id:id,status:'',occurred_at:new Date().toISOString(),payload:{message:{id,from:sender,type:'text',text:{body:'Retomamos por chat'}}}}],db);
+    const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;
+    const turn=await ingestDirectWhatsAppCapture(capture.id,scope,1);
+    const [c]=await db`SELECT contact_id,channel_thread_id FROM conversations WHERE id=${turn.conversationId}::uuid`;
+    const [job]=await db`INSERT INTO agent_a_chat_followups(workspace_id,contact_id,conversation_id,thread_id,state,scheduled_at,topic,accepted_at)
+      VALUES(${workspaceId}::uuid,${c.contact_id}::uuid,${turn.conversationId}::uuid,${c.channel_thread_id}::uuid,'scheduled',now()-interval '1 second','Retomar el curso',now()) RETURNING id`;
+    vi.stubEnv('WHATSAPP_CLOUD_ACCESS_TOKEN','fixture');vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID',scope.phoneNumberId);
+    vi.stubEnv('WHATSAPP_CLOUD_GRAPH_API_VERSION','v23.0');vi.stubEnv('WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID',scope.wabaId);
+    return {scope,sender,turn,job,contactId:c.contact_id};
+  }
+  async function voiceFixture() {
+    const f=await fixture(),callId=randomUUID();
+    await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
+      VALUES(${workspaceId}::uuid,${'course-'+callId},'Curso de prueba','course','active','Curso de prueba','fixed',360,'USD','one_time')`;
+    const course='course-'+callId;
+    await db`UPDATE contacts SET name='Sol Prueba',email='sol@example.test' WHERE id=${f.contactId}::uuid`;
+    await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id,selected_offering_code,selected_payment_plan)
+      VALUES(${workspaceId}::uuid,${f.turn.conversationId}::uuid,${f.contactId}::uuid,${course},'one_time')`;
+    const context={call_id:callId,nombre_lead:'Sol',curso_interes:course,pais:'',email_lead:'sol@example.test',resumen_whatsapp:'Seguimiento por chat',prompt_version:'fixture'};
+    await db`INSERT INTO call_sessions(id,source_turn_id,contact_id,conversation_id,workspace_id,provider,provider_call_id,request_idempotency_key,status,analysis_status,
+      consent_source_message_id,context_snapshot,context_hash,prompt_version,completed_at)
+      VALUES(${callId}::uuid,${f.turn.turnId}::uuid,${f.contactId}::uuid,${f.turn.conversationId}::uuid,${workspaceId}::uuid,'retell',${'retell:'+callId},${'call:'+callId},'completed','completed',
+      ${f.turn.turnId}::uuid,${db.json(context)},decode(${hashCallContext(context)},'hex'),'fixture',now()-interval '1 minute')`;
+    const call:TerminalCallForFollowup={call_id:callId,contact_id:f.contactId,conversation_id:f.turn.conversationId,workspace_id:workspaceId,provider:'retell',channel:'whatsapp',status:'completed',result:null,analysis_status:'completed',prompt_version:'fixture',disconnection_reason:null,provider_disconnection_reason:null};
+    return {...f,callId,call,course};
+  }
+  it.each(['accepted','refused','model_failure','invalid_draft'])('uses shared Meta promotion generation/fallback/retry (%s), denying late Botpress consumers',async mode=>{
+    const refused=mode==='refused';
+    const f=await voiceFixture();vi.stubEnv('CENTRAL_CARGA_BONUS_ENABLED','true');
+    const bonusCode='bonus-'+randomUUID();
+    await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
+      VALUES(${workspaceId}::uuid,${bonusCode},'Complemento de prueba','course','active','Complemento de prueba','fixed',360,'USD','one_time')`;
+    const [outbound]=await db`INSERT INTO messages(conversation_id,contact_id,direction,content,in_reply_to)
+      VALUES(${f.turn.conversationId}::uuid,${f.contactId}::uuid,'outbound','Reviso una alternativa.',${f.turn.turnId}::uuid) RETURNING id`;
+    const committed=await db.begin(tx=>commitCommercialActionV1(tx,{workspace_id:workspaceId,contact_id:f.contactId,conversation_id:f.turn.conversationId,
+      paid_offering_code:f.course,source_turn_id:f.turn.turnId,source_outbound_message_id:outbound.id,now:new Date(Date.now()-120000),
+      action:{type:'request_promotion_review',reason:'persistent_price_objection',bonus_offering_code:bonusCode}}));
+    expect(committed.followup).toBeTruthy();const id=committed.followup!.id;
+    expect(await claimCommercialFollowupV1(id,f.sender,'late-botpress-event',{db})).toEqual({claimed:false});
+    vi.stubEnv('AGENT_A_ADVISOR_NAME','Emma');vi.stubEnv('DEEPSEEK_API_KEY','fixture');
+    const narrative={kind:'promotion_review',value_angle:'progression',cta:'advance',treatment:'tu'};
+    let providerAttempts=0;
+    const fetcher=vi.fn<typeof fetch>(async url=> {
+      if(String(url).startsWith('https://api.deepseek.com/')) {
+        if(mode==='model_failure') throw new Error('provider timeout');
+        return Response.json({output_text:JSON.stringify(mode==='invalid_draft'?{kind:'price_objection_checkin',message:'Un borrador para otro tipo de turno.'}:narrative)});
+      }
+      providerAttempts++;
+      return refused && providerAttempts===1 ? Response.json({error:{code:131056}},{status:429}) : Response.json({messages:[{id:'wamid.'+randomUUID()}]});
+    });vi.stubGlobal('fetch',fetcher);
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false');
+    await dispatchDueCommercialFollowupsV1({lookahead_seconds:0},{db});expect(fetcher).not.toHaveBeenCalled();
+    const [held]=await db`SELECT status FROM course_bonus_followups WHERE id=${id}::uuid`;expect(held.status).toBe('pending');
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    const dispatched=await dispatchDueCommercialFollowupsV1({lookahead_seconds:0},{db});
+    if(refused) {
+      const [pending]=await db`SELECT status,whatsapp_narrative FROM course_bonus_followups WHERE id=${id}::uuid`;
+      expect(pending).toMatchObject({status:'pending',whatsapp_narrative:narrative});
+      await db`UPDATE course_bonus_followups SET due_at=now()-interval '1 second' WHERE id=${id}::uuid`;
+      await db`UPDATE studyx_private.whatsapp_async_dispatches SET retry_available_at=now()-interval '1 second' WHERE contact_id=${f.contactId}::uuid`;
+      await db`UPDATE outbound_deliveries SET next_attempt_at=now()-interval '1 second' WHERE contact_id=${f.contactId}::uuid`;
+      expect(await scheduleCommercialFollowupRetryV1(id,0,{db,fetchImpl:fetcher})).toMatchObject({scheduled:true});
+    } else expect(dispatched.scheduled).toBeGreaterThanOrEqual(1);
+    const [finished]=await db`SELECT status FROM course_bonus_followups WHERE id=${id}::uuid`;expect(finished.status).toBe('sent');
+    await scheduleCommercialFollowupRetryV1(id,0,{db,fetchImpl:fetcher});
+    expect(fetcher).toHaveBeenCalledTimes(refused?3:2);
+    expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).to).toBe(f.sender);
+  });
+  it('records late authentic result and revocation after owner change, without applying optional selection',async()=>{
+    const f=await voiceFixture();await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope,1,'botpress');
+    const store=new PostgresRetellOrchestrationStore(db,{callEvents:new PostgresCallStore(db)});
+    const event=CallEventSchema.parse({schema_version:1,event_id:'retell:tool:call_analyzed:'+f.callId,call_id:f.callId,event_type:'analyzed',sequence:3,
+      occurred_at:new Date().toISOString(),provider:'retell',payload:{event_type:'analyzed',analysis:{result:'no_contactar',pidio_no_contactar:true,enviar_resumen_whatsapp:true}}});
+    expect(await store.recordAnalyzedResult({workspaceSlug:slug,callId:f.callId,contactId:f.contactId,conversationId:f.turn.conversationId,event,course:'invalid-optional-course'})).toMatchObject({recorded:true});
+    const [stored]=await db`SELECT result FROM call_sessions WHERE id=${f.callId}::uuid`;expect(stored.result).toBe('no_contactar');
+    expect(await new PostgresPostCallFollowupStore(db).revalidateFollowup({call_id:f.callId,trace_id:randomUUID()})).toEqual({do_not_contact:true});
+    const [permission]=await db`SELECT consent_status FROM contact_channel_permissions WHERE contact_id=${f.contactId}::uuid AND channel='whatsapp'`;expect(permission.consent_status).toBe('revoked');
+  });
+  it('sends requested material and payment link from B to canonical chat, never its alternate call number',async()=>{
+    const f=await voiceFixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
+    await db`UPDATE call_sessions SET destination_phone_e164='+5491112345678' WHERE id=${f.callId}::uuid`;
+    await db`INSERT INTO knowledge_sources(workspace_id,source_type,title,content,metadata) VALUES(${workspaceId}::uuid,'process',${f.callId},'Aquí tienes el material que pediste.',${db.json({material_type:'temario',course_code:f.course})})`;
+    const store=new PostgresRetellOrchestrationStore(db,{sendOutbound:createManagedOutboundSender(db),paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/test-followup'}});
+    const common={workspaceSlug:slug,callId:f.callId,contactId:f.contactId,conversationId:f.turn.conversationId,course:f.course};
+    expect(await store.sendMaterial({...common,type:'temario'})).toMatchObject({sent:true,channel:'whatsapp'});
+    expect(await store.requestAgentAPaymentLink({...common,paymentPlan:'one_time'})).toMatchObject({sent:true,channel:'whatsapp'});
+    expect(await store.requestAgentAPaymentLink({...common,paymentPlan:'one_time'})).toMatchObject({sent:true,channel:'whatsapp'});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher.mock.calls.every(([,request])=>JSON.parse(String(request?.body)).to===f.sender)).toBe(true);
+  });
+  it.each([true,false])('requires explicit per-call summary commitment (%s) without inventing a verified pack',async promised=>{
+    const f=await voiceFixture();
+    await db`INSERT INTO call_events(call_id,provider,event_id,event_type,sequence,occurred_at,payload,payload_hash)
+      VALUES(${f.callId}::uuid,'retell',${randomUUID()},'analyzed',3,now(),${db.json({event_type:'analyzed',analysis:{result:'seguimiento_agendado',enviar_resumen_whatsapp:promised,notas:'Hablamos de Curso de prueba'}})},decode(repeat('00',32),'hex'))`;
+    const context=await new PostgresPostCallFollowupStore(db).loadNarrativeContext(f.call);
+    if(promised) expect(context.course_recap).toMatchObject({commitment:'send_whatsapp_summary',verified_package:null});
+    else expect(context.course_recap).toBeUndefined();
+  });
+  it('sends one appointment question per revision, separate from the postcall message, and does not dial on silence',async()=>{
+    const f=await voiceFixture();vi.stubEnv('STUDYX_CALL_APPOINTMENTS_ENABLED','true');
+    expect(await loadWhatsAppAppointmentDeadline(db,f.callId)).toBeTruthy();
+    await db`INSERT INTO retell_followup_requests(workspace_id,contact_id,call_id,when_text,channel,reason,scheduled_at,needs_resolution,appointment_revision,appointment_state)
+      VALUES(${workspaceId}::uuid,${f.contactId}::uuid,${f.callId}::uuid,'ahora','llamada','Cliente acordó',now()-interval '1 second',false,1,'planned')`;
+    const fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
+    const sender=createManagedOutboundSender(db),text='Gracias por hablar conmigo!';
+    await sender({workspaceId,contactId:f.contactId,conversationId:f.turn.conversationId,text,authorizedEgress:buildAuthorizedEgress({content:text,authorized_urls:[],protected_facts:[]}),idempotencyKey:'post-call:'+f.callId,preferredChannel:'whatsapp',purpose:'conversational'});
+    const deps={store:new PostgresCallAppointmentReminders(db),compose:async()=> 'Puedes atender ahora? Si prefieres, seguimos por chat.',sender:(to:string)=>createManagedOutboundSender(db,to)};
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false');
+    expect(await sendCallAppointmentReminders(deps)).toMatchObject({sent:0});
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    expect(await sendCallAppointmentReminders(deps)).toMatchObject({sent:1});
+    expect(await sendCallAppointmentReminders(deps)).toMatchObject({sent:0});
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    const [state]=await db`SELECT status FROM call_sessions WHERE id=${f.callId}::uuid`;expect(state.status).toBe('completed');
+  });
+  it('sends Emma chat followup once without Botpress credentials, accepted is not delivered',async()=>{
+    const f=await fixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:`wamid.${randomUUID()}`}]}));vi.stubGlobal('fetch',fetcher);
+    const deps={store:new PostgresChatFollowups(db),compose:vi.fn(async()=>'Retomamos por aquí?'),sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true)};
+    expect(await sendChatFollowups(deps)).toMatchObject({sent:1});
+    await sendChatFollowups(deps);expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).to).toBe(f.sender);
+    const [delivery]=await db`SELECT state,delivered_at FROM outbound_deliveries WHERE idempotency_key=${'agent-a-chat-followup:'+f.job.id}`;
+    expect(delivery).toMatchObject({state:'submitted',delivered_at:null});
+  });
+  it.each([false,true])('preserves agreed chat work while direct is disabled (after composition=%s), then resumes once',async afterComposition=>{
+    const f=await fixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
+    const compose=vi.fn(async()=>{if(afterComposition)vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false');return 'Retomamos por aquí?';});
+    const deps={store:new PostgresChatFollowups(db),compose,sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true)};
+    if(!afterComposition)vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false');
+    await sendChatFollowups(deps);expect(fetcher).not.toHaveBeenCalled();
+    const [pending]=await db`SELECT state FROM agent_a_chat_followups WHERE id=${f.job.id}::uuid`;expect(pending.state).toBe('scheduled');
+    if(!afterComposition)expect(compose).not.toHaveBeenCalled();
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    await db`UPDATE agent_a_chat_followups SET lease_until=now()-interval '1 second' WHERE id=${f.job.id}::uuid`;
+    expect(await sendChatFollowups(deps)).toMatchObject({sent:1});expect(compose).toHaveBeenCalledTimes(1);expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('holds an owner change during composition, reassigning only after proving no send started',async()=>{
+    const f=await fixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
+    const compose=vi.fn(async()=>{await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope,1,'botpress');return 'Retomamos por aquí?';});
+    const deps={store:new PostgresChatFollowups(db),compose,sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true)};
+    await sendChatFollowups(deps);expect(fetcher).not.toHaveBeenCalled();
+    const [job]=await db`SELECT state FROM agent_a_chat_followups WHERE id=${f.job.id}::uuid`;expect(job.state).toBe('scheduled');
+    const attempts=await db`SELECT id FROM outbound_deliveries WHERE idempotency_key=${'agent-a-chat-followup:'+f.job.id}`;expect(attempts).toHaveLength(0);
+    await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope,2,'meta');
+    // An explicit operator reassignment is permitted only after the no-attempt proof above.
+    await db`UPDATE agent_a_chat_followups SET whatsapp_route=studyx_private.followup_route_snapshot(conversation_id),lease_until=NULL WHERE id=${f.job.id}::uuid`;
+    expect(await sendChatFollowups(deps)).toMatchObject({sent:1});expect(fetcher).toHaveBeenCalledTimes(1);expect(compose).toHaveBeenCalledTimes(1);
+  });
+  it('reuses authored chat copy only after a durable confirmed refusal and bounded retry',async()=>{
+    const f=await fixture();
+    const fetcher=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({error:{code:131056}},{status:429}))
+      .mockResolvedValueOnce(Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
+    const compose=vi.fn(async()=> 'Retomamos por aquí?');
+    const deps={store:new PostgresChatFollowups(db),compose,sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true)};
+    expect(await sendChatFollowups(deps)).toMatchObject({retryable:1});
+    const [pending]=await db`SELECT state FROM agent_a_chat_followups WHERE id=${f.job.id}::uuid`;expect(pending.state).toBe('scheduled');
+    await db`UPDATE agent_a_chat_followups SET lease_until=now()-interval '1 second' WHERE id=${f.job.id}::uuid`;
+    await db`UPDATE studyx_private.whatsapp_async_dispatches SET retry_available_at=now()-interval '1 second' WHERE contact_id=${f.contactId}::uuid`;
+    await db`UPDATE outbound_deliveries SET next_attempt_at=now()-interval '1 second' WHERE contact_id=${f.contactId}::uuid`;
+    expect(await sendChatFollowups(deps)).toMatchObject({sent:1});expect(compose).toHaveBeenCalledTimes(1);expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+  it('does not retry an uncertain provider request or change its route owner',async()=>{
+    const f=await fixture(),fetcher=vi.fn<typeof fetch>().mockRejectedValue(new Error('timeout'));vi.stubGlobal('fetch',fetcher);
+    const deps={store:new PostgresChatFollowups(db),compose:async()=> 'Retomamos por aquí?',sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true)};
+    expect(await sendChatFollowups(deps)).toMatchObject({blocked:1});await sendChatFollowups(deps);
+    expect(fetcher).toHaveBeenCalledTimes(1);expect(await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope,1,'botpress')).toBeNull();
+  });
+  it.each(['optout','expired','cancelled','migrated'] as const)('holds %s without a provider request or call',async reason=>{
+    const f=await fixture();
+    if(reason==='optout') await db`UPDATE contact_channel_permissions SET consent_status='revoked' WHERE contact_id=${f.contactId}::uuid`;
+    if(reason==='expired') await db`UPDATE studyx_private.whatsapp_webhook_inbox SET occurred_at=now()-interval '25 hours' WHERE workspace_id=${workspaceId}::uuid AND phone_number_id=${f.scope.phoneNumberId}`;
+    if(reason==='cancelled') await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE id=${f.job.id}::uuid`;
+    if(reason==='migrated') await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope,1,'botpress');
+    const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
+    await sendChatFollowups({store:new PostgresChatFollowups(db),compose:async()=>'Retomamos por aquí?',sender:to=>createManagedOutboundSender(db,to,undefined,true)});
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+  it('blocks an old legacy job and missing scoped identity after registered route history',async()=>{
+    const f=await fixture();await db`UPDATE agent_a_chat_followups SET whatsapp_route=NULL WHERE id=${f.job.id}::uuid`;
+    const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
+    const result=await createManagedOutboundSender(db)( {workspaceId,contactId:f.contactId,conversationId:f.turn.conversationId,
+      text:'Retomamos?',authorizedEgress:buildAuthorizedEgress({content:'Retomamos?',authorized_urls:[],protected_facts:[]}),idempotencyKey:'agent-a-chat-followup:'+f.job.id,preferredChannel:'whatsapp',purpose:'conversational'});
+    expect(result.reason).toBe('WHATSAPP_SCHEDULE_OWNER_CHANGED');expect(fetcher).not.toHaveBeenCalled();
+    await db`UPDATE channel_threads SET metadata=metadata||${db.json({bot_phone_number_id:f.scope.phoneNumberId,workspace_id:workspaceId})} WHERE id=(SELECT channel_thread_id FROM conversations WHERE id=${f.turn.conversationId}::uuid)`;
+    await db`DELETE FROM studyx_private.whatsapp_scoped_identities WHERE canonical_thread_id=(SELECT channel_thread_id FROM conversations WHERE id=${f.turn.conversationId}::uuid)`;
+    const [state]=await db`SELECT studyx_private.followup_route_snapshot(${f.turn.conversationId}::uuid) AS snapshot`;
+    expect(state.snapshot.owner).toBe('unassigned');
+  });
+  it.each(['waba','phone'] as const)('rejects approved template on the wrong %s scope',async mismatch=>{
+    const f=await fixture();
+    vi.stubEnv('STUDYX_CALL_APPOINTMENT_TEMPLATE_NAME','appointment');vi.stubEnv('STUDYX_CALL_APPOINTMENT_TEMPLATE_LANGUAGE','es');
+    vi.stubEnv('STUDYX_CALL_APPOINTMENT_BOT_PHONE_NUMBER_ID',f.scope.phoneNumberId);
+    if(mismatch==='waba') vi.stubEnv('WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID','999');
+    const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);
+    const result=await createManagedOutboundSender(db,f.sender,{destination:f.sender,userPhone:'+'+f.sender,
+      name:'appointment',language:'es',botPhoneNumberId:mismatch==='phone'?'999':f.scope.phoneNumberId})({
+      workspaceId,contactId:f.contactId,conversationId:f.turn.conversationId,text:APPOINTMENT_TEMPLATE_TEXT,
+      authorizedEgress:buildAuthorizedEgress({content:APPOINTMENT_TEMPLATE_TEXT,authorized_urls:[],protected_facts:[]}),
+      idempotencyKey:'template-scope:'+randomUUID(),preferredChannel:'whatsapp',purpose:'conversational'});
+    expect(result.reason).toBe('META_TEMPLATE_SCOPE_MISMATCH');expect(fetcher).not.toHaveBeenCalled();
+  });
+  it('only sends the configured parameterless template and returns acceptance',async()=>{
+    const f=await fixture();vi.stubEnv('STUDYX_CALL_APPOINTMENT_TEMPLATE_NAME','appointment');vi.stubEnv('STUDYX_CALL_APPOINTMENT_TEMPLATE_LANGUAGE','es');
+    vi.stubEnv('STUDYX_CALL_APPOINTMENT_BOT_PHONE_NUMBER_ID',f.scope.phoneNumberId);
+    const fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.appointment'}]}));
+    const channel=new MetaAppointmentTemplateChannel({accessToken:'fixture',phoneNumberId:f.scope.phoneNumberId,graphApiVersion:'v23.0',integrationId:'fixture',timeoutMs:1000},
+      {name:'appointment',language:'es',botPhoneNumberId:f.scope.phoneNumberId,destination:f.sender,userPhone:'+'+f.sender},fetcher);
+    await expect(channel.sendText({destination:f.sender,text:APPOINTMENT_TEMPLATE_TEXT,correlationId:randomUUID()})).resolves.toHaveProperty('providerMessageId','wamid.appointment');
+    expect(JSON.parse(String(fetcher.mock.calls[0]?.[1]?.body)).template).toEqual({name:'appointment',language:{code:'es'}});
+    await expect(channel.sendText({destination:f.sender,text:'Other template',correlationId:randomUUID()})).rejects.toThrow('APPOINTMENT_TEMPLATE_SCOPE_MISMATCH');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});

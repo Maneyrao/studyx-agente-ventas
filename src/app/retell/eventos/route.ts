@@ -1,3 +1,4 @@
+import { metric } from '@vercel/functions';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
 import {
   handleRetellWebhook,
@@ -45,6 +46,7 @@ export async function POST(request: Request): Promise<Response> {
       eventType: 'started' | 'ended' | 'analyzed';
       callStatus: CallStatus;
     }) => {
+      metric('studyx.voice.event',1,{kind:event.eventType,status:event.callStatus});
       if (event.eventType === 'started') return;
       const followUp = async (graceSeconds: number) => runPostCallFollowup(
         { trace_id: randomUUID(), call_id: event.callId, grace_seconds: graceSeconds },

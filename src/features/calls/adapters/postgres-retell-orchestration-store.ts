@@ -1,8 +1,8 @@
+import { loadBotpressManagedMessagingConfig, loadMessagingChannelsConfig } from '@/lib/config';
 import type postgres from 'postgres';
 import { acceptDirectCourseBonusByVoiceV1 } from '@/features/promotions/application/direct-course-bonus-service';
 import { loadCourseBonusFlowConfig } from '@/features/promotions/application/course-bonus-flow-config';
 import { appointmentTemplateConfig, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
-import { loadBotpressManagedMessagingConfig } from '@/lib/config';
 import { cancelOpenCourseBonusOffersForCourseChangeV1, CourseChangeBlockedByPaymentError } from '@/features/promotions/application/commercial-followup-service';
 import {
   buildAuthorizedEgress,
@@ -327,6 +327,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
   async recordConfirmedSelection(input: Parameters<RetellOrchestrationStore['recordConfirmedSelection']>[0]) {
     const workspace = await this.workspaceForContact(input.workspaceSlug, input.contactId, input.callId);
     if (!workspace) return { recorded: false, reason: 'CONTACT_UNAVAILABLE' };
+    if (workspace.route_current === false) return {recorded:false,reason:'WHATSAPP_SCHEDULE_OWNER_CHANGED'};
     if (workspace.conversation_id !== input.conversationId) {
       return { recorded: false, reason: 'CONVERSATION_MISMATCH' };
     }
@@ -409,6 +410,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
             projection: await callEvents.recomputeProjectionInTransaction(tx, input.callId),
           };
         }
+        if (workspace.route_current !== false) {
         if (
           input.paymentPlan !== undefined
           && !(['monthly_12', 'monthly_6', 'one_time'] as const)
@@ -430,6 +432,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
         const selection = await this.recordConfirmedSelectionInTransaction(tx, workspace, input);
         if (!selection.recorded && selection.reason) {
           throw new RetellAnalyzedResultError(selection.reason);
+        }
         }
         const event = await callEvents.appendEventInTransaction(tx, input.event);
         return { recorded: true, projection: event.projection };
@@ -557,6 +560,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (!this.options.sendOutbound) return { sent: false, reference: null, reason: 'OUTBOUND_UNAVAILABLE' };
     const workspace = await this.workspaceForContact(input.workspaceSlug, input.contactId, input.callId);
     if (!workspace) return { sent: false, reference: null, reason: 'CONTACT_UNAVAILABLE' };
+    if (workspace.route_current === false) return {sent:false,reference:null,reason:'WHATSAPP_SCHEDULE_OWNER_CHANGED'};
     if (workspace.conversation_id !== input.conversationId) {
       return { sent: false, reference: null, reason: 'CONVERSATION_MISMATCH' };
     }
@@ -717,6 +721,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
       workspaceId: workspace.id,
       contactId: input.contactId,
       conversationId: input.conversationId,
+      ...(workspace.whatsapp_route && ['meta','botpress'].includes(workspace.whatsapp_route.owner) ? {expectedWhatsAppRoute:workspace.whatsapp_route} : {}),
       text,
       authorizedEgress: buildAuthorizedEgress({
         content: text,
@@ -820,6 +825,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (!this.options.sendOutbound) return { sent: false, reference: null, reason: 'OUTBOUND_UNAVAILABLE' };
     const workspace = await this.workspaceForContact(input.workspaceSlug, input.contactId, input.callId);
     if (!workspace) return { sent: false, reference: null, reason: 'CONTACT_UNAVAILABLE' };
+    if (workspace.route_current === false) return {sent:false,reference:null,reason:'WHATSAPP_SCHEDULE_OWNER_CHANGED'};
     if (workspace.conversation_id !== input.conversationId) {
       return { sent: false, reference: null, reason: 'CONVERSATION_MISMATCH' };
     }
@@ -841,6 +847,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
       workspaceId: workspace.id,
       contactId: input.contactId,
       conversationId: input.conversationId,
+      ...(workspace.whatsapp_route && ['meta','botpress'].includes(workspace.whatsapp_route.owner) ? {expectedWhatsAppRoute:workspace.whatsapp_route} : {}),
       text: authorized.content,
       authorizedEgress: authorized.manifest,
       idempotencyKey: `retell:material:${input.callId}:${asset.id}`,
@@ -880,9 +887,21 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
   async scheduleFollowup(input: Parameters<RetellOrchestrationStore['scheduleFollowup']>[0]) {
     const workspace = await this.workspaceForContact(input.workspaceSlug, input.contactId, input.callId);
     if (!workspace) throw new Error('CONTACT_UNAVAILABLE');
+    if (workspace.route_current === false) throw new Error('WHATSAPP_SCHEDULE_OWNER_CHANGED');
     const scheduledAt = resolveRetellFollowupTimestamp(input.whenText);
+    const { resolveOwnedWhatsAppRoute } = await import('@/features/messaging/adapters/whatsapp-owned-outbound');
+    const route = await resolveOwnedWhatsAppRoute(this.db,{workspaceId:workspace.id,contactId:input.contactId,conversationId:workspace.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
+    let available = false;
+    try {
+      if (route && route !== 'hold' && route.owner === 'meta') {
+        const direct = loadMessagingChannelsConfig().whatsapp;
+        available = process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true' && direct?.phoneNumberId === route.scope.phoneNumberId
+          && process.env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID?.trim() === route.scope.wabaId;
+      } else if (!route || (route !== 'hold' && route.owner === 'botpress')) available = !!loadBotpressManagedMessagingConfig();
+    } catch { /* Missing owner configuration cannot create an executable appointment. */ }
+
     if (input.confirmedByCustomer && input.channel === 'llamada' && callAppointmentsEnabled()
-      && scheduledAt && loadBotpressManagedMessagingConfig()) {
+      && scheduledAt && available) {
       const template = appointmentTemplateConfig();
       const [appointment] = await this.db<Array<{
         id: string; scheduled_at: string; when_text: string; reason: string; appointment_state: string;
@@ -898,20 +917,21 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
           AND contact.lifecycle_status = 'active' AND contact.status <> 'inactivo'
         JOIN conversations conv ON conv.id = cs.conversation_id AND conv.contact_id = cs.contact_id
           AND conv.channel = 'whatsapp' AND conv.status = 'open'
-        JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
-          AND thread.unusable_at IS NULL AND NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL
-        JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id
+        JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider IN ('botpress','whatsapp_cloud')
+          AND thread.unusable_at IS NULL AND (NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id))
+        LEFT JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id
           AND binding.workspace_id = cs.workspace_id AND binding.contact_id = cs.contact_id
         JOIN contact_channel_permissions permission ON permission.contact_id = cs.contact_id
           AND permission.channel = 'whatsapp' AND permission.consent_status <> 'revoked'
         WHERE cs.id = ${input.callId}::uuid AND cs.workspace_id = ${workspace.id}::uuid
+          AND (binding.canonical_thread_id IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.workspace_id=cs.workspace_id AND si.contact_id=cs.contact_id))
           AND ${scheduledAt}::timestamptz > now()
           AND NOT EXISTS (
             SELECT 1 FROM contact_channel_permissions AS denied WHERE denied.contact_id = cs.contact_id
               AND denied.consent_status = 'revoked'
           )
-          AND (${scheduledAt}::timestamptz + make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES}) < permission.reply_window_expires_at
-            OR binding.bot_phone_number_id = ${template?.botPhoneNumberId ?? null})
+          AND (${scheduledAt}::timestamptz + make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES}) < CASE WHEN ${!!route} THEN ${route && route !== 'hold' ? route.windowExpiresAt : null}::timestamptz ELSE permission.reply_window_expires_at END
+            OR COALESCE((SELECT si.phone_number_id FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id),binding.bot_phone_number_id) = ${template?.botPhoneNumberId ?? null})
         ON CONFLICT (workspace_id, contact_id, call_id) DO UPDATE SET
           when_text = EXCLUDED.when_text, channel = 'llamada', reason = EXCLUDED.reason,
           scheduled_at = EXCLUDED.scheduled_at, needs_resolution = false,
@@ -996,8 +1016,10 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
       source_turn_id: string;
       source_conversation_version: number;
       state_version: number;
+      whatsapp_route: {owner:'meta'|'botpress';revision:number} | null;
+      route_current: boolean;
     }>>`
-      SELECT w.id, w.slug, w.metadata, cs.conversation_id, cs.source_turn_id,
+      SELECT w.id, w.slug, w.metadata, cs.conversation_id, cs.source_turn_id, cs.whatsapp_route, studyx_private.followup_route_current(cs.conversation_id,cs.whatsapp_route) AS route_current,
              source.conversation_seq AS source_conversation_version,
              state.version AS state_version,
              contact.name AS contact_name, contact.email AS contact_email,

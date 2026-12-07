@@ -7,7 +7,7 @@ import { PostgresCallAppointmentReminders } from '@/features/calls/adapters/post
 import { sendCallAppointmentReminders } from '@/features/calls/application/send-call-appointment-reminders';
 import { appointmentTemplateConfig, callAppointmentsEnabled } from '@/features/calls/domain/call-appointments';
 import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
-import { loadBotpressManagedMessagingConfig } from '@/lib/config';
+import { metric } from '@vercel/functions';
 import { sql } from '@/lib/db/orchestrator';
 
 export const maxDuration = 60;
@@ -19,9 +19,6 @@ export async function GET(request: NextRequest) {
   const callsEnabled = callAppointmentsEnabled();
   const chatEnabled = chatFollowupsEnabled();
   if (!callsEnabled && !chatEnabled) return NextResponse.json({ enabled: false });
-  if (!loadBotpressManagedMessagingConfig()) {
-    return NextResponse.json({ error: 'MANAGED_WHATSAPP_UNAVAILABLE' }, { status: 503 });
-  }
   const [calls, chat] = await Promise.all([
     callsEnabled ? sendCallAppointmentReminders({
       store: new PostgresCallAppointmentReminders(sql),
@@ -35,5 +32,6 @@ export async function GET(request: NextRequest) {
       sender: (destination) => createManagedOutboundSender(sql, destination, undefined, true),
     }) : null,
   ]);
+  metric('studyx.followups.completed', 1, { calls: calls ? 'enabled' : 'disabled', chat: chat ? 'enabled' : 'disabled' });
   return NextResponse.json({ enabled: true, ...calls, ...(chat ? { chat_followups: chat } : {}) });
 }

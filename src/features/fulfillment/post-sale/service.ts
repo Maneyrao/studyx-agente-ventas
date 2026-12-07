@@ -1,3 +1,6 @@
+import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
+import { fallbackPostSaleNarrative } from '@/shared/conversation/post-sale-instructions';
+import { generatePostSaleNarrative } from './narrative';
 import { randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 import { z } from 'zod';
@@ -21,7 +24,7 @@ export type NotificationKind = 'payment_received' | 'access_ready' | 'access_del
 interface Source {
   id: string; payment_id: string; kind: NotificationKind; status: string; claim_token: string | null;
   dispatch_attempts: number; lease_until: Date | null; workspace_id: string; contact_id: string;
-  conversation_id: string; botpress_conversation_id: string; academy_name: string;
+  conversation_id: string; botpress_conversation_id: string | null; claimed_owner: 'meta' | 'botpress' | null; claimed_route_revision: number | null; prepared_narrative: z.infer<typeof NarrativeSchema> | null; academy_name: string;
   offering_name: string; registration_email: string; registration_name: string;
   enrollment_status: string | null; student_was_created: boolean | null;
   login_email: string | null; login_url: string | null;
@@ -30,7 +33,7 @@ interface Source {
   known_offering_names: string[];
 }
 export interface PostSaleConfig { enabled: boolean; environment: 'test' | 'live'; paidAfter: Date; accessTemplate?: AccessTemplateConfig }
-export interface Deps { db?: postgres.Sql; config?: PostSaleConfig; sender?: ManagedOutboundSender; fetchImpl?: typeof fetch }
+export interface Deps { db?: postgres.Sql; config?: PostSaleConfig; sender?: ManagedOutboundSender; fetchImpl?: typeof fetch; generateNarrative?: typeof generatePostSaleNarrative }
 export function loadPostSaleConfig(): PostSaleConfig {
   const enabled = process.env.POST_SALE_ENABLED === 'true';
   const environment = process.env.PAYMENT_LINK_ENVIRONMENT;
@@ -82,7 +85,7 @@ async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, pa
             WHERE active.payment_id=p.id AND active.offering_code=pending.offering_code_snapshot
               AND active.position=pending.position AND active.enrollment_status IN ('active','already_enrolled'))
       ))
-      AND NULLIF(t.metadata->>'botpress_conversation_id', '') IS NOT NULL AND t.unusable_at IS NULL
+      AND t.unusable_at IS NULL
       AND (${id ?? null}::uuid IS NULL OR n.id = ${id ?? null}::uuid)
       AND (${paymentId ?? null}::uuid IS NULL OR p.id = ${paymentId ?? null}::uuid)
       AND (n.kind = 'payment_received' OR EXISTS (SELECT 1 FROM post_sale_notifications prior
@@ -90,6 +93,75 @@ async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, pa
           AND prior.status IN ('sent', 'cancelled')))
     ORDER BY n.created_at LIMIT 20
   `;
+}
+
+function notificationRoute(db: postgres.Sql, source: Source) {
+  return resolveOwnedWhatsAppRoute(db, { workspaceId: source.workspace_id, contactId: source.contact_id,
+    conversationId: source.conversation_id, text: '', authorizedEgress: null, idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional' });
+}
+async function notificationOwnerMatches(db: postgres.Sql, source: Source, owner: 'meta' | 'botpress') {
+  const route = await notificationRoute(db, source);
+  if (route === 'hold') return false;
+  if (!route) return owner === 'botpress' && source.claimed_owner == null;
+  return route.owner === owner && source.claimed_owner === owner
+    && route.revision === Number(source.claimed_route_revision)
+    && (owner !== 'meta' || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true');
+}
+async function notificationClaimContext(db: postgres.Sql, source: Source, token: string, config: PostSaleConfig) {
+  const history = usesAccessTemplate(source) ? [] : await db<Array<{direction:string;content:string}>>`
+    SELECT direction, content FROM messages WHERE conversation_id = ${source.conversation_id}::uuid
+      AND COALESCE(metadata->>'idempotency_key','') NOT LIKE 'post-sale:%:access_%'
+    ORDER BY created_at DESC LIMIT 6`;
+  return { claimed: true as const, claim_token: token, kind: source.kind,
+    delivery_mode: usesAccessTemplate(source) ? 'access_template' as const : 'agent_narrative' as const,
+    academy_name: source.academy_name, offering_name: source.offering_name,
+    customer_first_name: source.registration_name?.split(' ')[0] ?? '',
+    existing_user: source.student_was_created === false, new_user: source.student_was_created === true,
+    history: history.reverse().map(message => ({...message, content: message.content.split(accessConfig(config).initialPassword).join('[REDACTED]')})) };
+}
+/** Consume the same verified notification without an HTTP event or a Botpress identity. */
+export async function consumeDirectNotification(id: string, deps: Deps = {}) {
+  const config = deps.config ?? loadPostSaleConfig();
+  if (!config.enabled) return { outcome: 'disabled' };
+  const db = deps.db ?? defaultDb;
+  const [source] = await sources(db, config, id);
+  if (!source || !validateNotificationSource(source) || !await notificationOwnerMatches(db, source, 'meta')) return { outcome: 'not_authorized' };
+  const token = randomUUID();
+  const [claimed] = await db`UPDATE post_sale_notifications SET status='processing',claim_token=${token}::uuid,
+    lease_until=now()+interval '120 seconds' WHERE id=${id}::uuid AND status='dispatched'
+      AND claim_token=${source.claim_token}::uuid AND lease_until>now() RETURNING id`;
+  if (!claimed) return { outcome: 'claim_lost' };
+  try {
+    let narrative = source.prepared_narrative ?? undefined;
+    if (!usesAccessTemplate(source) && !narrative) {
+      const context = await notificationClaimContext(db, source, token, config);
+      const generate = deps.generateNarrative ?? generatePostSaleNarrative;
+      let generated = await generate(context, id);
+      const prepare = (candidate: unknown) => {
+        const parsed = NarrativeSchema.parse(candidate);
+        const text = assemblePostSaleMessage(source, parsed, accessConfig(config));
+        if (!verifyAuthorizedEgress({content:text,manifest:buildAuthorizedEgress({content:text,authorized_urls:[],protected_facts:[]})}).ok) {
+          throw new Error('POST_SALE_EGRESS_INVALID');
+        }
+        return parsed;
+      };
+      try { narrative = prepare(generated.narrative); }
+      catch (error) {
+        if (!generated.usedFallback) {
+          generated = await generate(context, id, error instanceof Error ? error.message : 'POST_SALE_CONTENT_INVALID', generated.narrative);
+        }
+        try { narrative = prepare(generated.narrative); }
+        catch { narrative = prepare(fallbackPostSaleNarrative(context)); }
+      }
+      // Persist only validated prose. Credentials never enter this record.
+      await db`UPDATE post_sale_notifications SET prepared_narrative=${db.json(narrative)}
+        WHERE id=${id}::uuid AND status='processing' AND claim_token=${token}::uuid`;
+    }
+    return await deliverNotification(id, { claim_token: token, narrative }, deps);
+  } catch {
+    await releaseNotification(id, token, deps);
+    return { outcome: 'released' };
+  }
 }
 
 /**
@@ -182,11 +254,14 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   accessConfig(config);
   const db = deps.db ?? defaultDb;
   const managed = loadBotpressManagedMessagingConfig();
-  if (!managed) throw new Error('POST_SALE_BOTPRESS_UNCONFIGURED');
   const fetchImpl = deps.fetchImpl ?? fetch;
   await supersedePostSalePredecessors(db, { paymentId });
   let dispatched = 0;
   for (const source of await sources(db, config, undefined, paymentId)) {
+    const route = await notificationRoute(db, source);
+    if (route === 'hold' || route?.owner === 'paused' || (route?.owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true')) continue;
+    const direct = route?.owner === 'meta';
+    if (!direct && (!managed || !source.botpress_conversation_id)) continue;
     if (!validateNotificationSource(source)) {
       await db`UPDATE post_sale_notifications SET status = 'dead_letter', last_error_code = 'ENROLLMENT_IDENTITY_MISMATCH'
         WHERE id = ${source.id}::uuid AND status IN ('pending', 'dispatched')`;
@@ -205,15 +280,21 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
     const token = randomUUID();
     const [claimed] = await db<Array<{ id: string }>>`
       UPDATE post_sale_notifications SET status = 'dispatched', claim_token = ${token}::uuid,
-        lease_until = now() + interval '90 seconds', dispatch_attempts = dispatch_attempts + 1
+        lease_until = now() + interval '90 seconds', dispatch_attempts = dispatch_attempts + 1,
+        claimed_owner = ${route?.owner ?? null}, claimed_route_revision = ${route?.revision ?? null}
       WHERE id = ${source.id}::uuid AND status IN ('pending', 'dispatched') AND available_at <= now()
         AND (lease_until IS NULL OR lease_until <= now()) AND dispatch_attempts < 3 RETURNING id`;
     if (!claimed) continue;
     try {
-      const response = await fetchImpl(`${managed.apiUrl}/v1/chat/events`, {
+      if (direct) {
+        await consumeDirectNotification(source.id, deps);
+        dispatched++;
+        continue;
+      }
+      const response = await fetchImpl(`${managed!.apiUrl}/v1/chat/events`, {
         method: 'POST', redirect: 'manual', signal: AbortSignal.timeout(10000),
-        headers: { authorization: `Bearer ${managed.token}`, 'x-bot-id': managed.botId, 'content-type': 'application/json' },
-        body: JSON.stringify({ type: 'studyxPostSale', payload: { notification_id: source.id }, conversationId: source.botpress_conversation_id }),
+        headers: { authorization: `Bearer ${managed!.token}`, 'x-bot-id': managed!.botId, 'content-type': 'application/json' },
+        body: JSON.stringify({ type: 'studyxPostSale', payload: { notification_id: source.id, dispatch_token: token }, conversationId: source.botpress_conversation_id }),
       });
       if (!response.ok) throw new Error(`EVENT_HTTP_${response.status}`);
       const payload = await response.json() as { event?: { id?: string } };
@@ -228,29 +309,21 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   }
   return { dispatched };
 }
-export async function claimNotification(id: string, botpressConversationId: string, deps: Deps = {}) {
+export async function claimNotification(id: string, botpressConversationId: string, deps: Deps = {}, dispatchToken?: string) {
   const config = deps.config ?? loadPostSaleConfig();
   if (!config.enabled) return { claimed: false as const };
   accessConfig(config);
   const db = deps.db ?? defaultDb;
   await supersedePostSalePredecessors(db, { notificationId: id });
   const [source] = await sources(db, config, id);
-  if (!source || source.botpress_conversation_id !== botpressConversationId || !validateNotificationSource(source)) return { claimed: false as const };
+  if (!source || (source.claimed_owner === 'botpress' && source.claim_token !== dispatchToken) || (dispatchToken !== undefined && source.claim_token !== dispatchToken) || source.botpress_conversation_id !== botpressConversationId || !await notificationOwnerMatches(db, source, 'botpress') || !validateNotificationSource(source)) return { claimed: false as const };
   const token = randomUUID();
   const [claimed] = await db<Array<{ id: string }>>`
     UPDATE post_sale_notifications SET status = 'processing', claim_token = ${token}::uuid,
       lease_until = now() + interval '120 seconds'
-    WHERE id = ${id}::uuid AND status = 'dispatched' AND lease_until > now() RETURNING id`;
+    WHERE id = ${id}::uuid AND status = 'dispatched' AND claim_token = ${source.claim_token}::uuid AND lease_until > now() RETURNING id`;
   if (!claimed) return { claimed: false as const };
-  const history = usesAccessTemplate(source) ? [] : await db<Array<{ direction: string; content: string }>>`
-    SELECT direction, content FROM messages WHERE conversation_id = ${source.conversation_id}::uuid
-    ORDER BY created_at DESC LIMIT 6`;
-  return { claimed: true as const, claim_token: token, kind: source.kind,
-    delivery_mode: usesAccessTemplate(source) ? 'access_template' as const : 'agent_narrative' as const,
-    academy_name: source.academy_name, offering_name: source.offering_name,
-    customer_first_name: source.registration_name?.split(' ')[0] ?? '',
-    existing_user: source.student_was_created === false, new_user: source.student_was_created === true,
-    history: history.reverse() };
+  return notificationClaimContext(db, source, token, config);
 }
 export const NarrativeSchema = z.object({
   intro: z.string().trim().min(1).max(500),
@@ -293,13 +366,13 @@ export function assemblePostSaleMessage(
   if (authored.suggestion) throw new PostSaleContentError('POST_SALE_UNEXPECTED_SUGGESTION');
   return authored.intro;
 }
-export async function deliverNotification(id: string, input: { claim_token: string; botpress_conversation_id: string; narrative?: z.infer<typeof NarrativeSchema> }, deps: Deps = {}) {
+export async function deliverNotification(id: string, input: { claim_token: string; botpress_conversation_id?: string; narrative?: z.infer<typeof NarrativeSchema> }, deps: Deps = {}) {
   const config = deps.config ?? loadPostSaleConfig();
   if (!config.enabled) return { outcome: 'disabled' };
   const templateConfig = accessConfig(config);
   const db = deps.db ?? defaultDb;
   const [source] = await sources(db, config, id);
-  if (!source || source.botpress_conversation_id !== input.botpress_conversation_id || !validateNotificationSource(source)) return { outcome: 'not_authorized' };
+  if (!source || (input.botpress_conversation_id ? source.botpress_conversation_id !== input.botpress_conversation_id || !await notificationOwnerMatches(db, source, 'botpress') : source.claimed_owner !== 'meta' || !await notificationOwnerMatches(db, source, 'meta')) || !validateNotificationSource(source)) return { outcome: 'not_authorized' };
   const deterministic = usesAccessTemplate(source);
   const narrative = deterministic ? undefined : input.narrative;
   const evidenceKey = `post-sale-evidence:${id}:${input.claim_token}:${sha256Hex(narrative ?? { template: 'access_v1' })}`;
@@ -344,19 +417,35 @@ export async function deliverNotification(id: string, input: { claim_token: stri
         : { authorized_egress: authorization }), backend_sha: backendReleaseSha() },
   }, db);
   // Transition before external I/O: a crash cannot silently send the credentials twice.
-  const sender = deps.sender ?? createManagedOutboundSender(db, source.botpress_conversation_id);
+  const sender = deps.sender ?? createManagedOutboundSender(db, source.botpress_conversation_id ?? undefined);
   let result;
   try {
     result = await sender({ workspaceId: source.workspace_id, contactId: source.contact_id,
       conversationId: source.conversation_id, text, authorizedEgress: authorization,
+      ...(source.claimed_owner && source.claimed_route_revision ? { expectedWhatsAppRoute: { owner: source.claimed_owner, revision: Number(source.claimed_route_revision) } } : {}),
       idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional',
       ...(deterministic && source.student_was_created ? { auditRedactions: [templateConfig.initialPassword] } : {}) });
   } catch {
     return { outcome: 'ambiguous' };
   }
-  const status = result.outcome === 'sent' ? 'sent' : result.outcome === 'retryable' ? 'ambiguous' : 'dead_letter';
+  // A retryable transport outcome alone does not prove that WhatsApp refused
+  // the request. Only the sender's durable confirmed refusal permits a retry.
+  const [confirmedRetry] = result.outcome === 'retryable' ? await db<Array<{ confirmed_refusal: boolean }>>`
+    SELECT confirmed_refusal FROM studyx_private.whatsapp_async_dispatches
+    WHERE workspace_id=${source.workspace_id}::uuid AND contact_id=${source.contact_id}::uuid
+      AND idempotency_key=${`post-sale:${source.payment_id}:${source.kind}`}
+      AND confirmed_refusal=true AND request_count>0 AND request_count<3
+      AND retry_available_at IS NOT NULL AND result IS NULL` : [];
+  const held = result.outcome === 'rejected_by_policy';
+  const status = result.outcome === 'sent' ? 'sent' : confirmedRetry ? 'pending'
+    : result.outcome === 'retryable' ? 'ambiguous' : held ? 'pending' : 'dead_letter';
   await db`UPDATE post_sale_notifications SET status = ${status}, provider_message_id = ${result.providerMessageId},
-    sent_at = CASE WHEN ${status} = 'sent' THEN now() ELSE NULL END, last_error_code = ${result.reason}, lease_until = NULL
+    sent_at = CASE WHEN ${status} = 'sent' THEN now() ELSE NULL END, last_error_code = ${result.reason}, lease_until = NULL,
+    dispatch_attempts = CASE WHEN ${held} THEN greatest(dispatch_attempts-1,0) ELSE dispatch_attempts END,
+    available_at = CASE WHEN ${!!confirmedRetry} THEN (SELECT retry_available_at FROM studyx_private.whatsapp_async_dispatches
+      WHERE workspace_id=${source.workspace_id}::uuid AND contact_id=${source.contact_id}::uuid
+        AND idempotency_key=${`post-sale:${source.payment_id}:${source.kind}`})
+      WHEN ${held} THEN now() + interval '30 seconds' ELSE available_at END
     WHERE id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid`;
   if (status === 'sent') await dispatchNotifications(source.payment_id, deps);
   return { outcome: status };

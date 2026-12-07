@@ -1,50 +1,16 @@
 import { claimConfiguredBatch } from '@/features/orchestration/application/claim-configured-batch'
 
-
-
-
 import { NextRequest, NextResponse } from 'next/server'
 
 import { z } from 'zod'
 
 import { BatchFactsMissingError } from '@/features/orchestration/application/claim-batch'
 
-
-
-import { businessContextStore } from '@/features/orchestration/adapters/postgres-business-context'
-
-
-
-
-import { buildBusinessContextView, buildCatalogIndexView } from '@/features/orchestration/domain/business-context'
-
 import { loadAgentACommercialConfig } from '@/lib/config'
 
 import { logger } from '@/lib/observability/structured-log'
 
 import { counter } from '@/lib/observability/counters'
-
-
-/**
- * The workspace is fixed by deployment configuration. Commercial automation
- * must not claim a turn without its complete configured source of truth.
- */
-function businessContextLoader(workspaceSlug: string) {
-  return {
-    async load() {
-      const raw = await businessContextStore.loadBusinessContext(workspaceSlug);
-      return raw ? buildBusinessContextView(raw) : null;
-    },
-    async loadCompleteIndex() {
-      const raw = await businessContextStore.loadCompleteIndex(workspaceSlug);
-      return raw ? buildCatalogIndexView(raw) : null;
-    },
-    async loadByCode(code: string) {
-      const raw = await businessContextStore.loadByCode(workspaceSlug, code);
-      return raw ? buildBusinessContextView(raw) : null;
-    },
-  };
-}
 
 type UnclaimedCounter =
   | 'batch_claim_waiting'
@@ -108,9 +74,8 @@ export async function POST(
     );
   }
 
-  let workspaceSlug: string;
   try {
-    workspaceSlug = loadAgentACommercialConfig().workspaceSlug;
+    loadAgentACommercialConfig();
   } catch (error) {
     const code = error instanceof Error ? error.message : 'AGENT_A_CONFIGURATION_INVALID';
     logger.error({

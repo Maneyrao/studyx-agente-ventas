@@ -1,3 +1,4 @@
+import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { logger } from '@/lib/observability/structured-log';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
@@ -55,9 +56,10 @@ export async function sendChatFollowups(deps: {
         idempotencyKey: `agent-a-chat-followup:${row.id}`, text, authorizedEgress,
         preferredChannel: 'whatsapp', purpose: 'conversational',
       });
+      if (isWhatsAppOperationalHold(result.reason)) { counts.retryable += 1; return; }
       const deliveryId = result.outcome === 'sent' && result.channel === 'whatsapp' ? result.deliveryId : null;
       if (result.outcome === 'retryable' && result.reason
-        && /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|DELIVERY_(?:IN_PROGRESS|LEASE_NOT_ACQUIRED))$/u.test(result.reason)) {
+        && /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|WHATSAPP_(?:429|4|80007|130429|131056|131048)|CONFIRMED_RETRY_PENDING|DELIVERY_(?:IN_PROGRESS|LEASE_NOT_ACQUIRED))$/u.test(result.reason)) {
         counts.retryable += 1;
         return;
       }

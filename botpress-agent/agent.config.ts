@@ -102,7 +102,7 @@ export default defineConfig({
     },
     studyxPostSale: {
       description: "Verified payment/enrollment follow-up, claimed from StudyX backend.",
-      schema: z.object({ notification_id: z.string().uuid() }),
+      schema: z.object({ notification_id: z.string().uuid(), dispatch_token: z.string().uuid().optional() }),
     },
   },
 

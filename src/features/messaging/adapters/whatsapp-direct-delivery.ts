@@ -9,7 +9,7 @@ import { loadMessagingChannelsConfig } from '@/lib/config';
 import { evaluateSendEligibility } from '../domain/eligibility';
 import { ConfirmedChannelError, type WhatsAppMediaChannel } from '../ports/message-channel';
 import type { WhatsAppScope, WhatsAppRouteStore } from '../ports/whatsapp-route';
-import { PostgresWhatsAppRouteStore } from './postgres-whatsapp-route-store';
+import { PostgresWhatsAppRouteStore, isWhatsAppNumberBusyForOtherContact } from './postgres-whatsapp-route-store';
 import { PostgresChannelIdentityStore } from './postgres-channel-identity-store';
 import { WhatsAppCloudChannel } from './whatsapp-cloud.channel';
 
@@ -104,7 +104,7 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
       if (existing.accepted_at) {
         await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: part.id, trace_id: i.traceId, delivery_attempt: part.attempt,
           status: 'submitted_to_botpress', botpress_message_id: existing.provider_message_id, replayed: true, error_code: null });
-        await reconcileDirectWhatsAppReceipts(i.scope, { ...deps, db });
+        await reconcileDirectWhatsAppReceipts(i.scope, { ...deps, db }, undefined, { outboundId: part.id, attempt: part.attempt });
         await routes.release(i.scope, existing.route_token, 'confirmed');
       }
       results.push(outcome((await prior(db, part.id))!)); if (!existing.accepted_at) break; continue;
@@ -114,7 +114,12 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
     if ((i.deadlineAt ?? Infinity)-Date.now() < requiredMs + (results.length ? 1500 : 0)) { results.push(held('SEND_DEADLINE_PENDING')); break; }
     if (results.length) await (deps.sleep ?? (ms => new Promise(resolve => setTimeout(resolve, ms))))(1500);
     const reservation = await routes.reserveIntent(i.scope, 'meta', i.revision, {logicalKey:`part:${part.id}`,outboundId:part.id,attempt:part.attempt,traceId:i.traceId});
-    if (!reservation) { results.push(held('ROUTE_OWNER_OR_REVISION_CHANGED')); break; }
+    if (!reservation) {
+      const row = await loadPart(db, i, part);
+      const busy = row && await isWhatsAppNumberBusyForOtherContact(db, i.scope, 'meta', i.revision, row.contact_id,
+        {kind:'part',outboundId:part.id,attempt:part.attempt,traceId:i.traceId});
+      results.push(held(busy ? 'WHATSAPP_NUMBER_BUSY' : 'ROUTE_OWNER_OR_REVISION_CHANGED')); break;
+    }
     let disposition: 'confirmed' | 'not_sent' | 'uncertain' = 'not_sent';
     try {
       const row = await loadPart(db, i, part);
@@ -180,7 +185,7 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
       await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: part.id, trace_id: i.traceId, delivery_attempt: part.attempt,
         status: 'submitted_to_botpress', botpress_message_id: response.providerMessageId, replayed: false, error_code: null });
       disposition = 'confirmed';
-      await reconcileDirectWhatsAppReceipts(i.scope, { ...deps, db });
+      await reconcileDirectWhatsAppReceipts(i.scope, { ...deps, db }, undefined, { outboundId: part.id, attempt: part.attempt });
       results.push(outcome((await prior(db, part.id))!));
     } finally { await routes.release(i.scope, reservation.token, disposition); }
   }
@@ -191,13 +196,25 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
 export async function reconcileDirectWhatsAppReceipt(scope: WhatsAppScope, captureId: string, deps: DirectWhatsAppDeps = {}) {
   return reconcileDirectWhatsAppReceipts(scope, deps, captureId);
 }
-export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps: DirectWhatsAppDeps = {}, captureId?: string) {
+export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps: DirectWhatsAppDeps = {}, captureId?: string, currentAttempt?: {outboundId:string;attempt:number}) {
   const db = deps.db ?? sql;
-  const rows = await db<Attempt[]>`WITH evidence AS (
+  // Send-path reconciliation is one exact attempt. An explicit history sweep
+  // without a capture/attempt processes at most 100 recent accepted attempts.
+  const rows = await db<Attempt[]>`WITH candidates AS (
+    SELECT a.* FROM studyx_private.whatsapp_direct_attempts a
+    WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.waba_id=${scope.wabaId} AND a.phone_number_id=${scope.phoneNumberId}
+      AND a.accepted_at IS NOT NULL
+      AND (${currentAttempt?.outboundId ?? null}::uuid IS NULL OR (a.outbound_id=${currentAttempt?.outboundId ?? null}::uuid AND a.attempt=${currentAttempt?.attempt ?? null}))
+      AND (${captureId ?? null}::uuid IS NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_webhook_inbox capture
+        WHERE capture.id=${captureId ?? null}::uuid AND capture.kind='status' AND capture.workspace_id=a.workspace_id
+          AND capture.business_account_id=a.waba_id AND capture.phone_number_id=a.phone_number_id
+          AND capture.message_id=a.provider_message_id AND capture.payload->>'recipient_id'=regexp_replace(a.destination,'^\\+','')))
+    ORDER BY a.started_at DESC,a.outbound_id LIMIT 100
+  ), evidence AS (
     SELECT a.outbound_id,min(i.occurred_at) FILTER(WHERE i.status='sent') sent_at,
       min(i.occurred_at) FILTER(WHERE i.status='delivered') delivered_at,
       min(i.occurred_at) FILTER(WHERE i.status='read') read_at,min(i.occurred_at) FILTER(WHERE i.status='failed') failed_at
-    FROM studyx_private.whatsapp_direct_attempts a JOIN studyx_private.whatsapp_webhook_inbox i
+    FROM candidates a JOIN studyx_private.whatsapp_webhook_inbox i
       ON i.workspace_id=a.workspace_id AND i.business_account_id=a.waba_id AND i.phone_number_id=a.phone_number_id
       AND i.kind='status' AND i.message_id=a.provider_message_id
       AND (i.payload->>'recipient_id')=regexp_replace(a.destination,'^\\+','')

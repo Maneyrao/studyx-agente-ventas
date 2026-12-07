@@ -862,7 +862,8 @@ export const processInboundTurn = new Workflow({
       }
     }
     const turnResult = await runAgentATurn({ owned, input, state, configuration, secrets, step, journal,
-      timings, occurredAtMs, signal, client, workflow, execute, DecisionExit, ComposerExit,
+      timings, occurredAtMs, signal, client, workflow,
+      execute: request => execute(request as Parameters<typeof execute>[0]), DecisionExit, ComposerExit,
       commitDecisionUnobserved, captureContactProfile, planConversation, scheduleTurnRecovery,
       getOrCreateEvidenceWorkflow: (client, args) => getOrCreateEvidenceWorkflow(
         client as Parameters<typeof getOrCreateEvidenceWorkflow>[0],

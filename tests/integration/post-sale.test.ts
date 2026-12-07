@@ -1,7 +1,11 @@
+import Stripe from 'stripe';
+import { processStripeWebhook } from '@/features/payments/application/process-stripe-webhook';
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, it, expect } from 'vitest';
+import { afterAll, describe, it, expect, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { claimNotification, deliverNotification, dispatchNotifications, releaseNotification } from '@/features/fulfillment/post-sale/service';
+import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
+import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 import { runEnrollmentWorker } from '@/features/fulfillment/central-carga/worker';
 import { loadLatestPaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
@@ -9,7 +13,7 @@ const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
 afterAll(async () => db?.end());
 import { postSaleAccessTestConfig } from '../helpers/post-sale-config';
 const config = { accessTemplate: postSaleAccessTestConfig, enabled: true, environment: 'test' as const, paidAfter: new Date('2026-10-09T00:00:00Z') };
-async function fixture(environment = 'test', options: { bonus?: boolean } = {}) {
+async function fixture(environment = 'test', options: { bonus?: boolean; rawStripe?: boolean } = {}) {
   const suffix = randomUUID();
   const [w] = await db!`INSERT INTO workspaces(slug,display_name) VALUES (${suffix}, 'StudyX') RETURNING id`;
   const [c] = await db!`INSERT INTO contacts(phone,status,channel_origin,name,email)
@@ -41,16 +45,201 @@ async function fixture(environment = 'test', options: { bonus?: boolean } = {}) 
     await db!`UPDATE payments SET status='creating_checkout' WHERE id=${p.id}`;
     await db!`UPDATE payments SET status='pending' WHERE id=${p.id}`;
   }
-  await db!`UPDATE payments SET status='paid',paid_at=now() WHERE id=${p.id}`;
-  await db!`INSERT INTO fulfillment_jobs(payment_id,workspace_id) VALUES (${p.id},${w.id})`;
+  let replayStripe: (()=>Promise<unknown>) | undefined;
+  if(options.rawStripe) {
+    const stripe=new Stripe('sk_test_dummy_key_never_used_for_network');const secret='whsec_test_secret_for_vitest';
+    const payload=JSON.stringify({id:`evt_${suffix.replaceAll('-','')}`,object:'event',livemode:false,type:'checkout.session.completed',created:Math.floor(Date.now()/1000),
+      data:{object:{object:'checkout.session',id:`cs_test_${suffix}`,mode:'payment',payment_status:'paid',amount_total:36000,currency:'usd',
+        metadata:{payment_id:p.id,workspace_id:w.id,offering_id:o.id}}}});
+    const signature=stripe.webhooks.generateTestHeaderString({payload,secret});
+    replayStripe=()=>processStripeWebhook(payload,signature,{db:db!,stripe,webhookSecret:secret,expectedEnvironment:'test'});
+    expect(await replayStripe()).toMatchObject({status:200,body:{outcome:'applied'}});
+  } else {
+    await db!`UPDATE payments SET status='paid',paid_at=now() WHERE id=${p.id}`;
+    await db!`INSERT INTO fulfillment_jobs(payment_id,workspace_id) VALUES (${p.id},${w.id})`;
+  }
   const [n] = await db!`SELECT id FROM post_sale_notifications WHERE payment_id=${p.id} AND kind='payment_received'`;
-  return { paymentId: p.id as string, notificationId:n.id as string, botpressId:suffix,
-    workspaceSlug:suffix,contactId:c.id as string,
+  return { replayStripe,paymentId: p.id as string, notificationId:n.id as string, botpressId:suffix,
+    workspaceSlug:suffix,workspaceId:w.id as string,conversationId:v.id as string,threadId:t.id as string,contactId:c.id as string,
     bonusCode: bonus?.code ?? null, bonusName: bonus?.display_name ?? null };
 }
 const eventFetch = (async () => new Response(JSON.stringify({event:{id:'event-confirmed'}}),{status:201})) as typeof fetch;
 const deps = () => ({ db: db!, config, fetchImpl: eventFetch });
 run('post-sale payment / central / Agent A pipeline', () => {
+  async function own(f: Awaited<ReturnType<typeof fixture>>, owner: 'meta'|'botpress' = 'meta') {
+    const scope={workspaceId:f.workspaceId,wabaId:'101',phoneNumberId:'202'};
+    await new PostgresWhatsAppRouteStore(db!).create(scope,owner);
+    await db!`INSERT INTO studyx_private.whatsapp_scoped_identities(workspace_id,waba_id,phone_number_id,sender_id,contact_id,canonical_thread_id)
+      VALUES(${scope.workspaceId},${scope.wabaId},${scope.phoneNumberId},'5491100000000',${f.contactId},${f.threadId})`;
+    return scope;
+  }
+  it.each([{created:true,partial:false},{created:false,partial:false},{created:false,partial:true}])(
+    'delivers direct verified paid+bonus access without Botpress ID ($created / $partial)', async ({created,partial}) => {
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try {
+      const f=await fixture('test',{bonus:true,rawStripe:true});await own(f);
+      await db!`UPDATE channel_threads SET metadata='{}'::jsonb WHERE id=${f.threadId}`;
+      if(partial) await db!`UPDATE fulfillment_jobs SET max_attempts=1 WHERE payment_id=${f.paymentId}`;
+      let centralRequests=0;
+      const centralFetch=(async()=>{centralRequests++;return new Response(JSON.stringify({payment_id:f.paymentId,
+        enrollment_id:'enrolled-direct',student_id:'student-direct',enrollment_status:created?'active':'already_enrolled',student_was_created:created,
+        supports_partial_recovery:true,access:{login_email:'ana@example.com',welcome_sent:false},
+        bonus_enrollments:[{offering_code:f.bonusCode,enrollment_status:partial?'failed':'active'}]}),{status:200});}) as typeof fetch;
+      const workerDeps={sql:db!,fetchImpl:centralFetch,config:{enabled:true,baseUrl:'https://central.test',signingSecret:'synthetic-secret-long',
+        environment:'test' as const,paidAfter:config.paidAfter,allowSandboxContacts:true}};
+      await runEnrollmentWorker({scoped:true,payment_id:f.paymentId,limit:1},workerDeps);
+      const messages:string[]=[];const event=vi.fn(eventFetch);
+      const d={...deps(),fetchImpl:event,sender:async(input:{text:string;expectedWhatsAppRoute?:unknown})=>{
+        expect(input.expectedWhatsAppRoute).toEqual({owner:'meta',revision:1});messages.push(input.text);
+        return {outcome:'sent' as const,channel:'whatsapp' as const,providerMessageId:'direct-access',deliveryId:null,reason:null};}};
+      expect(await dispatchNotifications(f.paymentId,d)).toEqual({dispatched:1});
+      expect(event).not.toHaveBeenCalled();expect(messages).toHaveLength(1);
+      expect(messages[0]).toContain('CURSO PRINCIPAL: Curso Prueba');
+      expect(messages[0].includes(`CURSO BONIFICADO: ${f.bonusName}`)).toBe(!partial);
+      expect(messages[0].includes(postSaleAccessTestConfig.initialPassword)).toBe(created);
+      if(partial) expect(messages[0]).toContain(`El equipo está terminando de habilitar ${f.bonusName}`);
+      if(!created) expect(messages[0]).toContain('usuario y contraseña de siempre');
+      // Replaying the exact signed raw Stripe event cannot re-enroll or reserve another notice.
+      expect(await f.replayStripe!()).toMatchObject({status:200,body:{outcome:'duplicate'}});
+      expect(await db!`SELECT id FROM payment_events WHERE payment_id=${f.paymentId}`).toHaveLength(1);
+      expect(await db!`SELECT id FROM fulfillment_jobs WHERE payment_id=${f.paymentId}`).toHaveLength(1);
+      expect(await db!`SELECT payment_id FROM payment_bonus_offerings WHERE payment_id=${f.paymentId}`).toHaveLength(1);
+      await runEnrollmentWorker({scoped:true,payment_id:f.paymentId,limit:1},workerDeps);
+      expect(centralRequests).toBe(1);expect(await dispatchNotifications(f.paymentId,d)).toEqual({dispatched:0});
+      const records=await db!`SELECT prepared_narrative FROM post_sale_notifications WHERE payment_id=${f.paymentId}`;
+      expect(JSON.stringify(records)).not.toContain(postSaleAccessTestConfig.initialPassword);
+    } finally {vi.unstubAllEnvs();}
+  });
+  it('holds Meta ownership with the direct flag off and never falls back to a Botpress event',async()=>{
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false');
+    try {
+      const f=await fixture();await own(f);
+      const fetchImpl=vi.fn(eventFetch);const sender=vi.fn();
+      expect(await dispatchNotifications(f.paymentId,{...deps(),fetchImpl,sender})).toEqual({dispatched:0});
+      expect(fetchImpl).not.toHaveBeenCalled();expect(sender).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
+  it('persists safe direct narrative across held retries and excludes past access credentials from model history',async()=>{
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try {
+      const f=await fixture();await own(f);
+      await db!`INSERT INTO messages(conversation_id,contact_id,direction,content,metadata)
+        VALUES(${f.conversationId},${f.contactId},'outbound',${`Access ${postSaleAccessTestConfig.initialPassword}`},
+          ${db!.json({idempotency_key:'post-sale:old-payment:access_ready'})})`;
+      const generateNarrative=vi.fn(async(claim: {history:Array<{content:string}>})=>{
+        expect(claim.history).toEqual([]);return {narrative:{intro:'Recibimos tu pago. Estoy preparando tu acceso.',suggestion:''},usedFallback:false,events:[]};
+      });
+      let attempts=0;const texts:string[]=[];
+      const d={...deps(),generateNarrative,sender:async(input:{text:string})=>{
+        texts.push(input.text);attempts++;
+        return {outcome:attempts===1?'rejected_by_policy' as const:'sent' as const,channel:'whatsapp' as const,
+          providerMessageId:attempts===1?null:'prepared-sent',deliveryId:null,reason:attempts===1?'WHATSAPP_ROUTE_STALE_OR_IN_FLIGHT':null};
+      }};
+      await dispatchNotifications(f.paymentId,d);
+      expect((await db!`SELECT status FROM post_sale_notifications WHERE id=${f.notificationId}`)[0].status).toBe('pending');
+      await db!`UPDATE post_sale_notifications SET available_at=now() WHERE id=${f.notificationId}`;
+      await dispatchNotifications(f.paymentId,d);
+      expect(generateNarrative).toHaveBeenCalledTimes(1);expect(texts).toHaveLength(2);expect(texts[0]).toBe(texts[1]);
+    }finally{vi.unstubAllEnvs();}
+  });
+  it.each([true,false])('real managed sender retries only durable confirmed Graph refusal (%s)',async(confirmed)=>{
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');vi.stubEnv('WHATSAPP_CLOUD_ACCESS_TOKEN','intercepted-meta');
+    vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID','202');vi.stubEnv('WHATSAPP_CLOUD_GRAPH_API_VERSION','v23.0');
+    try {
+      const f=await fixture('test',{bonus:true});const scope=await own(f);
+      await db!`UPDATE channel_threads SET metadata='{}'::jsonb WHERE id=${f.threadId}`;
+      await db!`INSERT INTO contact_channel_permissions(contact_id,channel,consent_status) VALUES(${f.contactId},'whatsapp','granted')`;
+      await captureWhatsAppWebhookBatch(f.workspaceSlug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
+        {kind:'message',message_id:`wamid.${randomUUID()}`,status:'',occurred_at:new Date().toISOString(),payload:{message:{from:'5491100000000',type:'text',text:{body:'Hola'}}}}],db!);
+      const central=vi.fn(async()=>Response.json({payment_id:f.paymentId,enrollment_id:'retry-enrollment',student_id:'retry-student',
+        enrollment_status:'active',student_was_created:true,access:{login_email:'ana@example.com',welcome_sent:false},
+        bonus_enrollments:[{offering_code:f.bonusCode,enrollment_status:'active'}]},{status:201}));
+      const workerDeps={sql:db!,fetchImpl:central as typeof fetch,config:{enabled:true,baseUrl:'https://central.test',signingSecret:'synthetic-secret-long',environment:'test' as const,paidAfter:config.paidAfter,allowSandboxContacts:true}};
+      await runEnrollmentWorker({scoped:true,payment_id:f.paymentId,limit:1},workerDeps);
+      const request=vi.fn<typeof fetch>().mockImplementationOnce(async()=>{
+        if(!confirmed) throw new Error('socket lost');return Response.json({error:{code:130429}},{status:429});
+      }).mockImplementation(async()=>Response.json({messages:[{id:`wamid.post-sale-retried-${f.paymentId}`}]}));vi.stubGlobal('fetch',request);
+      const deliveryDeps={...deps()};
+      await dispatchNotifications(f.paymentId,deliveryDeps);
+      const [first]=await db!`SELECT status,available_at,dispatch_attempts FROM post_sale_notifications WHERE payment_id=${f.paymentId} AND kind='access_ready'`;
+      const key=`post-sale:${f.paymentId}:access_ready`;
+      const [durable]=await db!`SELECT confirmed_refusal,retry_available_at,request_count FROM studyx_private.whatsapp_async_dispatches WHERE idempotency_key=${key}`;
+      expect(request).toHaveBeenCalledTimes(1);expect(durable.confirmed_refusal).toBe(confirmed);
+      expect(first.status).toBe(confirmed?'pending':'ambiguous');
+      if(confirmed) {
+        expect(first.available_at.getTime()).toBe(durable.retry_available_at.getTime());
+        const [deadline]=await db!`SELECT n.available_at=d.retry_available_at AS exact_match FROM post_sale_notifications n
+          JOIN studyx_private.whatsapp_async_dispatches d ON d.idempotency_key=${key}
+          WHERE n.payment_id=${f.paymentId} AND n.kind='access_ready'`;
+        expect(deadline.exact_match).toBe(true);
+        expect(await dispatchNotifications(f.paymentId,deliveryDeps)).toEqual({dispatched:0});
+        await db!`UPDATE studyx_private.whatsapp_async_dispatches SET retry_available_at=now()-interval '1 second' WHERE idempotency_key=${key}`;
+        await db!`UPDATE post_sale_notifications SET available_at=now()-interval '1 second' WHERE payment_id=${f.paymentId} AND kind='access_ready'`;
+        expect(await dispatchNotifications(f.paymentId,deliveryDeps)).toEqual({dispatched:1});
+        expect(request).toHaveBeenCalledTimes(2);
+        const requests=request.mock.calls.map(([,init])=>JSON.parse(String(init?.body)));
+        expect(requests[0].text.body).toBe(requests[1].text.body);
+        expect(requests[1].text.body).toContain(postSaleAccessTestConfig.initialPassword);
+        expect((await db!`SELECT status FROM post_sale_notifications WHERE payment_id=${f.paymentId} AND kind='access_ready'`)[0].status).toBe('sent');
+      } else {
+        expect(await dispatchNotifications(f.paymentId,deliveryDeps)).toEqual({dispatched:0});
+        expect(request).toHaveBeenCalledTimes(1);
+      }
+      await runEnrollmentWorker({scoped:true,payment_id:f.paymentId,limit:1},workerDeps);
+      expect(central).toHaveBeenCalledTimes(1);
+      expect(await db!`SELECT id FROM central_enrollments WHERE payment_id=${f.paymentId}`).toHaveLength(1);
+      expect(await db!`SELECT offering_code FROM central_bonus_enrollment_items WHERE payment_id=${f.paymentId}`).toHaveLength(1);
+    }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();}
+  });
+  it('holds an uncertain direct access delivery after enrollment without repeating Central or credentials',async()=>{
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try {
+      const f=await fixture();await own(f);
+      const central=vi.fn(async()=>new Response(JSON.stringify({payment_id:f.paymentId,enrollment_id:'failed-send-enrollment',student_id:'failed-send-student',
+        enrollment_status:'active',student_was_created:true,access:{login_email:'ana@example.com',welcome_sent:false}}),{status:201}));
+      const workerDeps={sql:db!,fetchImpl:central as typeof fetch,config:{enabled:true,baseUrl:'https://central.test',signingSecret:'synthetic-secret-long',environment:'test' as const,paidAfter:config.paidAfter,allowSandboxContacts:true}};
+      await runEnrollmentWorker({scoped:true,payment_id:f.paymentId,limit:1},workerDeps);
+      const sender=vi.fn(async()=>{throw new Error('connection lost after request');});
+      await dispatchNotifications(f.paymentId,{...deps(),sender});
+      await runEnrollmentWorker({scoped:true,payment_id:f.paymentId,limit:1},workerDeps);
+      expect(await dispatchNotifications(f.paymentId,{...deps(),sender})).toEqual({dispatched:0});
+      expect(sender).toHaveBeenCalledTimes(1);expect(central).toHaveBeenCalledTimes(1);
+      expect((await db!`SELECT status FROM post_sale_notifications WHERE payment_id=${f.paymentId} AND kind='access_ready'`)[0].status).toBe('ambiguous');
+      expect(await db!`SELECT id FROM central_enrollments WHERE payment_id=${f.paymentId}`).toHaveLength(1);
+    }finally{vi.unstubAllEnvs();}
+  });
+  it('fences a stale Botpress dispatch token even after returning to the same owner and chat',async()=>{
+    process.env.BOTPRESS_MANAGED_EGRESS_TOKEN='synthetic';process.env.BOTPRESS_MANAGED_EGRESS_BOT_ID='bot-test';
+    const f=await fixture();const scope=await own(f,'botpress');
+    const events:Array<{payload:{dispatch_token:string}}>=[];
+    const fetchImpl=vi.fn(async(_url:unknown,input?:RequestInit)=>{events.push(JSON.parse(String(input?.body)));return eventFetch(_url as string,input);});
+    await dispatchNotifications(f.paymentId,{...deps(),fetchImpl});
+    const oldToken=events[0].payload.dispatch_token;
+    expect(await claimNotification(f.notificationId,f.botpressId,deps())).toEqual({claimed:false});
+    await new PostgresWhatsAppRouteStore(db!).changeOwner(scope,1,'meta');
+    await new PostgresWhatsAppRouteStore(db!).changeOwner(scope,2,'botpress');
+    await db!`UPDATE post_sale_notifications SET lease_until=now()-interval '1 second',available_at=now() WHERE id=${f.notificationId}`;
+    await dispatchNotifications(f.paymentId,{...deps(),fetchImpl});
+    const newToken=events[1].payload.dispatch_token;expect(newToken).not.toBe(oldToken);
+    expect(await claimNotification(f.notificationId,f.botpressId,deps(),oldToken)).toEqual({claimed:false});
+    expect(await claimNotification(f.notificationId,f.botpressId,deps(),newToken)).toMatchObject({claimed:true});
+  });
+  it('rejects a late Botpress claim and delivery after owner/revision changed',async()=>{
+    process.env.BOTPRESS_MANAGED_EGRESS_TOKEN='synthetic';process.env.BOTPRESS_MANAGED_EGRESS_BOT_ID='bot-test';
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try{
+      const f=await fixture();const scope=await own(f,'botpress');
+      await dispatchNotifications(f.paymentId,deps());
+      const [dispatch]=await db!`SELECT claim_token FROM post_sale_notifications WHERE id=${f.notificationId}`;
+      const claim=await claimNotification(f.notificationId,f.botpressId,deps(),dispatch.claim_token);if(!claim.claimed) throw new Error('claim');
+      await new PostgresWhatsAppRouteStore(db!).changeOwner(scope,1,'meta');
+      expect(await claimNotification(f.notificationId,f.botpressId,deps())).toEqual({claimed:false});
+      const sender=vi.fn();
+      expect(await deliverNotification(f.notificationId,{claim_token:claim.claim_token,botpress_conversation_id:f.botpressId,
+        narrative:{intro:'Recibimos tu pago.',suggestion:''}},{...deps(),sender})).toEqual({outcome:'not_authorized'});
+      expect(sender).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
   it('dispatches access-delayed for a partial bonus despite an active paid enrollment', async () => {
     process.env.BOTPRESS_MANAGED_EGRESS_TOKEN='synthetic'; process.env.BOTPRESS_MANAGED_EGRESS_BOT_ID='bot-test';
     const f=await fixture('test',{bonus:true});

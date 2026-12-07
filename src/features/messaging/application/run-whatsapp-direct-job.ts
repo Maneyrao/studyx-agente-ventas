@@ -10,7 +10,7 @@ export interface DirectJobPorts {
   claim(job: WhatsAppInboxJob, batchId: string): Promise<{ outcome: string; retry_after_ms?: number } | ClaimedTurn>;
   run(job: WhatsAppInboxJob, claimed: ClaimedTurn): Promise<DirectConfirmedTurn | null>;
   deliver(job: WhatsAppInboxJob, confirmed: DirectConfirmedTurn): Promise<WhatsAppInboxProcessResult>;
-  receipt(job: WhatsAppInboxJob): Promise<void>;
+  receipt(job: WhatsAppInboxJob): Promise<void | WhatsAppInboxProcessResult>;
   typing?(job: WhatsAppInboxJob): Promise<() => void>;
 }
 
@@ -18,9 +18,10 @@ export interface DirectJobPorts {
 export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppInboxProcessors {
   return {
     async processCapture(job) {
-      if (!await ports.owns(job)) return { outcome: 'held' };
-      const stopTyping = await ports.typing?.(job);
+      let stopTyping: (() => void) | undefined;
       try {
+        if (!await ports.owns(job)) return { outcome: 'held' };
+        stopTyping = await ports.typing?.(job);
         const { batchId } = await ports.coalesce(job);
         const existing = await ports.confirmed(job, batchId);
         if (existing) return await ports.deliver(job, existing);
@@ -38,6 +39,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         const committed = await ports.run(job, claimed as ClaimedTurn);
         return committed ? await ports.deliver(job, committed) : { outcome: 'waiting', retryAfterMs: 2000 };
       } catch (error) {
+        if (error instanceof Error && error.message === 'WHATSAPP_DIRECT_CONFIGURATION_PENDING') return { outcome: 'waiting', retryAfterMs: 30_000 };
         if (error instanceof Error && (error.message === 'WHATSAPP_NEWER_INBOUND' || ('code' in error && error.code === 'WHATSAPP_NEWER_INBOUND'))) return { outcome: 'held' };
         if (error instanceof Error && error.message === 'WHATSAPP_JOB_DEADLINE') return { outcome: 'waiting', retryAfterMs: 1000 };
         throw error;
@@ -45,8 +47,12 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
     },
     async processStatus(job) {
       // A receipt is historical evidence, and remains valid after an owner change.
-      await ports.receipt(job);
-      return { outcome: 'done' };
+      try {
+        return await ports.receipt(job) ?? { outcome: 'done' };
+      } catch (error) {
+        if (error instanceof Error && error.message === 'WHATSAPP_DIRECT_CONFIGURATION_PENDING') return { outcome: 'waiting', retryAfterMs: 30_000 };
+        throw error;
+      }
     },
   };
 }
@@ -66,15 +72,16 @@ async function configuredPorts(): Promise<DirectJobPorts> {
   ]);
   const routes = new PostgresWhatsAppRouteStore(sql);
   const owns = async (job: WhatsAppInboxJob) => {
-    if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return false;
+    const route = await routes.resolve(job.scope);
+    if (route?.owner !== 'meta' || route.revision !== job.expectedRevision) return false;
+    if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') throw new Error('WHATSAPP_DIRECT_CONFIGURATION_PENDING');
     const readiness = directAgentAReadiness();
     if (readiness) {
       const { logger } = await import('@/lib/observability/structured-log');
       logger.warn({ event: 'whatsapp.direct.not_ready', reason: readiness });
-      return false;
+      throw new Error('WHATSAPP_DIRECT_CONFIGURATION_PENDING');
     }
-    const route = await routes.resolve(job.scope);
-    return route?.owner === 'meta' && route.revision === job.expectedRevision;
+    return true;
   };
   const confirmed: DirectJobPorts['confirmed'] = async (job, batchId) => {
     const s = job.scope;
@@ -161,7 +168,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       if (!await owns(job)) return { outcome: 'held', decisionId: turn.decisionId };
       const results = await delivery.sendAuthorizedWhatsAppParts({ scope: job.scope, revision: job.expectedRevision,
         traceId: turn.traceId, parts: turn.parts, deadlineAt: job.deadlineAt });
-      if (results.some(result => result.reason === 'SEND_DEADLINE_PENDING')) {
+      if (results.some(result => result.reason === 'SEND_DEADLINE_PENDING' || result.reason === 'WHATSAPP_NUMBER_BUSY')) {
         return { outcome: 'waiting', retryAfterMs: 1000, decisionId: turn.decisionId };
       }
       if (results.some(result => result.outcome === 'held' || result.outcome === 'uncertain')) {
@@ -171,28 +178,20 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       if (turn.callId && turn.parts.length > 0 && results.length === turn.parts.length
         && results.every(result => result.outcome === 'delivered' || result.outcome === 'read')) {
         const { dispatchAcknowledgedDirectCall } = await import('./whatsapp-direct-turn-ports');
-        await dispatchAcknowledgedDirectCall(turn.callId, turn.traceId, { scope: job.scope, revision: job.expectedRevision });
+        const call = await dispatchAcknowledgedDirectCall(turn.callId, turn.traceId, { scope: job.scope, revision: job.expectedRevision });
+        if (call.retryAfterMs) return { outcome: 'waiting', retryAfterMs: call.retryAfterMs, decisionId: turn.decisionId };
       }
       return { outcome: 'done', decisionId: turn.decisionId };
     },
     async receipt(job) {
       await delivery.reconcileDirectWhatsAppReceipt(job.scope, job.captureId);
       const s = job.scope;
-      const pending = await sql<Array<{ call_id: string; trace_id: string }>>`SELECT cs.id AS call_id,ad.trace_id
-        FROM call_sessions cs JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id
-        JOIN messages origin ON origin.id=ad.turn_id JOIN conversations c ON c.id=origin.conversation_id
-        JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
-          AND si.contact_id=c.contact_id AND si.workspace_id=${s.workspaceId}::uuid
-          AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
-        WHERE EXISTS(SELECT 1 FROM agent_decision_outbound_parts p WHERE p.decision_id=ad.id)
-          AND NOT EXISTS(SELECT 1 FROM agent_decision_outbound_parts p
-            LEFT JOIN outbound_deliveries od ON od.message_id=p.message_id
-            WHERE p.decision_id=ad.id AND od.state IS DISTINCT FROM 'delivered')
-          AND cs.status='requested'`;
-      if (pending.length && await owns(job)) {
-        const { dispatchAcknowledgedDirectCall } = await import('./whatsapp-direct-turn-ports');
-        for (const call of pending) await dispatchAcknowledgedDirectCall(call.call_id, call.trace_id, { scope: job.scope, revision: job.expectedRevision });
+      if (await owns(job)) {
+        const { resumeAcknowledgedDirectCalls } = await import('./whatsapp-direct-call-dispatch');
+        return resumeAcknowledgedDirectCalls({ scope: s, revision: job.expectedRevision }, { captureId: job.captureId });
       }
+      return { outcome: 'done' };
+
     },
   };
 }

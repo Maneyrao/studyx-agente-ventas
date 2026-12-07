@@ -70,3 +70,26 @@ describe('direct technical readiness', () => {
     expect(directAgentAReadiness({ ...configured, AGENT_A_BRAIN_V1_SHADOW: 'true' })).toBe('DIRECT_AUTHORITATIVE_BRAIN_REQUIRED');
   });
 });
+
+describe('receipt dispatch continuation', () => {
+  it('keeps a receipt pending when an acknowledged call is waiting for a temporary route reservation', async () => {
+    const { ports } = fixture();
+    ports.receipt = vi.fn().mockResolvedValue({ outcome: 'waiting', retryAfterMs: 1000 });
+    expect(await createDirectWhatsAppProcessors(ports).processStatus(job)).toEqual({ outcome: 'waiting', retryAfterMs: 1000 });
+  });
+});
+
+
+describe('recoverable direct configuration holds', () => {
+  it('keeps capture work pending before claim or model when the same owner is temporarily unavailable', async () => {
+    const { ports, processors } = fixture();
+    vi.mocked(ports.owns).mockRejectedValue(new Error('WHATSAPP_DIRECT_CONFIGURATION_PENDING'));
+    expect(await processors.processCapture(job)).toEqual({ outcome: 'waiting', retryAfterMs: 30_000 });
+    expect(ports.claim).not.toHaveBeenCalled(); expect(ports.run).not.toHaveBeenCalled();
+  });
+  it('keeps a reconciled receipt pending when direct settings change before dispatch', async () => {
+    const { ports, processors } = fixture();
+    vi.mocked(ports.receipt).mockRejectedValue(new Error('WHATSAPP_DIRECT_CONFIGURATION_PENDING'));
+    expect(await processors.processStatus(job)).toEqual({ outcome: 'waiting', retryAfterMs: 30_000 });
+  });
+});

@@ -14,6 +14,7 @@ import { AuthorizedEgressContentAuthorizer } from './authorized-egress-content-a
 import { BotpressManagedChannel } from './botpress-managed.channel';
 import { BotpressManagedIdentityStore } from './botpress-managed-identity-store';
 import { PostgresChannelIdentityStore } from './postgres-channel-identity-store';
+import { MetaAppointmentTemplateChannel } from './meta-appointment-template.channel';
 import { WhatsAppCloudChannel } from './whatsapp-cloud.channel';
 import { TelegramMessageChannel } from './telegram-message.channel';
 import { TelegramBotApiClient } from '@/features/calls/adapters/telegram-bot-api.client';
@@ -91,17 +92,29 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
   return async input => {
     if (input.preferredChannel === 'telegram') return legacySender(input);
     const owned = await resolveOwnedWhatsAppRoute(db, input);
+    // Durable schedule ownership survives provider events and recovery. Never reassign at send time.
+    if (/^(?:call-appointment:|agent-a-chat-followup:|course-bonus-followup:|post-call:)/u.test(input.idempotencyKey)) {
+      const [job] = await db<Array<{ route: { owner: string; revision?: number } | null }>>`
+        SELECT studyx_private.scheduled_whatsapp_route(${input.idempotencyKey}) AS route`;
+      if (job?.route && (job.route.owner === 'legacy' ? !!owned
+        : !owned || owned === 'hold' || job.route.owner !== owned.owner || Number(job.route.revision) !== owned.revision))
+        return ownedRouteHold('WHATSAPP_SCHEDULE_OWNER_CHANGED');
+    }
+    if (input.expectedWhatsAppRoute && (!owned || owned === 'hold' || owned.owner !== input.expectedWhatsAppRoute.owner
+      || owned.revision !== input.expectedWhatsAppRoute.revision)) return ownedRouteHold('WHATSAPP_SCHEDULE_OWNER_CHANGED');
     if (!owned) return legacySender(input);
     if (owned === 'hold') return ownedRouteHold('WHATSAPP_MIGRATED_SCOPE_UNAVAILABLE');
     // Resolve provider from conversation owner even when both credentials are configured.
-    if (appointmentTemplate && owned.owner === 'meta') return ownedRouteHold('META_APPROVED_TEMPLATE_UNAVAILABLE');
     let ownedChannel: MessageChannel | undefined;
     if (owned.owner === 'meta') {
       if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return ownedRouteHold('DIRECT_DISABLED');
       const direct = loadMessagingChannelsConfig().whatsapp;
       if (!direct || direct.phoneNumberId !== owned.scope.phoneNumberId) return ownedRouteHold('META_SCOPE_NOT_CONFIGURED');
-      ownedChannel = new WhatsAppCloudChannel({ ...direct, timeoutMs: direct.requestTimeoutMs,
-        integrationId: `${owned.scope.wabaId}:${owned.scope.phoneNumberId}` });
+      if (appointmentTemplate && (process.env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID?.trim() !== owned.scope.wabaId
+        || appointmentTemplate.botPhoneNumberId !== owned.scope.phoneNumberId)) return ownedRouteHold('META_TEMPLATE_SCOPE_MISMATCH');
+      const config = { ...direct, timeoutMs: direct.requestTimeoutMs, integrationId: `${owned.scope.wabaId}:${owned.scope.phoneNumberId}` };
+      ownedChannel = appointmentTemplate ? new MetaAppointmentTemplateChannel(config, { ...appointmentTemplate, destination: owned.senderId })
+        : new WhatsAppCloudChannel(config);
     } else if (owned.owner === 'botpress' && botpress && channels.whatsapp?.provider === 'botpress') ownedChannel = channels.whatsapp;
     if (!ownedChannel) return ownedRouteHold('WHATSAPP_OWNER_NOT_CONFIGURED');
     if (pinnedDestination && ![owned.senderId, '+' + owned.senderId, owned.destination].includes(pinnedDestination))

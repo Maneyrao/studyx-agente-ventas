@@ -1,21 +1,52 @@
+import { after } from 'next/server';
+import { callAppointmentsEnabled } from '@/features/calls/domain/call-appointments';
+import { loadWhatsAppAppointmentDeadline } from '@/features/calls/adapters/postgres-call-appointments';
+import { runPostCallFollowup } from '@/features/calls/application/post-call-followup';
+import { PostgresPostCallFollowupStore } from '@/features/calls/adapters/postgres-post-call-followup-store';
+import { createAgentAPostCallComposer } from '@/features/calls/adapters/agent-a-post-call-narrative';
+import { createManagedOutboundSender } from '../adapters/managed-outbound';
+import { logger } from '@/lib/observability/structured-log';
 import type postgres from 'postgres';
 import { sql } from '@/lib/db/orchestrator';
 import { dispatchCall, type DispatchCallResult } from '@/features/calls/application/dispatch-call';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
 import type { VoiceProvider } from '@/features/calls/ports/voice-provider';
 import { ownsWhatsAppTurnRoute, assertFreshWhatsAppInbound } from '../adapters/whatsapp-turn-ownership';
-import { PostgresWhatsAppRouteStore } from '../adapters/postgres-whatsapp-route-store';
+import { PostgresWhatsAppRouteStore, isWhatsAppNumberBusyForOtherContact } from '../adapters/postgres-whatsapp-route-store';
 import { PostgresChannelIdentityStore } from '../adapters/postgres-channel-identity-store';
 import { evaluateSendEligibility } from '../domain/eligibility';
 import type { WhatsAppScope, WhatsAppRouteReservation } from '../ports/whatsapp-route';
 
 type Ownership = { scope: WhatsAppScope; revision: number };
+export type DirectCallDispatchResult = DispatchCallResult & { retryAfterMs?: number };
 /** The optional store hook fences consent, freshness and route intent with the dispatch claim. */
 export async function dispatchAcknowledgedDirectCall(callId: string, traceId: string, ownership: Ownership,
-  deps: { db?: postgres.Sql; provider?: VoiceProvider } = {}): Promise<DispatchCallResult> {
+  deps: { db?: postgres.Sql; provider?: VoiceProvider } = {}): Promise<DirectCallDispatchResult> {
   const db = deps.db ?? sql;
   const { scope, revision } = ownership;
   const routes = new PostgresWhatsAppRouteStore(db);
+  // A prior physical call attempt is reconciled, never dialled again after a crash.
+  const [prior] = await db<Array<{ status: string; provider_call_id: string | null; route_token: string; phase: string;
+    lease_active: boolean }>>`SELECT cs.status,cs.provider_call_id,i.route_token,i.phase,
+      COALESCE(cs.dispatch_lease_until>now(),false) AS lease_active
+    FROM call_sessions cs JOIN studyx_private.whatsapp_send_intents i
+      ON i.logical_key='call:'||cs.id AND i.contact_id=cs.contact_id
+    JOIN conversations c ON c.id=cs.conversation_id AND c.contact_id=cs.contact_id
+    JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
+      AND si.contact_id=cs.contact_id AND si.workspace_id=i.workspace_id AND si.waba_id=i.waba_id AND si.phone_number_id=i.phone_number_id
+    WHERE cs.id=${callId}::uuid AND i.workspace_id=${scope.workspaceId}::uuid AND i.waba_id=${scope.wabaId}
+      AND i.phone_number_id=${scope.phoneNumberId} AND i.trace_id=${traceId}::uuid AND i.owner='meta'
+      AND (cs.workspace_id IS NULL OR cs.workspace_id=i.workspace_id) AND i.phase IN ('sending','uncertain')`;
+  if (prior?.provider_call_id) {
+    await routes.release(scope, prior.route_token, 'confirmed');
+    return { status: 'provider_accepted', providerCallId: prior.provider_call_id };
+  }
+  if (prior?.status === 'dispatching') {
+    if (prior.lease_active) return { status: 'busy', providerCallId: null, retryAfterMs: 60_000 };
+    await db`UPDATE call_sessions SET status='dispatch_ambiguous',error_code='DIRECT_DISPATCH_RECOVERY'
+      WHERE id=${callId}::uuid AND status='dispatching' AND dispatch_lease_until<=now()`;
+  }
+  let temporaryNumberBusy = false;
   const reservation: { value: WhatsAppRouteReservation | null } = { value: null };
   const store = new PostgresCallStore(db, {
     async beforeDispatchClaim(tx, row) {
@@ -37,7 +68,11 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
       const fenced = new PostgresWhatsAppRouteStore(tx);
       reservation.value = await fenced.reserveIntent(scope, 'meta', revision,
         { logicalKey: `call:${row.id}`, contactId: row.contact_id, traceId });
-      if (!reservation.value) return false;
+      if (!reservation.value) {
+        temporaryNumberBusy = await isWhatsAppNumberBusyForOtherContact(tx, scope, 'meta', revision, row.contact_id,
+          { kind: 'call', callId: row.id, traceId });
+        return false;
+      }
       if (!await fenced.markSending(scope, reservation.value.token)) throw new Error('CALL_ROUTE_INTENT_NOT_RESERVED');
       return true;
     },
@@ -55,7 +90,16 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
   };
   let disposition: 'confirmed' | 'not_sent' | 'uncertain' = 'not_sent';
   try {
-    const result = await dispatchCall({ callId, workerId: `whatsapp-direct:${traceId}` }, { store, provider });
+    const result = await dispatchCall({ callId, workerId: `whatsapp-direct:${traceId}` }, { store, provider, ...(callAppointmentsEnabled()
+      ? {loadWhatsAppAppointmentDeadline:(id:string)=>loadWhatsAppAppointmentDeadline(db,id)} : {}) });
+    if (result.status === 'failed') {
+      try { after(async()=>{
+        try { await runPostCallFollowup({trace_id:traceId,call_id:callId,grace_seconds:0},{
+          store:new PostgresPostCallFollowupStore(db),composeFollowup:createAgentAPostCallComposer(),
+          sendOutbound:createManagedOutboundSender(db),log:(event,fields)=>logger.info({event,...fields}),
+        }); } catch {logger.error({event:'calls.dispatch_followup.failed',call_id:callId});}
+      }); } catch {logger.error({event:'calls.dispatch_followup.schedule_failed',call_id:callId});}
+    }
     disposition = result.status === 'dispatch_ambiguous' ? 'uncertain' : 'confirmed';
     if (!reservation.value && result.status === 'provider_accepted') {
       // Recover a crash after the call ledger accepted but before route release.
@@ -64,6 +108,8 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
           AND logical_key=${'call:' + callId} AND trace_id=${traceId}::uuid`;
       if (intent) await routes.release(scope, intent.route_token, 'confirmed');
     }
+    if (temporaryNumberBusy) return { ...result, retryAfterMs: 1000 };
+    if (result.status === 'dispatch_ambiguous') return { ...result, retryAfterMs: 60_000 };
     return result;
   } catch (error) {
     if (reservation.value) disposition = 'uncertain';
@@ -73,4 +119,39 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
   } finally {
     if (reservation.value) await routes.release(scope, reservation.value.token, disposition);
   }
+}
+
+/** A receipt is durable work until acknowledged calls are sent or safely reconciled. */
+export async function resumeAcknowledgedDirectCalls(ownership: Ownership, deps: { captureId: string; db?: postgres.Sql;
+  dispatch?: (callId: string, traceId: string, ownership: Ownership) => Promise<DirectCallDispatchResult> }) {
+  const db = deps.db ?? sql;
+  const s = ownership.scope;
+  const pending = await db<Array<{ call_id: string; trace_id: string }>>`SELECT cs.id AS call_id,ad.trace_id
+    FROM call_sessions cs JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id
+    JOIN messages origin ON origin.id=ad.turn_id JOIN conversations c ON c.id=origin.conversation_id
+    JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
+      AND si.contact_id=c.contact_id AND si.workspace_id=${s.workspaceId}::uuid
+      AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
+    WHERE EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
+      JOIN studyx_private.whatsapp_direct_attempts a ON a.provider_message_id=e.message_id
+        AND a.workspace_id=e.workspace_id AND a.waba_id=e.business_account_id AND a.phone_number_id=e.phone_number_id
+      JOIN agent_decision_outbound_parts p ON p.message_id=a.outbound_id
+      WHERE e.id=${deps.captureId}::uuid AND e.kind='status' AND p.decision_id=ad.id
+        AND e.workspace_id=${s.workspaceId}::uuid AND e.business_account_id=${s.wabaId} AND e.phone_number_id=${s.phoneNumberId})
+      AND EXISTS(SELECT 1 FROM agent_decision_outbound_parts p WHERE p.decision_id=ad.id)
+      AND NOT EXISTS(SELECT 1 FROM agent_decision_outbound_parts p
+        LEFT JOIN outbound_deliveries od ON od.message_id=p.message_id
+        WHERE p.decision_id=ad.id AND od.state IS DISTINCT FROM 'delivered')
+      AND (cs.status IN ('requested','dispatching','dispatch_ambiguous') OR EXISTS(
+        SELECT 1 FROM studyx_private.whatsapp_send_intents i WHERE i.logical_key='call:'||cs.id
+          AND i.workspace_id=${s.workspaceId}::uuid AND i.waba_id=${s.wabaId} AND i.phone_number_id=${s.phoneNumberId}
+          AND i.contact_id=cs.contact_id AND i.trace_id=ad.trace_id AND i.phase IN ('sending','uncertain')))
+    ORDER BY cs.created_at,cs.id LIMIT 8`;
+  const dispatch = deps.dispatch ?? ((id, trace, owner) => dispatchAcknowledgedDirectCall(id, trace, owner, { db }));
+  let retryAfterMs = 0;
+  for (const call of pending) {
+    const result = await dispatch(call.call_id, call.trace_id, ownership);
+    retryAfterMs = Math.max(retryAfterMs, result.retryAfterMs ?? 0);
+  }
+  return retryAfterMs ? { outcome: 'waiting' as const, retryAfterMs } : { outcome: 'done' as const };
 }

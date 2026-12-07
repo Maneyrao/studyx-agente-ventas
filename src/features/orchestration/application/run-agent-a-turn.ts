@@ -434,7 +434,8 @@ export interface AgentATurnPorts {
   signal: AbortSignal
   client: unknown
   workflow: { id: string }
-  execute: (input: Record<string, unknown>) => Promise<ManagedResult>
+  execute: (input: { instructions: string; exits: ManagedExit[]; temperature: number; model: string | string[];
+    reasoningEffort: 'none'; iterations: number; signal: AbortSignal }) => Promise<ManagedResult>
   DecisionExit: ManagedExit
   ComposerExit: ManagedExit
   commitDecisionUnobserved: ActionPort<TurnCommitRequest, CommitDecisionResponse>

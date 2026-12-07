@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { randomUUID, randomInt } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -5,7 +6,7 @@ import { sql } from '@/lib/db/orchestrator';
 import { leadProjectionKey } from '@/lib/services/projection.service';
 import * as projectionService from '@/lib/services/projection.service';
 import { ingestDirectWhatsAppCapture } from '@/lib/services/ingestion.service';
-import { dispatchAcknowledgedDirectCall } from '@/features/messaging/application/whatsapp-direct-call-dispatch';
+import { dispatchAcknowledgedDirectCall, resumeAcknowledgedDirectCalls } from '@/features/messaging/application/whatsapp-direct-call-dispatch';
 import { hashCallContext } from '@/features/calls/domain/call-context';
 import { commitAgentDecision } from '@/lib/services/decision.service';
 import { sendAuthorizedWhatsAppParts, reconcileDirectWhatsAppReceipt } from '@/features/messaging/adapters/whatsapp-direct-delivery';
@@ -212,7 +213,7 @@ run('portable direct Agent A turn', () => {
     expect(linked.direct_batch_id).toBeTruthy(); expect(linked.direct_batch_id).not.toBe(origin.batch_id);
   });
 
-  it.each(['revoked_consent', 'changed_route', 'allowed'] as const)('rechecks %s atomically when a delivered acknowledgement resumes call dispatch', async mode => {
+  it.each(['revoked_consent', 'changed_route', 'allowed', 'number_busy', 'crash_after_accept', 'crash_before_accept'] as const)('rechecks %s atomically when a delivered acknowledgement resumes call dispatch', async mode => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
@@ -254,6 +255,52 @@ run('portable direct Agent A turn', () => {
       expect(await new PostgresWhatsAppRouteStore(db).changeOwner(scope, 1, 'botpress')).toBeNull();
       return { providerCallId: `fixture-voice:${callId}`, acceptedAt: new Date().toISOString() };
     }), findCallByInternalId: vi.fn(), cancelCall: vi.fn() };
+    const resumeReceipt = () => resumeAcknowledgedDirectCalls({ scope, revision: 1 }, { db, captureId: receipt.id,
+      dispatch: (id, trace, owner) => dispatchAcknowledgedDirectCall(id, trace, owner, { db, provider }) });
+    if (mode === 'number_busy') {
+      const otherSender = `1513${randomInt(10000000, 99999999)}`, otherMessage = `wamid.${randomUUID()}`;
+      await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'message',
+        message_id: otherMessage, status: '', occurred_at: new Date().toISOString(), payload: { message: { id: otherMessage, from: otherSender, type: 'text', text: { body: 'Hola' } } } }], db);
+      const [otherCapture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${otherMessage}`;
+      const other = await ingestDirectWhatsAppCapture(otherCapture.id, scope, 1);
+      const [otherContact] = await db`SELECT contact_id FROM messages WHERE id=${other.turnId}::uuid`;
+      const routes = new PostgresWhatsAppRouteStore(db);
+      const held = await routes.reserveIntent(scope, 'meta', 1, { logicalKey: `other:${randomUUID()}`, contactId: otherContact.contact_id });
+      expect(held).toBeTruthy(); await routes.markSending(scope, held!.token);
+      expect(await resumeReceipt()).toEqual({ outcome: 'waiting', retryAfterMs: 1000 });
+      expect(provider.placeCall).not.toHaveBeenCalled();
+      await routes.release(scope, held!.token, 'confirmed');
+      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
+      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
+      expect(provider.placeCall).toHaveBeenCalledTimes(1);
+      return;
+    }
+    if (mode === 'crash_after_accept' || mode === 'crash_before_accept') {
+      const child = `const { sql } = await import('./src/lib/db/orchestrator.ts');
+        const { PostgresWhatsAppRouteStore } = await import('./src/features/messaging/adapters/postgres-whatsapp-route-store.ts');
+        const { dispatchAcknowledgedDirectCall } = await import('./src/features/messaging/application/whatsapp-direct-call-dispatch.ts');
+        ${mode === 'crash_after_accept' ? 'PostgresWhatsAppRouteStore.prototype.release=async()=>process.exit(77);' : ''}
+        await dispatchAcknowledgedDirectCall(${JSON.stringify(callId)},${JSON.stringify(traceId)},${JSON.stringify({ scope, revision: 1 })},{db:sql,provider:{
+          placeCall:async()=>{${mode === 'crash_before_accept' ? 'process.exit(78);' : ''}return {providerCallId:${JSON.stringify('fixture-voice:' + callId)},acceptedAt:new Date().toISOString()};},
+          findCallByInternalId:async()=>null,cancelCall:async()=>{}}});`;
+      const childResult = spawnSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', '-e', `(async()=>{${child}})()`], {
+        cwd: process.cwd(), timeout: 15_000, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME,
+          NODE_ENV: 'test', DATABASE_URL: process.env.TEST_DATABASE_URL, BUSINESS_WORKSPACE_SLUG: slug, STUDYX_WHATSAPP_DIRECT_ENABLED: 'true' } });
+      expect(childResult.stderr).toBe('');
+      expect(childResult.status).toBe(mode === 'crash_after_accept' ? 77 : 78);
+      expect((await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE logical_key=${'call:' + callId}`)[0].phase).toBe('sending');
+      if (mode === 'crash_before_accept') {
+        await db`UPDATE call_sessions SET dispatch_lease_until=now()-interval '1 second' WHERE id=${callId}::uuid`;
+        vi.mocked(provider.findCallByInternalId).mockResolvedValue({ providerCallId: 'fixture-voice:' + callId });
+      }
+      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
+      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
+      expect(provider.placeCall).not.toHaveBeenCalled();
+      expect(provider.findCallByInternalId).toHaveBeenCalledTimes(mode === 'crash_before_accept' ? 1 : 0);
+      expect((await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE logical_key=${'call:' + callId}`)[0].phase).toBe('settled');
+      expect(await new PostgresWhatsAppRouteStore(db).changeOwner(scope, 1, 'botpress')).toMatchObject({ revision: 2 });
+      return;
+    }
     const dispatched = await dispatchAcknowledgedDirectCall(callId, traceId, { scope, revision: 1 }, { db, provider });
     expect(dispatched.status).toBe(mode === 'allowed' ? 'provider_accepted' : 'busy');
     expect(provider.placeCall).toHaveBeenCalledTimes(mode === 'allowed' ? 1 : 0);

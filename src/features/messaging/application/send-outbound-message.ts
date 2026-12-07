@@ -39,6 +39,8 @@ export const SendOutboundMessageInputSchema = z.object({
   }),
   idempotencyKey: z.string().trim().min(1).max(255),
   preferredChannel: z.enum(['telegram', 'whatsapp']).optional(),
+  /** Trusted scheduled/notification claim; rechecked by the owning sender before reservation. */
+  expectedWhatsAppRoute: z.object({ owner: z.enum(['meta', 'botpress']), revision: z.number().int().positive() }).strict().optional(),
   purpose: z.enum(['conversational', 'transactional', 'support', 'consent_confirmation']),
 });
 

@@ -1,3 +1,6 @@
+import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
+import { PostgresChannelIdentityStore } from '@/features/messaging/adapters/postgres-channel-identity-store';
+import { evaluateSendEligibility } from '@/features/messaging/domain/eligibility';
 import type { DbClient } from '@/lib/db/types';
 import { CALL_APPOINTMENT_GRACE_MINUTES, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
 import type { CallAppointmentReminderStore, DueCallAppointment } from '../application/send-call-appointment-reminders';
@@ -9,6 +12,15 @@ export interface LiveCallAppointment {
 
 /** Exclusive upper bound for free-form reminders in the same WhatsApp thread as the voice handoff. */
 export async function loadWhatsAppAppointmentDeadline(db: DbClient, callId: string): Promise<string | null> {
+  const [call] = await db<Array<{workspace_id:string;contact_id:string;conversation_id:string}>>`SELECT workspace_id,contact_id,conversation_id FROM call_sessions WHERE id=${callId}::uuid`;
+  if (!call) return null;
+  const owned = await resolveOwnedWhatsAppRoute(db,{workspaceId:call.workspace_id,contactId:call.contact_id,conversationId:call.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
+  if (owned) {
+    if (owned === 'hold' || owned.owner === 'paused' || !owned.windowExpiresAt) return null;
+    const facts = await new PostgresChannelIdentityStore(db).loadEligibilityFacts(call.workspace_id,call.contact_id);
+    const cutoff = new Date(owned.windowExpiresAt).getTime()-CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES*60_000;
+    return facts && evaluateSendEligibility(facts).allowed && cutoff>Date.now() ? new Date(cutoff).toISOString() : null;
+  }
   const [row] = await db<{ cutoff: Date }[]>`
     SELECT permission.reply_window_expires_at - make_interval(mins => ${CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES}) AS cutoff
     FROM call_sessions AS cs
@@ -52,7 +64,7 @@ export async function findLiveCallAppointment(
       AND delivery.contact_id = f.contact_id AND delivery.conversation_id = origin.conversation_id
       AND delivery.channel = 'whatsapp' AND delivery.state IN ('submitted', 'delivered')
     JOIN messages reminder ON reminder.id = delivery.message_id
-    WHERE f.contact_id = ${input.contact_id}::uuid AND origin.conversation_id = ${input.conversation_id}::uuid
+    WHERE studyx_private.followup_route_current(origin.conversation_id,f.whatsapp_route) AND f.contact_id = ${input.contact_id}::uuid AND origin.conversation_id = ${input.conversation_id}::uuid
       AND f.appointment_state = 'reminded' AND f.channel = 'llamada'
       AND turn.conversation_seq IS NOT NULL
       AND delivery.submitted_at IS NOT NULL AND turn.created_at >= delivery.submitted_at
@@ -106,11 +118,11 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
   }
 
   async claimDue(): Promise<DueCallAppointment[]> {
-    return this.db<DueCallAppointment[]>`
+    const appointments = await this.db<DueCallAppointment[]>`
       WITH due AS (
-        SELECT f.id, origin.conversation_id, thread.metadata->>'botpress_conversation_id' AS destination,
+        SELECT f.id, origin.conversation_id, COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id AND r.owner='meta'), thread.metadata->>'botpress_conversation_id') AS destination,
                workspace.display_name AS academy_name, contact.name AS contact_name, contact.phone AS user_phone,
-               binding.bot_phone_number_id,
+               COALESCE((SELECT si.phone_number_id FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id),binding.bot_phone_number_id) AS bot_phone_number_id,
                COALESCE(f.reminder_uses_template, permission.reply_window_expires_at IS NULL
                  OR permission.reply_window_expires_at <= now() + interval '1 minute') AS use_template
         FROM retell_followup_requests f
@@ -119,14 +131,16 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
           AND origin.result IS DISTINCT FROM 'no_contactar'
         JOIN conversations conv ON conv.id = origin.conversation_id AND conv.status = 'open'
           AND conv.channel = 'whatsapp' AND conv.contact_id = f.contact_id
-        JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider = 'botpress'
-          AND thread.unusable_at IS NULL AND NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL
-        JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id
+        JOIN channel_threads thread ON thread.id = conv.channel_thread_id AND thread.provider IN ('botpress','whatsapp_cloud')
+          AND thread.unusable_at IS NULL AND (NULLIF(thread.metadata->>'botpress_conversation_id', '') IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id))
+        LEFT JOIN channel_account_thread_bindings binding ON binding.canonical_thread_id = thread.id
           AND binding.workspace_id = f.workspace_id AND binding.contact_id = f.contact_id
         JOIN workspaces workspace ON workspace.id = f.workspace_id AND workspace.status = 'active'
         JOIN contacts contact ON contact.id = f.contact_id
         LEFT JOIN contact_channel_permissions permission ON permission.contact_id = f.contact_id AND permission.channel = 'whatsapp'
-        WHERE f.appointment_state = 'planned' AND f.scheduled_at <= now()
+        WHERE (binding.canonical_thread_id IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.workspace_id=f.workspace_id AND si.contact_id=f.contact_id))
+          AND (f.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR ${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'})
+          AND studyx_private.followup_route_current(origin.conversation_id,f.whatsapp_route) AND f.appointment_state = 'planned' AND f.scheduled_at <= now()
           AND f.scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES}) > now()
           AND (f.reminder_lease_until IS NULL OR f.reminder_lease_until <= now())
           AND NOT EXISTS (
@@ -141,6 +155,11 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
         f.contact_id, due.conversation_id, due.destination, due.academy_name, due.contact_name, f.reminder_text,
         due.use_template, due.user_phone, due.bot_phone_number_id
     `;
+    return Promise.all(appointments.map(async appointment=>{
+      const route = await resolveOwnedWhatsAppRoute(this.db,{workspaceId:appointment.workspace_id,contactId:appointment.contact_id,conversationId:appointment.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
+      if (route && route !== 'hold' && !appointment.reminder_text) return {...appointment,use_template:!route.windowExpiresAt || new Date(route.windowExpiresAt).getTime()<=Date.now()+60_000};
+      return appointment;
+    }));
   }
 
   async prepare(appointment: DueCallAppointment, text: string): Promise<boolean> {
