@@ -1,0 +1,12 @@
+# B — aislamiento del piloto directo
+- Base `4e5a92f`; rama `codex/4375-aislamiento`; cambios locales, sin red real, IA paga, browser ni despliegue.
+- Política exacta `STUDYX_WHATSAPP_PILOT_SCOPE_JSON`: workspace/WABA/phone_number_id/participante completo y efectos explícitos; ausente, parcial, duplicada o ambigua deniega Meta. Botpress conserva su ruta.
+- Controles: captura firmada → cuarentena previa al claim → generación/confirmación → reserva/egreso; destino efectivo se valida otra vez antes del proveedor; llamadas alternativas de terceros quedan sin despachar.
+- Material, llamadas, pagos (reserva y checkout), alta Central GET/POST, postventa y proyección tienen cercos independientes por efecto; no se alteró autoridad comercial, brain, prompt ni catálogo.
+- SQL del coordinador `20261207010002` es obligatorio: wrappers inbox, política SQL, columnas y claims sin cuarentena; no se duplicó migración en B.
+- Marcas durables `pilot_quarantined_at`/`pilot_quarantine_reason` en payments, fulfillment_jobs, sheet_projection_rows y post_sale_notifications: no se borran en retry, settlement ni upsert; preservan estado financiero, tokens, attempts y evidencia incierta. No se usa infinity.
+- Capturas ajenas quedan retenidas sin intentos; quitar/ampliar scope no las libera. Seguimientos no reclamados Meta quedan blocked/cancelled con PILOT_SCOPE_DENIED; trabajos de otras rutas y Botpress no se envían por este cerco.
+- Recibos sin sender se concilian por ID/cuenta/recipient/envío confirmado; cuenta cruzada no concilia. Recibos no disparan nuevas llamadas. Un intento incierto permanece sin reenvío.
+- RED: `isolation-red-ownership.log` reproduce conversación persistida autorizada tras apagar directo; GREEN final: `isolation-durable-final.log`, 11/11 integraciones locales. Unit política+dispatch: `isolation-unit-final.log`, 12/12.
+- Checks: typecheck y ESLint focalizado en `isolation-typecheck-final.log`/`isolation-lint-final.log`; evidencia en `/private/tmp/studyx-piloto-4375-20261207/`. Tests usan sólo studyx_pilot_isolation en 127.0.0.1:55432 con guard local-only.
+- Liberación: sólo revisión manual auditada de la marca y reconciliación del proveedor; no hay auto-release al habilitar flags, ampliar/eliminar scope o expirar lease. Pendiente aceptación con DeepSeek real y entorno externo aislado; no aceptación general/producción.

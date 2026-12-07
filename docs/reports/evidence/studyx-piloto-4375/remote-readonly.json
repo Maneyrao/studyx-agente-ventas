@@ -1,0 +1,109 @@
+{
+  "meta-readonly-summary.json": {
+    "observed_at": "2026-12-07T18:08:20.981Z",
+    "bot": "Admisiones",
+    "integration": "whatsapp",
+    "enabled": true,
+    "status": "registered",
+    "available": [
+      "WHATSAPP_CLOUD_APP_SECRET",
+      "WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID",
+      "WHATSAPP_CLOUD_PHONE_NUMBER_ID",
+      "WHATSAPP_CLOUD_ACCESS_TOKEN"
+    ],
+    "missing": [],
+    "graph_api_version": "pending Lucas confirmation",
+    "subscribed_apps": {
+      "count": 1,
+      "matching_app": true
+    },
+    "callback_restore": "private snapshot; actual Meta callback must be verified",
+    "phone_read": "verified",
+    "phone_masked": "\u20264375",
+    "phone_id_masked": "\u20265709",
+    "waba_phone_membership": "verified"
+  },
+  "meta-details-summary.json": {
+    "observed_at": "2026-12-07T18:09:09.576Z",
+    "token": {
+      "is_valid": true,
+      "app_matches": true,
+      "scopes": [
+        "business_management",
+        "whatsapp_business_management",
+        "whatsapp_business_messaging",
+        "manage_app_solution",
+        "whatsapp_business_manage_events",
+        "public_profile"
+      ],
+      "expires_at": 0,
+      "data_access_expires_at": 0
+    },
+    "subscriptions": "read",
+    "effective_graph_version": "v26.0",
+    "webhook_fields": [
+      {
+        "object": "whatsapp_business_account",
+        "active": true,
+        "fields": [
+          "messages",
+          "smb_message_echoes",
+          "message_template_status_update",
+          "message_template_quality_update",
+          "message_template_components_update",
+          "template_category_update"
+        ],
+        "callback_sha256": "0da104c23f355f925c1122c99a9ae9c180709ec1407ce828abcebda538693343"
+      }
+    ]
+  },
+  "destination-summary.json": {
+    "observed_at": "2026-12-07T18:14:43.155Z",
+    "bot_config_keys": [
+      "apiBaseUrl",
+      "orchestratorKeyId",
+      "automationEnabled",
+      "requestTimeoutMs",
+      "retryBaseDelayMs",
+      "retryMaxDelayMs",
+      "emulatorPhoneE164",
+      "whatsappCanaryEnabled",
+      "decisionProvider",
+      "geminiDecisionModel",
+      "whatsappPublicEnabled",
+      "groqDecisionModel",
+      "agentABrainModel",
+      "agentABrainDeepSeekModel",
+      "agentAPlannerlessV2Enabled",
+      "agentAAgentLoopV3KillSwitch",
+      "agentAAdvisorName",
+      "audioTranscriptionPrimaryProvider",
+      "audioTranscriptionFallbackProvider",
+      "groqTranscriptionModel",
+      "agentABrainOpenAIModel",
+      "agentABrainOpenAIFallbackModel",
+      "whatsappAllowedBotPhoneNumberId",
+      "agentACommercialPlanningEnabled",
+      "geminiTranscriptionModel"
+    ],
+    "bot_config_urls": [
+      {
+        "key": "apiBaseUrl",
+        "host": "studyx-agente-ventas-sigma.vercel.app"
+      }
+    ],
+    "phone_callback_read": "verified",
+    "callback_keys": [
+      "application"
+    ],
+    "callback_sha256": "97c91d01c4f932b601ab158543300cf16c3310098cb3f00663f6fdb3f575c68c"
+  },
+  "botpress-runtime-summary.json": {
+    "observed_at": "2026-12-07T18:45:05.223Z",
+    "original_verifier_preserved": true,
+    "advisor": "Emma",
+    "commercial_planning": false,
+    "plannerless": true,
+    "model": "deepseek-v4-flash"
+  }
+}
