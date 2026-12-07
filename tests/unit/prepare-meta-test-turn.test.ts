@@ -3,18 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { buildAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 
 const f = vi.hoisted(() => ({
-  db: vi.fn(), claim: vi.fn(), commit: vi.fn(), generate: vi.fn(), context: vi.fn(), resolve: vi.fn(),
+  db: vi.fn(), claim: vi.fn(), commit: vi.fn(), generate: vi.fn(), context: vi.fn(), resolve: vi.fn(), recover: vi.fn(),
 }));
 vi.mock('@/lib/db/orchestrator', () => ({ sql: f.db }));
 vi.mock('@/app/api/agent/batches/[batch_id]/claim/route', () => ({ POST: f.claim }));
 vi.mock('@/features/orchestration/application/commit-claimed-decision', () => ({ commitClaimedDecision: f.commit }));
+vi.mock('@/features/orchestration/adapters/postgres-turn-recovery', () => ({ scheduleRejectedTurnRecovery: f.recover }));
 vi.mock('@/features/orchestration/adapters/postgres-orchestration-store', () => ({ orchestrationStore: {} }));
 vi.mock('../../botpress-agent/src/lib/conversation/agent-a-context', () => ({ buildAgentAContextV1: f.context }));
-vi.mock('../../botpress-agent/src/lib/conversation/agent-a-brain', () => ({ generateDeepSeekAgentATurnProposalV1: f.generate }));
+vi.mock(import('../../botpress-agent/src/lib/conversation/agent-a-brain'), async original => ({ ...(await original()), generateDeepSeekAgentATurnProposalV1: f.generate }));
 vi.mock('../../botpress-agent/src/lib/conversation/resolve-agent-a-plannerless', () => ({ resolveAgentAPlannerlessProposalV2: f.resolve }));
 vi.mock('../../botpress-agent/src/schemas/contracts', () => ({
   ClaimResponseSchema: { safeParse: (data: unknown) => ({ success: true, data }) },
 }));
+import { DecisionPolicyError } from '@/lib/services/decision.service';
 import { prepareMetaTestTurn } from '../../scripts/lib/prepare-meta-test-turn';
 
 const batch = randomUUID(), turn = randomUUID(), conversation = randomUUID(), token = randomUUID();
@@ -64,6 +66,51 @@ describe('direct Meta test turn', () => {
     expect(f.commit).toHaveBeenCalledWith(expect.objectContaining({ turn_id: turn, claim_token: token, trace_id: batch,
       agent_turn_v2: { schema_version: 2, conversation_only: true, proposal: raw },
       supports_send_fencing: true, supports_turn_supersession: true }), expect.anything());
+  });
+
+  it('repairs a rejected course name on the same claim and sends only committed text', async () => {
+    const final = receipt();
+    f.db.mockResolvedValueOnce([]).mockResolvedValueOnce([final]);
+    f.commit.mockRejectedValueOnce(new DecisionPolicyError('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', ['offering_not_canonical']));
+    const result = await run();
+    expect(f.generate).toHaveBeenCalledTimes(2);
+    expect(f.generate.mock.calls[1]?.[0].context.turn_rejection.rejections).toEqual([{ code: 'FACT_VALUE_MISMATCH', subject: 'offering_not_canonical' }]);
+    expect(f.commit.mock.calls.map(args => args[0].claim_token)).toEqual([token, token]);
+    expect(result).toMatchObject({ kind: 'outbound', parts: [{id: final.id, text: final.content}] });
+  });
+
+  it('revalidates the safe part of Emma’s own draft when the backend identifies the offending sentence', async () => {
+    const final = receipt('Qué te gustaría aprender?');
+    f.context.mockReturnValue({ commercial_state: {}, capabilities: {},
+      catalog: { selected_offering: null, candidate_offerings: [], available_offerings: [], payment_plans: [], general_facts: [] } });
+    f.generate.mockResolvedValue(generated({...raw, used_fact_ids: [],
+      response: {messages: ['Tenemos un curso de Aeronáutica.', final.content]} }));
+    f.db.mockResolvedValueOnce([]).mockResolvedValueOnce([final]);
+    f.commit.mockRejectedValueOnce(new DecisionPolicyError('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION',
+      ['offering_not_canonical'], [{code: 'sentence', sentence: 'Tenemos un curso de Aeronáutica.', value: '', message_index: 0}]));
+    expect(await run()).toMatchObject({kind: 'outbound', parts: [{text: final.content}]});
+    expect(f.generate).toHaveBeenCalledTimes(1);
+    expect(f.commit.mock.calls[1]?.[0].agent_turn_v2.proposal.response.messages).toEqual([final.content]);
+  });
+
+  it.each(['model', 'backend'])('hands off the same claim after a failed %s repair', async failure => {
+    f.db.mockResolvedValueOnce([]);
+    const veto = new DecisionPolicyError('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', ['offering_not_canonical']);
+    f.commit.mockRejectedValueOnce(veto);
+    if (failure === 'model') f.generate.mockResolvedValueOnce(generated(raw)).mockRejectedValueOnce(Error('MODEL_TIMEOUT'));
+    else f.commit.mockRejectedValueOnce(veto);
+    await expect(run()).rejects.toThrow();
+    expect(f.recover).toHaveBeenCalledTimes(1);
+    expect(f.recover).toHaveBeenCalledWith(expect.objectContaining({batchId: batch, claimToken: token, workspaceSlug: 'local-fixture'}));
+    expect(f.commit).toHaveBeenCalledTimes(failure === 'model' ? 1 : 2);
+  });
+
+  it('does not regenerate or requeue an ambiguous commit', async () => {
+    f.db.mockResolvedValueOnce([]);
+    f.commit.mockRejectedValueOnce(Error('DB_CONNECTION_LOST'));
+    await expect(run()).rejects.toThrow('DB_CONNECTION_LOST');
+    expect(f.generate).toHaveBeenCalledTimes(1);
+    expect(f.recover).not.toHaveBeenCalled();
   });
 
   it('recovers all committed parts in order, without claiming or generating again', async () => {

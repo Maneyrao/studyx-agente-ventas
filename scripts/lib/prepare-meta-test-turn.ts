@@ -6,6 +6,8 @@ import { sql } from '@/lib/db/orchestrator';
 import { parseDecisionAnyVersion } from '@/features/orchestration/domain/decision-v4';
 import { verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import { commitClaimedDecision, type CommitClaimedDecisionInput } from '@/features/orchestration/application/commit-claimed-decision';
+import { DecisionPolicyError } from '@/lib/services/decision.service';
+import { scheduleRejectedTurnRecovery } from '@/features/orchestration/adapters/postgres-turn-recovery';
 import { orchestrationStore } from '@/features/orchestration/adapters/postgres-orchestration-store';
 import { requireLocalWhatsAppPreviewDatabase, WHATSAPP_PREVIEW_DATABASE_NAME } from '@/features/messaging/domain/whatsapp-preview-input';
 import { assertsCompletedOperationalOutcome, confirmsACall, solicitsACall } from '@/features/conversation/domain/operational-promise-guard';
@@ -15,6 +17,7 @@ import { claimsImmediatePaymentLinkDeliveryV1 } from '@/shared/conversation/paym
 import { claimsProgramSendNowV1 } from '@/shared/conversation/program-send-claim';
 import { buildAgentAContextV1 } from '../../botpress-agent/src/lib/conversation/agent-a-context';
 import { generateDeepSeekAgentATurnProposalV1 } from '../../botpress-agent/src/lib/conversation/agent-a-brain';
+import { salvageFactClaimsV1 } from '../../botpress-agent/src/lib/conversation/agent-a-claim-repair';
 import { resolveAgentAPlannerlessProposalV2 } from '../../botpress-agent/src/lib/conversation/resolve-agent-a-plannerless';
 import { ClaimResponseSchema, type ClaimedTurn } from '../../botpress-agent/src/schemas/contracts';
 import type { AgentAContextV1, AgentATurnProposalV1 } from '../../botpress-agent/src/schemas/agent-a-brain';
@@ -157,19 +160,19 @@ function testEffect(proposal: AgentATurnProposalV1): string | null {
   return null;
 }
 
-async function commercialInput(turn: ClaimedTurn, apiKey: string) {
+async function commercialInput(turn: ClaimedTurn, apiKey: string, backendRejection?: TurnRejectionV1) {
   if (!apiKey.trim()) throw new Error('META_TEST_DEEPSEEK_KEY_REQUIRED');
   const base = buildAgentAContextV1(turn, 'Emma');
   if (!base) throw new Error('META_TEST_CONTEXT_UNAVAILABLE');
   const context = textOnlyContext(base);
-  let attempts = 0;
+  let attempts = backendRejection ? 1 : 0;
   const generate = (rejection?: TurnRejectionV1) => {
     if (++attempts > 2) throw new Error('META_TEST_REPAIR_EXHAUSTED');
     return generateDeepSeekAgentATurnProposalV1({ context: rejection ? { ...context, turn_rejection: {
       ...rejection, authorized_alternatives: { ...rejection.authorized_alternatives, actions: ['none'] },
     } } : context, apiKey, signal: new AbortController().signal, conversation_only: true });
   };
-  let initial = await generate();
+  let initial = await generate(backendRejection);
   const prohibited = testEffect(initial.proposal);
   if (prohibited) initial = await generate({
     schema_version: 1, rejection_id: randomUUID(), attempt: 1,
@@ -210,7 +213,8 @@ export async function prepareMetaTestTurn(batchId: string, traceId: string, apiK
     throw new Error(`META_TEST_CLAIM_${turn.outcome.toUpperCase()}_WITHOUT_RECEIPT`);
   }
   if (turn.turn_id !== scope.turn_id || turn.batch.conversation_id !== scope.conversation_id) throw new Error('META_TEST_CLAIM_SCOPE_MISMATCH');
-  let payload: Pick<CommitClaimedDecisionInput, 'decision' | 'agent_turn_v2' | 'model'>;
+  let payload: Awaited<ReturnType<typeof commercialInput>>
+    | (Pick<CommitClaimedDecisionInput, 'decision' | 'model'> & { agent_turn_v2?: undefined });
   if (turn.policy.may_respond && turn.policy.allowed_response_types.includes('commercial_reply')
     && !turn.contact.blocked && turn.contact.consent_status !== 'revoked') {
     if (signalTyping) void signalTyping(batchId).catch(() => undefined);
@@ -222,10 +226,55 @@ export async function prepareMetaTestTurn(batchId: string, traceId: string, apiK
     payload = { decision: parseDecisionAnyVersion(decision),
       model: { provider: 'botpress', model: 'policy-only', prompt_version: AGENT_A_BRAIN_PROMPT_VERSION } };
   }
-  const receipt = await commitClaimedDecision({ ...payload, turn_id: scope.turn_id, trace_id: traceId,
+  const commit = (input: typeof payload) => commitClaimedDecision({ ...input, turn_id: scope.turn_id, trace_id: traceId,
     authorized_offering_code: turn.sales_context.offering_code, batch_id: batchId, claim_token: turn.batch.claim_token,
     supports_turn_supersession: true, supports_send_fencing: true, supports_multi_outbound: true,
   }, { store: orchestrationStore });
+  const checkedCommit = async (input: typeof payload) => {
+    try { return await commit(input); }
+    catch (error) {
+      if (!(error instanceof DecisionPolicyError) || !input.agent_turn_v2
+        || error.reason !== 'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION') throw error;
+      const sentences = error.violations.filter(v => v.code === 'sentence' && v.sentence.trim());
+      const base = sentences.length ? buildAgentAContextV1(turn, 'Emma') : null;
+      if (!base) throw error;
+      // Reuse the normal Agent A workflow for a sentence explicitly rejected by the backend.
+      // Only a new successful commit can authorize delivery of the remaining model-authored text.
+      const proposal = salvageFactClaimsV1({ proposal: input.agent_turn_v2.proposal, context: textOnlyContext(base),
+        backend_sentences: sentences, backend_subjects: error.subjects });
+      if (!proposal || testEffect(proposal)) throw error;
+      return commit({ ...input, agent_turn_v2: { ...input.agent_turn_v2, proposal } });
+    }
+  };
+  let receipt;
+  try {
+    receipt = await checkedCommit(payload);
+  } catch (err) {
+    if (!(err instanceof DecisionPolicyError) || !payload.agent_turn_v2
+      || err.reason !== 'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION') throw err;
+    // The first proposal was rolled back by the truth guard. Give the author the
+    // real rejection while we still own the same claim. Never send the draft.
+    const subjects = [...new Set(err.subjects.filter(s => /^[a-z0-9_:.\-]{1,160}$/iu.test(s)))];
+    const rejection: TurnRejectionV1 = { schema_version: 1, attempt: 1, rejection_id: randomUUID(),
+      rejections: (subjects.length ? subjects : ['backend_commercial_fact']).map(subject => ({ code: 'FACT_VALUE_MISMATCH', subject })),
+      authorized_alternatives: { actions: ['none'], fact_ids: [], missing_information: [] } };
+    let repaired: typeof payload;
+    try {
+      repaired = await commercialInput(turn, apiKey, rejection);
+    } catch (repairError) {
+      await scheduleRejectedTurnRecovery({ batchId, claimToken: turn.batch.claim_token,
+        workspaceSlug: loadBusinessWorkspaceConfig().workspaceSlug, reasonCode: 'META_TEST_TEXT_REPAIR_FAILED' });
+      throw repairError;
+    }
+    // Never reinterpret an ambiguous DB commit or transport error as a veto.
+    try { receipt = await checkedCommit(repaired); }
+    catch (again) {
+      if (again instanceof DecisionPolicyError) await scheduleRejectedTurnRecovery({ batchId,
+        claimToken: turn.batch.claim_token, workspaceSlug: loadBusinessWorkspaceConfig().workspaceSlug,
+        reasonCode: 'META_TEST_TEXT_REPAIR_REJECTED' });
+      throw again;
+    }
+  }
   if (receipt.status === 'rejected' || receipt.call_request || receipt.commercial_followups.length
     || receipt.outbounds.some(part => part.document)) throw new Error('META_TEST_COMMIT_NOT_TEXT_ONLY');
   const committed = await readReceipt(scope, traceId);
