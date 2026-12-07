@@ -1,3 +1,6 @@
+import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { PostgresWhatsAppScopedIdentity } from '@/features/messaging/adapters/postgres-whatsapp-scoped-identity';
+import type { WhatsAppScope } from '@/features/messaging/ports/whatsapp-route';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -262,4 +265,67 @@ run('WhatsApp canonical thread continuity', () => {
     expect(bound.canonical_thread_id).toBe(legacy.id);
   });
 
+});
+
+async function captured(scope: WhatsAppScope, sender: string, hoursAgo = 0) {
+  const [row] = await db!`INSERT INTO studyx_private.whatsapp_webhook_inbox
+    (workspace_id,business_account_id,phone_number_id,kind,message_id,status,occurred_at,payload)
+    VALUES (${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},'message',${randomUUID()},'',
+      ${new Date(Date.now()-hoursAgo*3_600_000).toISOString()}::timestamptz,
+      ${db!.json({ message: { from: sender, type: 'text', text: { body: 'Hola' } } })}) RETURNING id`;
+  return row.id as string;
+}
+run('Meta scoped canonical identity', () => {
+  it('bootstraps only verified new phones and never merges the same sender in another business or workspace', async () => {
+    const [workspace] = await db!`INSERT INTO workspaces(slug,display_name) VALUES (${randomUUID()},'Meta scoped') RETURNING id`;
+    const scope = { workspaceId: workspace.id as string, wabaId:'501',phoneNumberId:'601' };
+    const routes = new PostgresWhatsAppRouteStore(db!); const identities = new PostgresWhatsAppScopedIdentity(db!);
+    await routes.create(scope,'meta');
+    const sender = `54911${Math.floor(10_000_000+Math.random()*89_999_999)}`;
+    const capture = await captured(scope,sender,2);
+    const first = await identities.resolveIncoming(scope,capture);
+    expect(first).not.toBeNull();
+    const [thread] = await db!`SELECT provider,integration_id,metadata FROM channel_threads WHERE id=${first!.canonicalThreadId}::uuid`;
+    expect(thread).toMatchObject({provider:'whatsapp_cloud',integration_id:'501:601',metadata:{workspace_id:scope.workspaceId,business_account_id:'501',bot_phone_number_id:'601',external_user_id:sender}});
+    expect(Date.parse(first!.replyWindowExpiresAt!)-Date.now()).toBeGreaterThan(21*3_600_000);
+    expect(await identities.resolveIncoming({ ...scope,phoneNumberId:'602' },capture)).toBeNull();
+    const other = { ...scope,phoneNumberId:'602' }; await routes.create(other,'meta');
+    expect(await identities.resolveIncoming(other,await captured(other,sender))).toBeNull();
+    const [otherWorkspace] = await db!`INSERT INTO workspaces(slug,display_name) VALUES (${randomUUID()},'Other Meta scoped') RETURNING id`;
+    const foreign = { ...scope,workspaceId:otherWorkspace.id as string }; await routes.create(foreign,'meta');
+    expect(await identities.resolveIncoming(foreign,await captured(foreign,sender))).toBeNull();
+    expect(await identities.resolveIncoming(scope,capture)).toEqual(first);
+    expect(await identities.resolveIncoming(scope,await captured(scope,'BSUID-only'))).toBeNull();
+    await db!`UPDATE contacts SET status='inactivo' WHERE id=${first!.contactId}::uuid`;
+    expect(await identities.resolveIncoming(scope,capture)).toBeNull();
+  });
+  it('retains legacy canonical identity across provider return and uses only same-business incoming window', async () => {
+    const input = envelope(); input.external_user_id = randomUUID(); input.message.metadata = { bot_phone_number_id:'701' };
+    const first = await processInboundMessage(input);
+    const [legacy] = await db!`SELECT b.workspace_id,b.canonical_thread_id,c.contact_id
+      FROM conversations c JOIN channel_account_thread_bindings b ON b.canonical_thread_id=c.channel_thread_id
+      WHERE c.id=${first.conversation_id}::uuid`;
+    const scope = { workspaceId:legacy.workspace_id as string,wabaId:'801',phoneNumberId:'701' };
+    const routes = new PostgresWhatsAppRouteStore(db!); const identities = new PostgresWhatsAppScopedIdentity(db!);
+    await routes.create(scope,'botpress');
+    expect(await identities.bindVerifiedLegacy(scope,input.integration_id,legacy.canonical_thread_id,'unverified')).toBe(false);
+    expect(await identities.bindVerifiedLegacy(scope,input.integration_id,legacy.canonical_thread_id,input.external_user_id)).toBe(false);
+    expect(await identities.bindVerifiedLegacy(scope,input.integration_id,legacy.canonical_thread_id,input.phone_e164!.replace(/^\+/, ''))).toBe(true);
+    await routes.changeOwner(scope,1,'meta');
+    const sender = input.phone_e164!.replace(/^\+/, '');
+    const capture = await captured(scope,sender,25);
+    const identity = await identities.resolveIncoming(scope,capture);
+    expect(identity).toMatchObject({contactId:legacy.contact_id,canonicalThreadId:legacy.canonical_thread_id});
+    expect(Date.parse(identity!.replyWindowExpiresAt!)).toBeLessThan(Date.now());
+    const foreign = {...scope,phoneNumberId:'702'}; await routes.create(foreign,'meta');
+    await captured(foreign,sender);
+    // A future timestamp cannot extend the window, nor can another business's inbound.
+    await captured(scope,sender,-1);
+    expect(await identities.resolveIncoming(scope,capture)).toEqual(identity);
+    await routes.changeOwner(scope,2,'botpress');
+    expect((await routes.resolve(scope))?.revision).toBe(3);
+    expect(await identities.resolveIncoming(scope,capture)).toEqual(identity);
+    const [conversation] = await db!`SELECT contact_id,channel_thread_id FROM conversations WHERE id=${first.conversation_id}::uuid`;
+    expect(conversation.channel_thread_id).toBe(legacy.canonical_thread_id);
+  });
 });
