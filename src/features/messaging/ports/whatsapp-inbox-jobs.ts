@@ -9,6 +9,8 @@ export interface WhatsAppInboxJobs {
   claim(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | null>;
   finish(job: WhatsAppInboxJob): Promise<boolean>;
   retry(job: WhatsAppInboxJob, retryAfterMs?: number, held?: boolean): Promise<boolean>;
+  /** Milliseconds until the earliest pending job in scope is claimable; 0 if due now; null if none pending. */
+  nextDueInMs(): Promise<number | null>;
 }
 /** Implementations resume an existing confirmed decision instead of generating another one. */
 export type WhatsAppInboxProcessResult = { outcome: 'done' | 'waiting' | 'held'; retryAfterMs?: number; decisionId?: string };

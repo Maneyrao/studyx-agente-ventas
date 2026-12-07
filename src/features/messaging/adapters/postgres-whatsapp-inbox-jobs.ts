@@ -5,17 +5,27 @@ import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppInboxJob, WhatsAppInboxJobs } from '../ports/whatsapp-inbox-jobs';
 export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs {
   constructor(private readonly db: DbClient = sql, private readonly scope?: WhatsAppScope) {}
+  private resolvedScope?: WhatsAppScope;
+  private async resolveScope(): Promise<WhatsAppScope> {
+    if (this.scope) return this.scope;
+    if (this.resolvedScope) return this.resolvedScope;
+    const { workspaceSlug } = loadBusinessWorkspaceConfig();
+    const wabaId = process.env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID?.trim();
+    const phoneNumberId = process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID?.trim();
+    if (!wabaId || !phoneNumberId) throw new Error('DIRECT_ACCOUNT_UNCONFIGURED');
+    const [workspace] = await this.db<Array<{ id: string }>>`SELECT id FROM public.workspaces WHERE slug=${workspaceSlug} AND status='active'`;
+    if (!workspace) throw new Error('DIRECT_WORKSPACE_UNAVAILABLE');
+    this.resolvedScope = { workspaceId: workspace.id, wabaId, phoneNumberId };
+    return this.resolvedScope;
+  }
+  async nextDueInMs(): Promise<number | null> {
+    const scope = await this.resolveScope();
+    const [row] = await this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_inbox_next_due_ms(
+      ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}) AS due_ms`;
+    return row?.due_ms == null ? null : Number(row.due_ms);
+  }
   async claim(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | null> {
-    let scope = this.scope;
-    if (!scope) {
-      const { workspaceSlug } = loadBusinessWorkspaceConfig();
-      const wabaId = process.env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID?.trim();
-      const phoneNumberId = process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID?.trim();
-      if (!wabaId || !phoneNumberId) throw new Error('DIRECT_ACCOUNT_UNCONFIGURED');
-      const [workspace] = await this.db<Array<{ id: string }>>`SELECT id FROM public.workspaces WHERE slug=${workspaceSlug} AND status='active'`;
-      if (!workspace) throw new Error('DIRECT_WORKSPACE_UNAVAILABLE');
-      scope = { workspaceId: workspace.id, wabaId, phoneNumberId };
-    }
+    const scope = await this.resolveScope();
     const [row] = await this.db<Array<{ capture_id: string; workspace_id: string; waba_id: string;
       phone_number_id: string; revision: number; kind: 'message' | 'status'; token: string; attempts: number; decision_id: string | null }>>`
       SELECT * FROM studyx_private.whatsapp_inbox_claim(${workerId}, ${leaseMs}::integer,

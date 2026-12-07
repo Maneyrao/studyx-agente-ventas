@@ -1,34 +1,66 @@
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { metric } from '@vercel/functions';
 import { logger } from '@/lib/observability/structured-log';
 import type { WhatsAppInboxJobs, WhatsAppInboxProcessors } from '../ports/whatsapp-inbox-jobs';
 
+/** A turn needs model + send time after waking; past this point the sweep owns the job. */
+export const WHATSAPP_DRAIN_MIN_PROCESSING_MS = 25_000;
+const MAX_ITERATIONS = 100;
+
 type Options = { limit?: number; deadlineMs?: number; workerId?: string; enabled?: boolean;
-  jobs?: WhatsAppInboxJobs } & Partial<WhatsAppInboxProcessors>;
+  jobs?: WhatsAppInboxJobs; now?: () => number; sleep?: (ms: number) => Promise<void> } & Partial<WhatsAppInboxProcessors>;
 export async function drainWhatsAppInbox(options: Options = {}) {
-  const started = Date.now();
-  const counts = { claimed: 0, completed: 0, failed: 0, stale: 0 };
+  const now = options.now ?? Date.now;
+  const sleep = options.sleep ?? ((ms: number) => delay(ms));
+  const started = now();
+  const counts = { claimed: 0, completed: 0, failed: 0, stale: 0, waits: 0 };
   const enabled = options.enabled ?? process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true';
   try {
     if (!enabled) return counts;
     const budget = Math.max(1, Math.min(options.deadlineMs ?? 45_000, 50_000));
+    const deadline = started + budget;
     const limit = Math.max(1, Math.min(options.limit ?? 8, 50));
     const workerId = options.workerId ?? randomUUID();
     const jobs = options.jobs ?? new (await import('../adapters/postgres-whatsapp-inbox-jobs')).PostgresWhatsAppInboxJobs();
-    for (let i = 0; i < limit && Date.now() - started < budget; i++) {
+    // `limit` bounds real work; a job that only reports `waiting` (batch window still open) does not consume it.
+    let worked = 0;
+    let recheckedDue = false;
+    for (let iteration = 0; iteration < MAX_ITERATIONS && worked < limit && now() < deadline; iteration++) {
       // Lease exceeds the function's bounded lifetime. A killed invocation can be reclaimed.
       const job = await jobs.claim(workerId, 120_000);
-      if (!job) break;
+      if (!job) {
+        // Nothing claimable now. Without this wait a lone message whose batch window closes in
+        // a few seconds would stay pending until another webhook or the sweep arrived.
+        const dueMs = await jobs.nextDueInMs();
+        if (dueMs === null) break;
+        if (dueMs <= 0) {
+          // Due but not claimable: either it just became due (re-claim once) or another
+          // consumer holds that chat and will continue it within its own drain.
+          if (recheckedDue) break;
+          recheckedDue = true;
+          continue;
+        }
+        const wakeAt = now() + dueMs;
+        if (wakeAt > deadline - WHATSAPP_DRAIN_MIN_PROCESSING_MS) break; // the recovery sweep owns it
+        counts.waits++;
+        await sleep(dueMs);
+        recheckedDue = false;
+        continue;
+      }
+      recheckedDue = false;
       counts.claimed++;
       try {
         const processors = options.processCapture && options.processStatus ? options as WhatsAppInboxProcessors
           : await import('./run-whatsapp-direct-job');
-        const scheduledJob = { ...job, deadlineAt: started + budget };
+        const scheduledJob = { ...job, deadlineAt: deadline };
         const result = await (job.kind === 'message' ? processors.processCapture(scheduledJob) : processors.processStatus(scheduledJob));
+        if (result.outcome !== 'waiting') worked++;
         const changed = result.outcome === 'done' ? await jobs.finish(job)
           : await jobs.retry(job, result.retryAfterMs ?? (result.outcome === 'waiting' ? 1000 : 0), result.outcome === 'held');
         if (!changed) counts.stale++; else if (result.outcome === 'done') counts.completed++;
       } catch {
+        worked++;
         counts.failed++;
         await jobs.retry(job);
         logger.warn({ event: 'whatsapp.inbox.job_failed', exhausted: job.attempts >= 8 });
@@ -36,7 +68,7 @@ export async function drainWhatsAppInbox(options: Options = {}) {
     }
     return counts;
   } finally {
-    metric('whatsapp.inbox.drain_ms', Date.now() - started, { mode: enabled ? 'direct' : 'disabled' });
+    metric('whatsapp.inbox.drain_ms', now() - started, { mode: enabled ? 'direct' : 'disabled' });
     metric('whatsapp.inbox.completed', counts.completed, { result: counts.failed ? 'retry' : 'ok' });
   }
 }
