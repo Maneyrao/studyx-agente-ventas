@@ -1,5 +1,6 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openIndependentLocalTestDatabases } from '../helpers/db';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
@@ -28,10 +29,13 @@ afterAll(async () => {
   await clients[0]`DELETE FROM studyx_private.whatsapp_route_history WHERE workspace_id=${workspaceId}::uuid`;
   await clients[0]`DELETE FROM studyx_private.whatsapp_routes WHERE workspace_id=${workspaceId}::uuid`;
   await clients[0]`DELETE FROM workspaces WHERE id=${workspaceId}::uuid`;
+  vi.unstubAllEnvs();
   await Promise.all(clients.map(db => db.end()));
 });
 
 async function capture(sender: string) {
+  vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
+  stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn']);
   const messageId = `wamid.${randomUUID()}`;
   await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
     occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'text', text: { body: 'Hola' } } } }], clients[0]);

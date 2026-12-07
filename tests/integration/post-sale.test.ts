@@ -1,7 +1,8 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import Stripe from 'stripe';
 import { processStripeWebhook } from '@/features/payments/application/process-stripe-webhook';
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, it, expect, vi } from 'vitest';
+import { afterAll, afterEach, describe, it, expect, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { claimNotification, deliverNotification, dispatchNotifications, releaseNotification } from '@/features/fulfillment/post-sale/service';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
@@ -10,6 +11,7 @@ import { runEnrollmentWorker } from '@/features/fulfillment/central-carga/worker
 import { loadLatestPaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
+afterEach(() => vi.unstubAllEnvs());
 afterAll(async () => db?.end());
 import { postSaleAccessTestConfig } from '../helpers/post-sale-config';
 const config = { accessTemplate: postSaleAccessTestConfig, enabled: true, environment: 'test' as const, paidAfter: new Date('2026-10-09T00:00:00Z') };
@@ -17,7 +19,7 @@ async function fixture(environment = 'test', options: { bonus?: boolean; rawStri
   const suffix = randomUUID();
   const [w] = await db!`INSERT INTO workspaces(slug,display_name) VALUES (${suffix}, 'StudyX') RETURNING id`;
   const [c] = await db!`INSERT INTO contacts(phone,status,channel_origin,name,email)
-    VALUES (${`+54911${Math.floor(10000000 + Math.random()*89999999)}`},'prospecto','whatsapp','Ana Prueba','ana@example.com') RETURNING id`;
+    VALUES (${`+54911${Math.floor(10000000 + Math.random()*89999999)}`},'prospecto','whatsapp','Ana Prueba','ana@example.com') RETURNING id,phone`;
   await db!`INSERT INTO workspace_contacts(workspace_id,contact_id) VALUES (${w.id},${c.id})`;
   const [o] = await db!`INSERT INTO offerings(workspace_id,code,display_name,status,description,price_type,price_amount,currency,billing_interval) VALUES (${w.id},'TEST','Curso Prueba','active','Prueba','fixed',360,'USD','one_time') RETURNING id`;
   const [t] = await db!`INSERT INTO channel_threads(contact_id,provider,integration_id,channel,external_conversation_id,metadata)
@@ -59,7 +61,7 @@ async function fixture(environment = 'test', options: { bonus?: boolean; rawStri
     await db!`INSERT INTO fulfillment_jobs(payment_id,workspace_id) VALUES (${p.id},${w.id})`;
   }
   const [n] = await db!`SELECT id FROM post_sale_notifications WHERE payment_id=${p.id} AND kind='payment_received'`;
-  return { replayStripe,paymentId: p.id as string, notificationId:n.id as string, botpressId:suffix,
+  return { participantPhoneE164:c.phone as string,replayStripe,paymentId: p.id as string, notificationId:n.id as string, botpressId:suffix,
     workspaceSlug:suffix,workspaceId:w.id as string,conversationId:v.id as string,threadId:t.id as string,contactId:c.id as string,
     bonusCode: bonus?.code ?? null, bonusName: bonus?.display_name ?? null };
 }
@@ -68,9 +70,11 @@ const deps = () => ({ db: db!, config, fetchImpl: eventFetch });
 run('post-sale payment / central / Agent A pipeline', () => {
   async function own(f: Awaited<ReturnType<typeof fixture>>, owner: 'meta'|'botpress' = 'meta') {
     const scope={workspaceId:f.workspaceId,wabaId:'101',phoneNumberId:'202'};
+    const participant = { phone: f.participantPhoneE164 };
+    stubWhatsAppPilotFixture(scope, participant.phone, ['turn','message','enrollment','post_sale']);
     await new PostgresWhatsAppRouteStore(db!).create(scope,owner);
     await db!`INSERT INTO studyx_private.whatsapp_scoped_identities(workspace_id,waba_id,phone_number_id,sender_id,contact_id,canonical_thread_id)
-      VALUES(${scope.workspaceId},${scope.wabaId},${scope.phoneNumberId},'5491100000000',${f.contactId},${f.threadId})`;
+      VALUES(${scope.workspaceId},${scope.wabaId},${scope.phoneNumberId},${participant.phone.slice(1)},${f.contactId},${f.threadId})`;
     return scope;
   }
   it.each([{created:true,partial:false},{created:false,partial:false},{created:false,partial:true}])(
@@ -150,7 +154,7 @@ run('post-sale payment / central / Agent A pipeline', () => {
       await db!`UPDATE channel_threads SET metadata='{}'::jsonb WHERE id=${f.threadId}`;
       await db!`INSERT INTO contact_channel_permissions(contact_id,channel,consent_status) VALUES(${f.contactId},'whatsapp','granted')`;
       await captureWhatsAppWebhookBatch(f.workspaceSlug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
-        {kind:'message',message_id:`wamid.${randomUUID()}`,status:'',occurred_at:new Date().toISOString(),payload:{message:{from:'5491100000000',type:'text',text:{body:'Hola'}}}}],db!);
+        {kind:'message',message_id:`wamid.${randomUUID()}`,status:'',occurred_at:new Date().toISOString(),payload:{message:{from:f.participantPhoneE164.slice(1),type:'text',text:{body:'Hola'}}}}],db!);
       const central=vi.fn(async()=>Response.json({payment_id:f.paymentId,enrollment_id:'retry-enrollment',student_id:'retry-student',
         enrollment_status:'active',student_was_created:true,access:{login_email:'ana@example.com',welcome_sent:false},
         bonus_enrollments:[{offering_code:f.bonusCode,enrollment_status:'active'}]},{status:201}));

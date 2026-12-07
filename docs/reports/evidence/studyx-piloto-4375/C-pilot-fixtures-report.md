@@ -1,0 +1,10 @@
+Fixtures preparados para B, sin runtime/migraciones/config ni tests HTTP/isolation de B.
+Helper tests/helpers/whatsapp-pilot-fixture.ts: scope completo, participante E164 exacto y lista no vacía de efectos obligatoria; no default universal, bypass ni testmode.
+12 archivos existentes: post-sale; whatsapp-cron-authorization; whatsapp-direct-delivery/drain-e2e/followups/turn; whatsapp-inbox-drain-wait/recovery; whatsapp-route-roundtrip; whatsapp-thread-continuity/turn-ownership; unit/messaging/whatsapp-direct-normalizer.
+Los fixtures declaran permisos antes de capturar/procesar; cada negativo conserva sus guardas y expectativas. No se cambiaron identidades ajenas para conceder acceso.
+Dos chats conservan concurrencia y aserciones: pilotInput(first/second) selecciona explícitamente cada participante justo antes de enviar; el primero ya cruzó el límite físico al habilitar el segundo. number_busy prepara el segundo con turn y restaura el principal antes de reanudar la llamada.
+Procesos hijos de crash/retry heredan STUDYX_WHATSAPP_PILOT_SCOPE_JSON exacto y NODE_OPTIONS de bloqueo de red; portable-import sólo importa módulos y no requiere política/effect grant.
+Post-sale corrige fixture inconsistente: scoped sender y captura usan el contacts.phone sintético real del fixture, antes eran un sender fijo distinto. No cambia ninguna expectativa de negocio.
+Ruling coordinador: roundtrip conserva vieja captura paused en cuarentena incluso tras pasar a Meta; añade entrada fresca permitida para competencia de consumidores y conserva cercos stale/inflight/uncertain/retry. Es un fortalecimiento autorizado del contrato.
+ESLint de helper+12 archivos, tsc --noEmit y git diff --check pasan; logs /private/tmp/studyx-piloto-4375-20261207/C-pilot-fixtures-{eslint,typecheck}.log.
+No se ejecutaron tests ni se afirma GREEN contra B: runtime B todavía ausente aquí. Integración, migración B y suite final corresponden root; C-coverage.md sigue fotografía estática anterior, sin commit adicional de esa matriz.

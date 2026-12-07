@@ -1,5 +1,6 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { openIndependentLocalTestDatabases } from '../helpers/db';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
@@ -8,7 +9,7 @@ import { ownsWhatsAppTurnRoute } from '@/features/messaging/adapters/whatsapp-tu
 
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const clients = process.env.TEST_DATABASE_URL ? openIndependentLocalTestDatabases(2) : [];
-afterAll(async () => { await Promise.all(clients.map(db => db.end())); });
+afterAll(async () => { vi.unstubAllEnvs(); await Promise.all(clients.map(db => db.end())); });
 
 run('paused WhatsApp owner round trip with two database consumers', () => {
   it('fences in-flight and uncertain output, captures without consuming, and rejects obsolete owners after return', async () => {
@@ -31,6 +32,8 @@ run('paused WhatsApp owner round trip with two database consumers', () => {
     // Only a synthetic confirmed outcome settles this fixture; no timeout clears uncertainty.
     expect(await a.release(scope, held.token, 'confirmed')).toBe(true);
     expect(await b.changeOwner(scope, 1, 'paused')).toMatchObject({ owner: 'paused', revision: 2 });
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
+    stubWhatsAppPilotFixture(scope, '+15125550199', ['turn']);
     const messageId = `wamid.${randomUUID()}`;
     await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{
       kind: 'message', message_id: messageId, status: '', occurred_at: new Date().toISOString(),
@@ -41,10 +44,21 @@ run('paused WhatsApp owner round trip with two database consumers', () => {
     expect(capture.direct_batch_id).toBeNull();
     expect(await db`SELECT capture_id FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id=${capture.id}::uuid`).toHaveLength(0);
     expect(await a.changeOwner(scope, 2, 'meta')).toMatchObject({ owner: 'meta', revision: 3 });
+    // A paused receipt never gains permission merely because the owner changes.
+    expect(await Promise.all([jobsA.claim('old-a-meta', 120000), jobsB.claim('old-b-meta', 120000)])).toEqual([null, null]);
+    const [quarantined] = await db`SELECT pilot_eligible_at,pilot_quarantined_at FROM studyx_private.whatsapp_webhook_inbox WHERE id=${capture.id}::uuid`;
+    expect(quarantined.pilot_eligible_at).toBeNull();
+    expect(quarantined.pilot_quarantined_at).not.toBeNull();
+    const freshId = `wamid.${randomUUID()}`;
+    await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{
+      kind: 'message', message_id: freshId, status: '', occurred_at: new Date().toISOString(),
+      payload: { message: { id: freshId, from: '15125550199', type: 'text', text: { body: 'Entrada permitida nueva' } } },
+    }], db);
+    const [fresh] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE workspace_id=${workspaceId}::uuid AND message_id=${freshId}`;
     const claimed = await Promise.all([jobsA.claim('a-meta', 120000), jobsB.claim('b-meta', 120000)]);
     expect(claimed.filter(Boolean)).toHaveLength(1);
     const job = claimed.find(Boolean)!;
-    expect(job).toMatchObject({ captureId: capture.id, expectedRevision: 3, attempts: 1 });
+    expect(job).toMatchObject({ captureId: fresh.id, expectedRevision: 3, attempts: 1 });
     expect(await jobsA.retry(job, 30000)).toBe(true);
     const output = (await a.reserve(scope, 'meta', 3))!;
     expect(output).toBeTruthy();
@@ -59,9 +73,9 @@ run('paused WhatsApp owner round trip with two database consumers', () => {
       expected: { scope, revision: 3 } })).toBe(false);
     expect(await ownsWhatsAppTurnRoute(db, { workspaceId, phoneNumberId: scope.phoneNumberId,
       provider: 'botpress', integrationId: 'fixture', expected: { scope, revision: 5 } })).toBe(true);
-    await db`UPDATE studyx_private.whatsapp_inbox_jobs SET next_attempt_at=now()-interval '1 second' WHERE capture_id=${capture.id}::uuid`;
+    await db`UPDATE studyx_private.whatsapp_inbox_jobs SET next_attempt_at=now()-interval '1 second' WHERE capture_id=${fresh.id}::uuid`;
     expect(await jobsB.claim('late-meta-retry', 120000)).toBeNull();
-    const [pending] = await db`SELECT state,attempts,token FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id=${capture.id}::uuid`;
+    const [pending] = await db`SELECT state,attempts,token FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id=${fresh.id}::uuid`;
     expect(pending).toEqual({ state: 'pending', attempts: 1, token: null });
     expect(await db`SELECT owner,revision::int FROM studyx_private.whatsapp_route_history WHERE workspace_id=${workspaceId}::uuid ORDER BY revision`).toEqual([
       { owner:'botpress',revision:1 }, { owner:'paused',revision:2 }, { owner:'meta',revision:3 },

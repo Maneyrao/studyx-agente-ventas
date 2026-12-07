@@ -1,3 +1,4 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -47,6 +48,7 @@ run('turn effects obey business-number ownership', () => {
         VALUES(${slug},'Migration test','active','sandbox') RETURNING id`;
       const scope = { workspaceId, wabaId: '571001', phoneNumberId: '571002' };
       const phone = `+1512${Math.floor(100000000 + Math.random() * 899999999)}`;
+      stubWhatsAppPilotFixture(scope, phone, ['turn','message']);
       const legacy: InboundEnvelope = { schema_version: 1, source: 'botpress', channel: 'whatsapp',
         integration_id: randomUUID(), external_message_id: randomUUID(), external_user_id: randomUUID(),
         external_conversation_id: randomUUID(), phone_e164: phone, trace_id: randomUUID(),

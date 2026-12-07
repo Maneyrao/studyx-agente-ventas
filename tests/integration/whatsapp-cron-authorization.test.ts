@@ -1,3 +1,4 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,6 +42,7 @@ run('cron handler authorization against local persistence', () => {
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
     vi.stubEnv('WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID', scope.wabaId);
     vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID', scope.phoneNumberId);
+    stubWhatsAppPilotFixture(scope, '+15125550198', ['turn']);
     const id = `wamid.${randomUUID()}`;
     await captureWhatsAppWebhookBatch(slug, {businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId}, [{kind:'message',message_id:id,status:'',occurred_at:new Date().toISOString(),payload:{message:{id,from:'15125550198',type:'text',text:{body:'Prueba sintética'}}}}], db!);
     for (let i=0; i<2; i++) {

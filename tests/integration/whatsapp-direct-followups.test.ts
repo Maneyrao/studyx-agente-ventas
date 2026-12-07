@@ -1,3 +1,4 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomInt, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -36,6 +37,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
     const scope={workspaceId,wabaId:String(randomInt(1e6,1e7)),phoneNumberId:String(randomInt(1e6,1e7))};
     await new PostgresWhatsAppRouteStore(db).create(scope,'meta');
     const sender=`1512${randomInt(1e8,1e9)}`,id=`wamid.${randomUUID()}`;
+    stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','media','payment','followup','projection']);
     await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
       {kind:'message',message_id:id,status:'',occurred_at:new Date().toISOString(),payload:{message:{id,from:sender,type:'text',text:{body:'Retomamos por chat'}}}}],db);
     const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;

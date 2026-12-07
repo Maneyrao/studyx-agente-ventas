@@ -1,3 +1,4 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { spawnSync } from 'node:child_process';
 import { randomUUID, randomInt } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -50,6 +51,7 @@ run('portable direct Agent A turn', () => {
   afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
   it('groups signed captures, generates through the real engine, commits once and resumes without another generation/send', async () => {
     const sender = `1512${randomInt(10000000, 99999999)}`;
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
     const captureIds: string[] = [];
     for (const text of ['Me interesa inglés', 'Quiero aprender para mi trabajo']) {
       const messageId = `wamid.${randomUUID()}`;
@@ -104,6 +106,7 @@ run('portable direct Agent A turn', () => {
   });
   it('passes verified unsupported media through the existing safe input-capability route', async () => {
     const sender = `1512${randomInt(10000000, 99999999)}`, messageId = `wamid.${randomUUID()}`;
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','media','projection']);
     await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
       occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'video', video: { id: 'unread' } } } }], db);
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
@@ -137,6 +140,7 @@ run('portable direct Agent A turn', () => {
 
   it('preserves opt-out without enqueuing a new lead projection', async () => {
     const sender = `1512${randomInt(10000000, 99999999)}`, messageId = `wamid.${randomUUID()}`;
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
     await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
       occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'text', text: { body: 'No me escribas más' } } } }], db);
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
@@ -151,6 +155,7 @@ run('portable direct Agent A turn', () => {
 
   it('recovers a crash after signed capture linking and strict lead projection failure before any generation', async () => {
     const sender = `1512${randomInt(10000000, 99999999)}`, messageId = `wamid.${randomUUID()}`;
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
     await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
       occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'text', text: { body: 'Hola' } } } }], db);
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
@@ -174,6 +179,7 @@ run('portable direct Agent A turn', () => {
   it.each(['profile_write', 'commit'] as const)('holds a stale model draft at %s when a signed newer STOP arrives without effects or repair writes', async boundary => {
     const sender = `1512${randomInt(10000000, 99999999)}`, messageId = `wamid.${randomUUID()}`;
     const initialText = 'Mi correo es ana@example.test';
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
     await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
       occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'text', text: { body: initialText } } } }], db);
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
@@ -217,6 +223,7 @@ run('portable direct Agent A turn', () => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
+    stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','call']);
     await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'message',
       message_id: incomingId, status: '', occurred_at: new Date().toISOString(), payload: { message: { id: incomingId, from: sender, type: 'text', text: { body: 'Llámame ahora' } } } }], db);
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${incomingId}`;
@@ -259,6 +266,7 @@ run('portable direct Agent A turn', () => {
       dispatch: (id, trace, owner) => dispatchAcknowledgedDirectCall(id, trace, owner, { db, provider }) });
     if (mode === 'number_busy') {
       const otherSender = `1513${randomInt(10000000, 99999999)}`, otherMessage = `wamid.${randomUUID()}`;
+      stubWhatsAppPilotFixture(scope, '+'+otherSender, ['turn']);
       await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'message',
         message_id: otherMessage, status: '', occurred_at: new Date().toISOString(), payload: { message: { id: otherMessage, from: otherSender, type: 'text', text: { body: 'Hola' } } } }], db);
       const [otherCapture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${otherMessage}`;
@@ -267,6 +275,7 @@ run('portable direct Agent A turn', () => {
       const routes = new PostgresWhatsAppRouteStore(db);
       const held = await routes.reserveIntent(scope, 'meta', 1, { logicalKey: `other:${randomUUID()}`, contactId: otherContact.contact_id });
       expect(held).toBeTruthy(); await routes.markSending(scope, held!.token);
+      stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','call']);
       expect(await resumeReceipt()).toEqual({ outcome: 'waiting', retryAfterMs: 1000 });
       expect(provider.placeCall).not.toHaveBeenCalled();
       await routes.release(scope, held!.token, 'confirmed');
@@ -285,6 +294,7 @@ run('portable direct Agent A turn', () => {
           findCallByInternalId:async()=>null,cancelCall:async()=>{}}});`;
       const childResult = spawnSync(process.execPath, ['node_modules/tsx/dist/cli.mjs', '-e', `(async()=>{${child}})()`], {
         cwd: process.cwd(), timeout: 15_000, encoding: 'utf8', env: { PATH: process.env.PATH, HOME: process.env.HOME,
+          STUDYX_WHATSAPP_PILOT_SCOPE_JSON: process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON, NODE_OPTIONS: process.env.NODE_OPTIONS,
           NODE_ENV: 'test', DATABASE_URL: process.env.TEST_DATABASE_URL, BUSINESS_WORKSPACE_SLUG: slug, STUDYX_WHATSAPP_DIRECT_ENABLED: 'true' } });
       expect(childResult.stderr).toBe('');
       expect(childResult.status).toBe(mode === 'crash_after_accept' ? 77 : 78);
