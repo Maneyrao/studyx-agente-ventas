@@ -1,3 +1,6 @@
+import type { VerifiedNormalizedWhatsAppMedia } from '@/features/messaging/adapters/whatsapp-direct-media-normalizer';
+import { resolveDirectWhatsAppTarget, WhatsAppDirectHold, assertLegacyWhatsAppIngressOwnership } from '@/features/messaging/adapters/postgres-whatsapp-direct-ingress';
+import type { WhatsAppScope } from '@/features/messaging/ports/whatsapp-route';
 import { resolveInboundChannelThread } from './channel-thread-continuity.service';
 export { ChannelIdentityConflictError } from './channel-thread-continuity.service';
 import { resolveContact, Contact } from './contact.service';
@@ -387,6 +390,11 @@ async function persistInbound(envelope: InboundEnvelope | DirectPreviewEnvelope,
       phases[name] = Date.now() - phaseMark;
       phaseMark = Date.now();
     };
+
+    if (!preview && envelope.source === 'botpress' && channel === 'whatsapp') {
+      await assertLegacyWhatsAppIngressOwnership(db, { workspaceSlug, integrationId: envelope.integration_id,
+        externalConversationId: envelope.external_conversation_id, rawNumber: envelope.message.metadata?.bot_phone_number_id });
+    }
 
     const reservations = await db<Array<{
       event_id: string;
@@ -798,6 +806,25 @@ export async function ingestCapturedWhatsAppPreview(captureId: string) {
 /** Internal entry for the direct Meta test number. The caller supplies only the signed capture's ID. */
 export async function ingestMetaTestCapture(captureId: string) {
   return ingestLocalWhatsAppCapture(captureId, 'meta-test');
+}
+
+/** Internal signed-inbox entry; never accepts caller-supplied contact identity. */
+export async function ingestDirectWhatsAppCapture(captureId: string, scope: WhatsAppScope, expectedRevision: number, normalizedMedia?: VerifiedNormalizedWhatsAppMedia) {
+  if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') throw new WhatsAppDirectHold('DIRECT_DISABLED');
+  return withSerializableTransaction(async db => {
+    const target = await resolveDirectWhatsAppTarget(db, scope, captureId, expectedRevision, normalizedMedia);
+    const { capture, normalized, identity } = target;
+    const integration = `${scope.wabaId}:${scope.phoneNumberId}`;
+    const result = await persistInbound({ schema_version: 1, source: 'whatsapp_cloud', channel: 'whatsapp',
+      integration_id: integration, external_message_id: capture.message_id, provider_message_id: capture.message_id,
+      external_conversation_id: identity.senderId, external_user_id: identity.senderId,
+      phone_e164: target.contact.phone, trace_id: captureId, identity_owner: 'agent_a_v1',
+      message: { type: 'text', text: normalized.text, occurred_at: capture.occurred_at.toISOString(),
+        reply_to_external_message_id: normalized.replyToId, metadata: { ...normalized.attribution, bot_phone_number_id: scope.phoneNumberId } },
+    }, { db, ...target });
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET direct_batch_id=${result.batch.batch_id}::uuid WHERE id=${captureId}::uuid`;
+    return { batchId: result.batch.batch_id, conversationId: result.conversation_id, turnId: result.inbound.id, phone: target.contact.phone };
+  }, { traceId: captureId });
 }
 
 export async function processInboundMessage(envelope: InboundEnvelope): Promise<IngestContext> {

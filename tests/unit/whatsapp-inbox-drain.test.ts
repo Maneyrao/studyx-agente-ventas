@@ -1,0 +1,25 @@
+import { describe, expect, it, vi } from 'vitest';
+import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
+import type { WhatsAppInboxJob } from '@/features/messaging/ports/whatsapp-inbox-jobs';
+const job: WhatsAppInboxJob = { captureId: 'capture', token: 'token', kind: 'message', attempts: 1,
+  expectedRevision: 1, decisionId: 'confirmed', scope: { workspaceId: 'workspace', wabaId: 'waba', phoneNumberId: 'phone' } };
+describe('direct inbox drain', () => {
+  it('does not touch pending jobs when disabled', async () => {
+    const claim = vi.fn();
+    expect((await drainWhatsAppInbox({ enabled: false, jobs: { claim, finish: vi.fn(), retry: vi.fn() },
+      processCapture: vi.fn(), processStatus: vi.fn(), limit: 2, deadlineMs: 100, workerId: 'test' })).claimed).toBe(0);
+    expect(claim).not.toHaveBeenCalled();
+  });
+  it('passes a confirmed decision to recovery and completes only with its token', async () => {
+    const jobs = { claim: vi.fn().mockResolvedValueOnce(job).mockResolvedValue(null), finish: vi.fn().mockResolvedValue(true), retry: vi.fn() };
+    const processCapture = vi.fn().mockResolvedValue({ outcome: 'done' });
+    expect((await drainWhatsAppInbox({ enabled: true, jobs, processCapture, processStatus: vi.fn(), limit: 2, deadlineMs: 1000, workerId: 'test' })).completed).toBe(1);
+    expect(processCapture).toHaveBeenCalledWith(expect.objectContaining({ ...job, deadlineAt: expect.any(Number) })); expect(jobs.finish).toHaveBeenCalledWith(job);
+  });
+  it('backs off failed processing without completing', async () => {
+    const jobs = { claim: vi.fn().mockResolvedValue(job), finish: vi.fn(), retry: vi.fn().mockResolvedValue(true) };
+    const result = await drainWhatsAppInbox({ enabled: true, jobs, processCapture: vi.fn().mockRejectedValue(new Error('offline')),
+      processStatus: vi.fn(), limit: 1, deadlineMs: 1000, workerId: 'test' });
+    expect(result.failed).toBe(1); expect(jobs.retry).toHaveBeenCalledWith(job); expect(jobs.finish).not.toHaveBeenCalled();
+  });
+});

@@ -1,3 +1,6 @@
+import { after } from 'next/server';
+import { metric } from '@vercel/functions';
+import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
 import { NextRequest, NextResponse } from 'next/server';
 import {
   matchesWhatsAppSignature,
@@ -67,7 +70,11 @@ export async function GET(request: NextRequest) {
   return new NextResponse(challenge, { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
 }
 
+export const maxDuration = 60;
+
 export async function POST(request: NextRequest) {
+  const started = Date.now();
+  try {
   const config = loadCaptureConfig();
   if (config.kind === 'disabled') return reject('NOT_FOUND', 404);
   if (config.kind === 'misconfigured') return reject('WHATSAPP_CAPTURE_UNCONFIGURED', 503);
@@ -87,11 +94,23 @@ export async function POST(request: NextRequest) {
     return reject('INVALID_WHATSAPP_PAYLOAD', 400);
   }
   try {
-    if (events.length > 0) await captureWhatsAppWebhookBatch(config.workspaceSlug, config.account, events);
+    if (events.length > 0) {
+      await captureWhatsAppWebhookBatch(config.workspaceSlug, config.account, events);
+      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true') {
+        after(async () => {
+          try { await drainWhatsAppInbox({ deadlineMs: 45_000, limit: 8 }); }
+          catch { logger.error({ event: 'whatsapp.inbox.wakeup_failed' }); }
+        });
+      }
+    }
     return NextResponse.json({ received: true });
   } catch {
     // No provider payload, recipient or database error detail in logs.
     logger.error({ event: 'whatsapp.webhook.capture_failed', event_count: events.length });
     return reject('WHATSAPP_CAPTURE_UNAVAILABLE', 503);
+  }
+  } finally {
+    metric('whatsapp.webhook.handler_ms', Date.now() - started, { operation: 'capture' });
+    metric('whatsapp.webhook.invocations', 1, { operation: 'capture' });
   }
 }
