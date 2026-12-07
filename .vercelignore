@@ -10,7 +10,10 @@
 # El agente de Botpress es un deployable aparte (`adk deploy`): trae su propio
 # node_modules y artefactos de build, 831 MB que no tienen nada que hacer en el
 # bundle de Next. Subirlo colgaba el deploy.
-botpress-agent/
+# Excepción: la ruta directa de WhatsApp ejecuta el turno de Emma en Next e importa
+# código fuente de botpress-agent/src, así que sólo esa carpeta viaja al build.
+botpress-agent/*
+!botpress-agent/src/
 
 # Artefactos y material que no participa del runtime.
 .adk/
