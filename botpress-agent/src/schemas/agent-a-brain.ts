@@ -1,6 +1,6 @@
 import { CHAT_FOLLOWUP_TOPIC_MAX } from '../../../src/shared/conversation/chat-followup';
 import { COURSE_MENTION_ROLES_V1 } from '../../../src/shared/conversation/course-mentions';
-import { z } from '@botpress/runtime';
+import { z } from '@bpinternal/zui';
 import { ConversationMoveV1Schema } from './conversation-pipeline';
 import { TurnRejectionV1Schema } from './turn-rejection';
 import { CommercialTurnPlanV1Schema } from './agent-a-commercial-plan';

@@ -41,6 +41,12 @@ describe.skipIf(!process.env.TEST_DATABASE_URL?.endsWith('/studyx_whatsapp_previ
     const traceId = randomUUID();
     const decision = await commitAgentDecision({ turn_id: turnId, trace_id: traceId,
       supports_send_fencing: true, supports_multi_outbound: true,
+      ...(optOut ? {} : { agent_turn_v2: { schema_version: 2 as const, conversation_only: true, proposal: {
+        schema_version: 1 as const,
+        move: { schema_version: 1 as const, move: 'ask_course_information' as const, secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: ['Podemos seguir por acá.'], call_offer: null }, proposed_action: { type: 'none' as const },
+        course_mentions: [], used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null,
+      } } }),
       decision: { schema_version: 3, intent: optOut ? 'opt_out' : 'commercial', kind: 'reply',
         response: optOut ? 'Listo, no te enviaremos más mensajes.' : 'Podemos seguir por acá.',
         response_type: optOut ? 'opt_out_ack' : 'commercial_reply', business_action: null, memory_candidates: [], missing_information: [],

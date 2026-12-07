@@ -1,5 +1,5 @@
 import type { CommitDecisionResponse } from '../../schemas/contracts'
-import { StudyxHttpError } from '../../utils/http'
+import { StudyxHttpError } from '../../utils/http-portable'
 
 type CommitReceiptStep = <T>(name: string, run: () => Promise<T>, options?: { maxAttempts?: number }) => Promise<T>
 

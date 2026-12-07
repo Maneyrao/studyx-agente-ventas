@@ -30,3 +30,27 @@ La revisión de etapa 2 encontró y corrigió dos P1 con RED→GREEN: la cola de
 La dependencia de esquema declarada es la misma Zui 2.4.1 que resuelve el SDK real de Botpress; no se cambian esquemas, brain ni prompt. El stub exclusivo de tests utiliza esa biblioteca real para representar los tipos del runtime. Los handlers nuevos usan `@vercel/functions` 3.12.1 para contadores y duración sin datos personales; no se consultó ni activó Observability remoto. Zod del backend conserva 4.4.3.
 
 La prueba de procedencia H2 detectó el cambio de workflow durante la extracción (16/17 en la selección con importación portable). Es un bloqueo esperado del pin anterior: se re-fijará al candidato de código congelado antes de la verificación final, conservando brain v218/canónico v126. No se debilita el guard ni se publica el artefacto.
+
+### Entrega y recuperación (etapa3)
+
+Revisión architect completada tras dos rondas de correcciones: proveedor Botpress explícito aunque sólo haya credenciales Meta; rechazo429 confirmado con evidencia y reintento acotado; intención lógica y reserva atómicas; ventana de retorno derivada de ingresos Botpress verificados; excepción de plantilla previamente aprobada; liberación ante denegación concluyente antes de enviar; recuperación tras caída antes de iniciar un reintento confirmado. Los resultados inciertos siguen sin reenvío automático.
+
+Pruebas finales de paquete: 24/24 integración (21 entrega,3 rutas),25/25 unitarias de canal/medios/typing/normalización, ESLint aprobado. Incluyen caídas reales de procesos hijo antes y después de un posible envío. No se llamó a Meta ni a modelos reales. Las migraciones03 y04 se aplicaron sólo en PostgreSQL descartable local.
+
+El modo directo reutiliza transcripción Groq/Gemini y descripción de imágenes Gemini existentes. Los formatos no interpretables conservan el camino del modelo para pedir texto; no se agregaron intérpretes ni ofertas. Descarga y modelo suceden fuera de transacciones, con límites de tiempo/tamaño/tipo/hash y sin registrar contenido o URLs privadas.
+
+### Motor único (etapa4)
+
+Botpress y Meta invocan el mismo `runAgentATurn`, extraído del workflow activo. Se conservan contexto completo, herramientas, reparación, candidatos cercados, recuperación D2 del enlace, observación y commit. La adaptación directa usa servicios internos, sin HTTP contra sí misma ni límites del piloto.
+
+Replay de los ocho recorridos del plan: datos faltantes, correo corregido, cambio de curso, promoción vigente, material solicitado, plan elegido, destino alternativo de llamada y entrada que invalida un borrador. Los doce casos del motor incluyen además paridad del contexto, reparación de verdad, rechazo seguro del enlace y presupuesto/reintento. Grupo enfocado inicial203/203; tras correcciones22/22 de control de frescura, ciclo del trabajo y proyección estricta.
+
+La revisión cerró tres P1: captura firmada aún no ingerida invalida perfil/efecto obsoleto; llamada tardía reserva consentimiento, entrega y dueño dentro de la misma transacción antes del HTTP de voz; lead pendiente se recupera idempotentemente tras confirmar el lote. Un segundo análisis detectó la carrera inversa del snapshot SERIALIZABLE: migración05 agrega `ingress_revision`, separado de la revisión de propiedad. Una captura modifica esa fila y fuerza40001 en un snapshot anterior. RED reproducido y luego18/18 de ownership/webhook/directo aprobados, incluidos ambos órdenes de concurrencia.
+
+La misma revisión consideró los tres P1 resueltos. El despacho de cita y recuperación de llamada fallida se completa en5B. El build de producción usa un tsconfig sin alias al stub; Botpress conserva su adaptador de runtime y comparte las mismas funciones puras.
+
+### Compatibilidad del piloto
+
+El piloto conserva conversación de texto y sus prohibiciones. Una comprobación interna única exige URL loopback, nombre real de base preview, workspace sandbox/staging activo, destinatario habilitado, lote completo firmado y coherente, sin vínculo directo ni rutas/historia registradas. Commit sólo conversation_only sin efectos, o el acuse de opt-out operativo preexistente; continuidad sólo partes persistidas de texto, autorizadas y sin links/adjuntos/acciones. Nunca se concede permiso por falta de token/ruta.
+
+Pruebas en un cluster descartable separado55433: regresión del piloto RED9 fallidos/1aprobado antes del guard acotado; después10/10 aprobados (conversación HTTP, duplicados, entrega, lectura). Helper de procedencia: unitarias3/3 e integración2/2 con casos negativos de origen/lote mixto/canal directo/rutas. No se tocó el proceso, número ni configuración del piloto en uso.

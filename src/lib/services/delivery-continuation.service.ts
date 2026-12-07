@@ -1,5 +1,8 @@
 import { withSerializableTransaction } from '@/lib/db/transaction';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
+import { ownsWhatsAppTurnRoute } from '@/features/messaging/adapters/whatsapp-turn-ownership';
+import { isRestrictedLocalMetaTestTurn } from '@/features/messaging/adapters/restricted-meta-test-turn';
+import { verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 
 export interface DeliveryContinuationInput {
   outbound_id: string;
@@ -17,13 +20,24 @@ export async function authorizeDeliveryContinuation(input: DeliveryContinuationI
   return withSerializableTransaction(async db => {
     const [delivery] = await db<Array<{ id: string; conversation_id: string; turn_id: string;
       decision_created_at: string; batch_id: string | null; state: string;
-      physical_send_state: string | null; provider_message_id: string | null; leased_by: string | null }>>`
+      physical_send_state: string | null; provider_message_id: string | null; leased_by: string | null;
+      provider: string; integration_id: string; channel: string; workspace_id: string; business_phone_number_id: string | null;
+      pilot_text_only: boolean; content: string; authorized_egress: unknown }>>`
       SELECT od.id, od.conversation_id, od.state, od.physical_send_state, od.provider_message_id, od.leased_by,
-        ad.turn_id, ad.created_at AS decision_created_at, origin.batch_id
+        ad.turn_id, ad.created_at AS decision_created_at, origin.batch_id,
+        od.provider, od.integration_id, od.channel, workspace.id AS workspace_id,
+        thread.metadata->>'bot_phone_number_id' AS business_phone_number_id,
+        ad.business_action IS NULL AND NOT (outbound.metadata ? 'course_program')
+          AND NOT EXISTS(SELECT 1 FROM call_sessions cs WHERE cs.source_turn_id=ad.turn_id)
+          AND COALESCE(jsonb_array_length(outbound.metadata#>'{authorized_egress,authorized_urls}'),0)=0 AS pilot_text_only,
+        outbound.content, outbound.metadata->'authorized_egress' AS authorized_egress
       FROM outbound_deliveries od
       JOIN agent_decision_outbound_parts part ON part.message_id = od.message_id
       JOIN agent_decisions ad ON ad.id = part.decision_id
+      JOIN messages outbound ON outbound.id=od.message_id
       JOIN messages origin ON origin.id = ad.turn_id
+      JOIN conversations conversation ON conversation.id=od.conversation_id
+      JOIN channel_threads thread ON thread.id=conversation.channel_thread_id
       JOIN workspace_contacts membership ON membership.contact_id = od.contact_id
       JOIN workspaces workspace ON workspace.id = membership.workspace_id
       WHERE od.message_id = ${input.outbound_id}::uuid
@@ -33,6 +47,13 @@ export async function authorizeDeliveryContinuation(input: DeliveryContinuationI
       FOR UPDATE OF od
     `;
     if (!delivery) return result('not_owner');
+    const restrictedLocalPilot = delivery.provider === 'whatsapp_cloud' && delivery.pilot_text_only
+      && verifyAuthorizedEgress({ content: delivery.content, manifest: delivery.authorized_egress }).ok
+      && await isRestrictedLocalMetaTestTurn(db, delivery.turn_id);
+    if (!restrictedLocalPilot && delivery.channel === 'whatsapp' && (delivery.business_phone_number_id || delivery.provider === 'whatsapp_cloud')
+      && !await ownsWhatsAppTurnRoute(db, { workspaceId: delivery.workspace_id,
+        phoneNumberId: delivery.business_phone_number_id, provider: delivery.provider, integrationId: delivery.integration_id,
+      })) return result('not_owner', 'WHATSAPP_ROUTE_NOT_OWNER');
     if (delivery.provider_message_id || ['submitted', 'delivered'].includes(delivery.state)) {
       return result('not_owner', 'ALREADY_SUBMITTED', delivery.provider_message_id);
     }

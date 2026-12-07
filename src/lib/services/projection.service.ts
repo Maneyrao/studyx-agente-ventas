@@ -371,6 +371,7 @@ export async function upsertInboundLeadProjection(
   input: InboundLeadProjectionInput,
   deps: {
     sql?: DbClient;
+    strict?: boolean;
     loadSheetsConfig?: typeof loadSheetsProjectionConfig;
     loadWorkspaceConfig?: typeof loadBusinessWorkspaceConfig;
   } = {},
@@ -428,6 +429,7 @@ export async function upsertInboundLeadProjection(
       contact_id: input.contactId,
       error: String(error),
     });
+    if (deps.strict) throw new Error('INBOUND_LEAD_PROJECTION_UNAVAILABLE');
     return 'skipped';
   }
 }

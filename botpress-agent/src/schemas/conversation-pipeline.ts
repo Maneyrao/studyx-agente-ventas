@@ -1,4 +1,4 @@
-import { z } from '@botpress/runtime';
+import { z } from '@bpinternal/zui';
 
 export const ConversationMoveKindV1Schema = z.enum([
   'greeting', 'browse_catalog', 'select_area', 'select_course',

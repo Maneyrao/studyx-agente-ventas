@@ -20,6 +20,9 @@
     "allowImportingTsExtensions": true,
     "noEmit": true,
     "paths": {
+      "@/*": [
+        "../src/*"
+      ],
       "@botpress/runtime/_types/*": [
         "./.adk/*-types"
       ]

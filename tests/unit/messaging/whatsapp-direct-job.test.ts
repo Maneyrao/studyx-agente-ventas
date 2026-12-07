@@ -1,0 +1,72 @@
+import { describe, it, expect, vi } from 'vitest';
+import { createDirectWhatsAppProcessors, directAgentAReadiness, type DirectJobPorts } from '@/features/messaging/application/run-whatsapp-direct-job';
+import type { WhatsAppInboxJob } from '@/features/messaging/ports/whatsapp-inbox-jobs';
+import type { ClaimedTurn } from '../../../botpress-agent/src/schemas/contracts';
+const job: WhatsAppInboxJob = { captureId: 'capture', scope: { workspaceId: 'workspace', wabaId: 'waba', phoneNumberId: 'number' },
+  expectedRevision: 4, kind: 'message', token: 'lease', attempts: 1, decisionId: null };
+const confirmed = { decisionId: 'persisted', traceId: 'original-trace', parts: [{ id: 'authorized-part', attempt: 1 }], callId: null };
+function fixture() {
+  const ports: DirectJobPorts = { owns: vi.fn().mockResolvedValue(true), coalesce: vi.fn().mockResolvedValue({ batchId: 'batch' }),
+    confirmed: vi.fn().mockResolvedValue(null), claim: vi.fn().mockResolvedValue({ outcome: 'claimed' } as ClaimedTurn),
+    run: vi.fn().mockResolvedValue(confirmed), deliver: vi.fn().mockResolvedValue({ outcome: 'done', decisionId: confirmed.decisionId }),
+    receipt: vi.fn().mockResolvedValue(undefined) };
+  return { ports, processors: createDirectWhatsAppProcessors(ports) };
+}
+describe('direct inbox orchestration boundary', () => {
+  it('recovers a committed decision before claim or generation after a crash', async () => {
+    const { ports, processors } = fixture(); vi.mocked(ports.confirmed).mockResolvedValue(confirmed);
+    expect(await processors.processCapture(job)).toEqual({ outcome: 'done', decisionId: 'persisted' });
+    expect(ports.claim).not.toHaveBeenCalled(); expect(ports.run).not.toHaveBeenCalled();
+    expect(ports.deliver).toHaveBeenCalledWith(job, confirmed);
+  });
+  it('coalesces pending captures before claim and calls one shared motor', async () => {
+    const { ports, processors } = fixture(); await processors.processCapture(job);
+    expect(vi.mocked(ports.coalesce).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.claim).mock.invocationCallOrder[0]!);
+    expect(ports.run).toHaveBeenCalledTimes(1); expect(ports.deliver).toHaveBeenCalledTimes(1);
+  });
+  it('uses an authoritative result committed concurrently with a losing claim', async () => {
+    const { ports, processors } = fixture(); vi.mocked(ports.claim).mockResolvedValue({ outcome: 'completed' });
+    vi.mocked(ports.confirmed).mockResolvedValueOnce(null).mockResolvedValueOnce(confirmed);
+    expect(await processors.processCapture(job)).toMatchObject({ outcome: 'done' }); expect(ports.run).not.toHaveBeenCalled();
+  });
+  it('honors owner/revision changes before claim and before model initiation', async () => {
+    for (const check of [1, 2, 3]) {
+      const { ports, processors } = fixture(); let current = 0;
+      vi.mocked(ports.owns).mockImplementation(async () => ++current !== check);
+      expect(await processors.processCapture(job)).toEqual({ outcome: 'held' }); expect(ports.run).not.toHaveBeenCalled();
+    }
+  });
+  it('starts typing before media work and cleans up on errors and early returns', async () => {
+    for (const fail of [false, true]) {
+      const { ports, processors } = fixture(); const stop = vi.fn();
+      ports.typing = vi.fn().mockResolvedValue(stop);
+      if (fail) vi.mocked(ports.coalesce).mockRejectedValueOnce(new Error('media failed'));
+      if (fail) await expect(processors.processCapture(job)).rejects.toThrow('media failed');
+      else await processors.processCapture(job);
+      expect(vi.mocked(ports.typing).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.coalesce).mock.invocationCallOrder[0]!);
+      expect(stop).toHaveBeenCalledTimes(1);
+    }
+  });
+  it('waits for a grouped window without generating', async () => {
+    const { ports, processors } = fixture(); vi.mocked(ports.claim).mockResolvedValue({ outcome: 'waiting', retry_after_ms: 450 });
+    expect(await processors.processCapture(job)).toEqual({ outcome: 'waiting', retryAfterMs: 450 }); expect(ports.run).not.toHaveBeenCalled();
+  });
+  it('reconciles signed historical receipts even after migration rollback', async () => {
+    const { ports, processors } = fixture(); vi.mocked(ports.owns).mockResolvedValue(false);
+    expect(await processors.processStatus({ ...job, kind: 'status' })).toEqual({ outcome: 'done' });
+    expect(ports.receipt).toHaveBeenCalledTimes(1); expect(ports.run).not.toHaveBeenCalled();
+  });
+});
+
+describe('direct technical readiness', () => {
+  const configured = { AGENT_A_BRAIN_V1_ENABLED: 'true', AGENT_A_BRAIN_V1_SHADOW: 'false',
+    AGENT_A_PLANNERLESS_V2: 'true', DEEPSEEK_API_KEY: 'fixture', DEEPSEEK_MODEL: 'deepseek-v4-flash' };
+  it('requires authoritative plannerless configuration before the first claim', () => {
+    expect(directAgentAReadiness(configured)).toBeNull();
+    for (const key of ['AGENT_A_BRAIN_V1_ENABLED', 'AGENT_A_PLANNERLESS_V2', 'DEEPSEEK_API_KEY']) {
+      expect(directAgentAReadiness({ ...configured, [key]: '' })).not.toBeNull();
+    }
+    expect(directAgentAReadiness({ ...configured, DEEPSEEK_MODEL: 'other' })).toBe('DIRECT_MODEL_NOT_PINNED');
+    expect(directAgentAReadiness({ ...configured, AGENT_A_BRAIN_V1_SHADOW: 'true' })).toBe('DIRECT_AUTHORITATIVE_BRAIN_REQUIRED');
+  });
+});

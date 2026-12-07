@@ -13,7 +13,8 @@
   },
   "dependencies": {
     "@botpress/evals": "2.0.8",
-    "@botpress/runtime": "2.0.8"
+    "@botpress/runtime": "2.0.8",
+    "@bpinternal/zui": "2.4.1"
   },
   "devDependencies": {
     "@botpress/adk-cli": "2.0.8",

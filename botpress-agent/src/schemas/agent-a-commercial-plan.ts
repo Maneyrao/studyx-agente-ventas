@@ -1,4 +1,4 @@
-import { z } from '@botpress/runtime';
+import { z } from '@bpinternal/zui';
 
 /**
  * CommercialTurnPlanV1 — Agent A's own reading of the turn, produced by the

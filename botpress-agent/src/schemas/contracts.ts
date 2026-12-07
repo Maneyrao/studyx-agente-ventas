@@ -1,5 +1,5 @@
 import { ChatFollowupCapabilitySchema, ContactProfileContextV1Schema, RecordedNegotiationFactsV1Schema, CourseBonusLadderV1Schema, SalesProfileMemoriesV1Schema, ClaimFichaV1Schema } from './agent-a-brain'
-import { z } from '@botpress/runtime'
+import { z } from '@bpinternal/zui'
 import { ConversationPipelineCommitV1Schema } from './conversation-pipeline'
 import { AgentATurnCommitV2Schema } from './agent-turn-v2'
 import { TurnRejectionCodeSchema } from './turn-rejection'

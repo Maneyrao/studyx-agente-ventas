@@ -23,6 +23,7 @@ type CallRow = {
   id: string;
   contact_id: string;
   conversation_id: string;
+  source_turn_id: string;
   phone_e164: string;
   status: string;
   provider_call_id: string | null;
@@ -107,13 +108,16 @@ async function bindLegacyWorkspace(
   return workspaceId;
 }
 
+export type BeforeDispatchClaim = (tx: postgres.TransactionSql,
+  row: Readonly<Pick<CallRow, 'id' | 'contact_id' | 'conversation_id' | 'source_turn_id'>>) => Promise<boolean>;
+
 export class PostgresCallStore implements CallStore, RetellToolCallCorrelationStore {
-  constructor(private readonly db: postgres.Sql) {}
+  constructor(private readonly db: postgres.Sql, private readonly options: { beforeDispatchClaim?: BeforeDispatchClaim } = {}) {}
 
   async claimDispatch(callId: string, workerId: string): Promise<DispatchClaim> {
     return this.db.begin(async (tx) => {
       const rows = await tx<Array<CallRow>>`
-        SELECT cs.id, cs.contact_id, cs.conversation_id,
+        SELECT cs.id, cs.contact_id, cs.conversation_id, cs.source_turn_id,
                COALESCE(
                  NULLIF(btrim(cs.destination_phone_e164), ''),
                  NULLIF(btrim(c.declared_phone), ''),
@@ -145,6 +149,9 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
 
       const context = parseCallContext(row.context_snapshot);
       if (hashCallContext(context) !== row.context_hash_hex) throw new Error('CALL_CONTEXT_HASH_MISMATCH');
+      if (this.options.beforeDispatchClaim && !await this.options.beforeDispatchClaim(tx, row)) {
+        return { outcome: 'busy' as const, providerCallId: null };
+      }
       await tx`
         UPDATE call_sessions
         SET status = 'dispatching', dispatch_lease_owner = ${workerId},

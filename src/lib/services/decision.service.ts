@@ -1,4 +1,7 @@
 import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
+import { ownsWhatsAppTurnRoute, assertFreshWhatsAppInbound } from '@/features/messaging/adapters/whatsapp-turn-ownership';
+import { isRestrictedLocalMetaTestTurn, isRestrictedMetaTestCommit } from '@/features/messaging/adapters/restricted-meta-test-turn';
+import type { WhatsAppScope } from '@/features/messaging/ports/whatsapp-route';
 import { isCheckoutLockedV1 } from '@/features/payments/application/negotiation-payment-state';
 import { courseBonusLadderRejectionSubjectsV1 } from '@/shared/conversation/bonus-ladder-rejection';
 import { copyNamesCourseV1 } from '@/shared/conversation/course-bonus-claim';
@@ -186,6 +189,8 @@ export interface CommitDecisionInput {
   /** New workflow capability: stale model results may yield to a newer inbound batch. */
   supports_turn_supersession?: boolean;
   supports_send_fencing?: boolean;
+  /** Internal direct worker proof; identities are re-derived from the immutable inbound. */
+  transport_ownership?: { scope: WhatsAppScope; revision: number };
   /** Immutable PII-free classification of generation/policy outcomes. */
   turn_diagnostics?: TurnDiagnosticsV1 | null;
   decision: AnyDecision;
@@ -288,6 +293,8 @@ interface TurnPolicyRow extends Message {
   consent_status: 'unknown' | 'granted' | 'revoked' | null;
   provider: string;
   integration_id: string;
+  whatsapp_business_phone_number_id?: string | null;
+  transport_workspace_id?: string | null;
   channel: ConversationChannel;
   batch_id: string | null;
   conversation_seq: number;
@@ -446,8 +453,11 @@ async function loadTurnPolicy(turnId: string, db: DbClient): Promise<TurnPolicyR
       c.deleted_at,
       c.phone,
       ccp.consent_status,
-      ct.provider,
-      ct.integration_id,
+      CASE WHEN ce.provider='whatsapp_cloud' THEN ce.provider ELSE ct.provider END AS provider,
+      CASE WHEN ce.provider='whatsapp_cloud' THEN ce.integration_id ELSE ct.integration_id END AS integration_id,
+      COALESCE(ce.payload#>>'{message,metadata,bot_phone_number_id}',ct.metadata->>'bot_phone_number_id') AS whatsapp_business_phone_number_id,
+      (SELECT w.id FROM workspaces w JOIN workspace_contacts wc ON wc.workspace_id=w.id AND wc.contact_id=m.contact_id
+        WHERE w.slug=${loadBusinessWorkspaceConfig().workspaceSlug} AND w.status='active' LIMIT 1) AS transport_workspace_id,
       conv.channel,
       COALESCE((
         SELECT array_agg(candidate.content ORDER BY candidate.conversation_seq, candidate.created_at, candidate.id)
@@ -659,6 +669,21 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       }
 
     const turn = await loadTurnPolicy(validatedInput.turn_id, db);
+    const restrictedLocalPilot = turn.channel === 'whatsapp' && turn.provider === 'whatsapp_cloud'
+      && isRestrictedMetaTestCommit(validatedInput) && await isRestrictedLocalMetaTestTurn(db, turn.id);
+    if (!restrictedLocalPilot && turn.channel === 'whatsapp' && turn.transport_workspace_id
+      && (turn.whatsapp_business_phone_number_id || turn.provider === 'whatsapp_cloud' || validatedInput.transport_ownership)
+      && !await ownsWhatsAppTurnRoute(db, {
+        workspaceId: turn.transport_workspace_id, phoneNumberId: turn.whatsapp_business_phone_number_id ?? null,
+        provider: turn.provider, integrationId: turn.integration_id, expected: validatedInput.transport_ownership,
+      })) throw new DecisionPolicyError('WHATSAPP_ROUTE_NOT_OWNER');
+    if (!restrictedLocalPilot && turn.channel === 'whatsapp' && turn.provider === 'whatsapp_cloud' && turn.transport_workspace_id
+      && turn.whatsapp_business_phone_number_id) {
+      await assertFreshWhatsAppInbound(db, { sourceTurnId: turn.id, scope: {
+        workspaceId: turn.transport_workspace_id, wabaId: turn.integration_id.split(':')[0],
+        phoneNumberId: turn.whatsapp_business_phone_number_id,
+      } });
+    }
     // Capability-gated so legacy callers retain their established concurrency
     // contract. The current Botpress workflow opts in: if a customer sends a
     // new batch while the model is generating, the stale proposal is persisted

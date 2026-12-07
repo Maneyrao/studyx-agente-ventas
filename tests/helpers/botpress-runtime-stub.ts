@@ -5,7 +5,7 @@
  * subpath in a transitive dependency), so unit tests that exercise
  * botpress-agent source get this minimal, side-effect-free surface instead.
  */
-import { z } from 'zod';
+import { z } from '@bpinternal/zui';
 
 export { z };
 

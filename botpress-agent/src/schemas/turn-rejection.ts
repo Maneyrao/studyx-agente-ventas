@@ -1,4 +1,4 @@
-import { z } from '@botpress/runtime'
+import { z } from '@bpinternal/zui'
 
 /**
  * Espejo de `src/features/conversation/domain/turn-rejection.ts`.

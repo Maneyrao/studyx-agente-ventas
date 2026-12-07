@@ -1,4 +1,4 @@
-import { z } from '@botpress/runtime'
+import { z } from '@bpinternal/zui'
 
 export const CallEventProviderSchema = z.enum(['telegram_sandbox', 'retell'])
 

@@ -1,4 +1,4 @@
-import { z } from '@botpress/runtime';
+import { z } from '@bpinternal/zui';
 import { AgentAProposedActionSchema, AgentATurnProposalV1Schema } from './agent-a-brain';
 
 /** Mirror of the backend-owned plannerless commit contract. */

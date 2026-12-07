@@ -808,10 +808,61 @@ export async function ingestMetaTestCapture(captureId: string) {
   return ingestLocalWhatsAppCapture(captureId, 'meta-test');
 }
 
+/** Same post-commit first-lead projection for every canonical inbound transport. */
+async function projectInboundLead(result: Pick<Awaited<ReturnType<typeof persistInbound>>, 'replayed' | 'explicit_opt_out' | 'contact' | 'captured_identity'>, traceId: string, options: { replay?: boolean; strict?: boolean } = {}): Promise<void> {
+  const { replayed, explicit_opt_out, contact, captured_identity } = result;
+  // Todo primer contacto es un lead, aun antes de conocer su nombre. Se crea
+  // una única fila estable por contact_id y cada mensaje posterior la enriquece
+  // con la identidad disponible. Un opt-out se conserva en PostgreSQL para
+  // cumplimiento, pero nunca se exporta como oportunidad comercial a Sheets.
+  if ((!replayed || options.replay) && !explicit_opt_out) {
+    const profile = await timedStage('ingest.profile', { trace_id: traceId }, () => loadContactProfileV1(contact.id));
+    const canonical = profile ? contactProfileValuesV1(profile) : null;
+    const effectiveName = captured_identity?.name ?? contact.name;
+    const { nombre, apellido } = canonical ? { nombre: canonical.nombre ?? undefined, apellido: canonical.apellido ?? undefined } : effectiveName
+      ? splitFullName(effectiveName)
+      : { nombre: undefined, apellido: undefined };
+    await timedStage('ingest.projection_enqueue', { trace_id: traceId }, () => upsertInboundLeadProjection({
+      contactId: contact.id,
+      phone: canonical?.telefono ?? captured_identity?.declaredPhone ?? contact.declared_phone ?? contact.phone,
+      nombre,
+      apellido,
+      email: canonical ? canonical.correo ?? undefined : captured_identity?.email ?? contact.email ?? undefined,
+      traceId: traceId,
+    }, { strict: options.strict }));
+  }
+}
+
+/** Resume the idempotent lead outbox after a crash following canonical capture linking. */
+export async function recoverDirectWhatsAppCaptureProjection(captureId: string, scope: WhatsAppScope, expectedRevision: number): Promise<void> {
+  const [row] = await sql<Array<Contact & { content: string; consent_revoked: boolean }>>`
+    SELECT contact.*,message.content,
+      EXISTS(SELECT 1 FROM contact_channel_permissions permission WHERE permission.contact_id=contact.id
+        AND permission.consent_status='revoked') AS consent_revoked
+    FROM studyx_private.whatsapp_webhook_inbox capture
+    JOIN studyx_private.whatsapp_routes route ON route.workspace_id=capture.workspace_id
+      AND route.waba_id=capture.business_account_id AND route.phone_number_id=capture.phone_number_id
+      AND route.owner='meta' AND route.revision=${expectedRevision}
+    JOIN messages message ON message.batch_id=capture.direct_batch_id AND message.direction='inbound'
+    JOIN channel_events event ON event.id=message.source_event_id AND event.provider='whatsapp_cloud'
+      AND event.integration_id=${scope.wabaId + ':' + scope.phoneNumberId} AND event.external_message_id=capture.message_id
+    JOIN conversations conversation ON conversation.id=message.conversation_id AND conversation.contact_id=message.contact_id
+    JOIN studyx_private.whatsapp_scoped_identities identity ON identity.canonical_thread_id=conversation.channel_thread_id
+      AND identity.contact_id=message.contact_id AND identity.workspace_id=capture.workspace_id
+      AND identity.waba_id=capture.business_account_id AND identity.phone_number_id=capture.phone_number_id
+      AND identity.sender_id=capture.payload#>>'{message,from}'
+    JOIN contacts contact ON contact.id=message.contact_id
+    WHERE capture.id=${captureId}::uuid AND capture.kind='message' AND capture.workspace_id=${scope.workspaceId}::uuid
+      AND capture.business_account_id=${scope.wabaId} AND capture.phone_number_id=${scope.phoneNumberId}`;
+  if (!row) throw new Error('WHATSAPP_CAPTURE_PROJECTION_NOT_AUTHORIZED');
+  await projectInboundLead({ replayed: true, explicit_opt_out: row.consent_revoked || isExplicitOptOut(row.content),
+    contact: row, captured_identity: undefined }, captureId, { replay: true, strict: true });
+}
+
 /** Internal signed-inbox entry; never accepts caller-supplied contact identity. */
 export async function ingestDirectWhatsAppCapture(captureId: string, scope: WhatsAppScope, expectedRevision: number, normalizedMedia?: VerifiedNormalizedWhatsAppMedia) {
   if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') throw new WhatsAppDirectHold('DIRECT_DISABLED');
-  return withSerializableTransaction(async db => {
+  const persisted = await withSerializableTransaction(async db => {
     const target = await resolveDirectWhatsAppTarget(db, scope, captureId, expectedRevision, normalizedMedia);
     const { capture, normalized, identity } = target;
     const integration = `${scope.wabaId}:${scope.phoneNumberId}`;
@@ -819,12 +870,15 @@ export async function ingestDirectWhatsAppCapture(captureId: string, scope: What
       integration_id: integration, external_message_id: capture.message_id, provider_message_id: capture.message_id,
       external_conversation_id: identity.senderId, external_user_id: identity.senderId,
       phone_e164: target.contact.phone, trace_id: captureId, identity_owner: 'agent_a_v1',
-      message: { type: 'text', text: normalized.text, occurred_at: capture.occurred_at.toISOString(),
+      message: { type: normalizedMedia?.kind ?? 'text', text: normalized.text, occurred_at: capture.occurred_at.toISOString(),
         reply_to_external_message_id: normalized.replyToId, metadata: { ...normalized.attribution, bot_phone_number_id: scope.phoneNumberId } },
     }, { db, ...target });
     await db`UPDATE studyx_private.whatsapp_webhook_inbox SET direct_batch_id=${result.batch.batch_id}::uuid WHERE id=${captureId}::uuid`;
-    return { batchId: result.batch.batch_id, conversationId: result.conversation_id, turnId: result.inbound.id, phone: target.contact.phone };
+    return { result, phone: target.contact.phone };
   }, { traceId: captureId });
+  await projectInboundLead(persisted.result, captureId, { replay: true, strict: true });
+  return { batchId: persisted.result.batch.batch_id, conversationId: persisted.result.conversation_id,
+    turnId: persisted.result.inbound.id, phone: persisted.phone };
 }
 
 export async function processInboundMessage(envelope: InboundEnvelope): Promise<IngestContext> {
@@ -840,26 +894,7 @@ export async function processInboundMessage(envelope: InboundEnvelope): Promise<
     captured_identity,
   } = await timedStage('ingest.persist', { trace_id: envelope.trace_id }, () => persistInbound(envelope));
 
-  // Todo primer contacto es un lead, aun antes de conocer su nombre. Se crea
-  // una única fila estable por contact_id y cada mensaje posterior la enriquece
-  // con la identidad disponible. Un opt-out se conserva en PostgreSQL para
-  // cumplimiento, pero nunca se exporta como oportunidad comercial a Sheets.
-  if (!replayed && !explicit_opt_out) {
-    const profile = await timedStage('ingest.profile', { trace_id: envelope.trace_id }, () => loadContactProfileV1(contact.id));
-    const canonical = profile ? contactProfileValuesV1(profile) : null;
-    const effectiveName = captured_identity?.name ?? contact.name;
-    const { nombre, apellido } = canonical ? { nombre: canonical.nombre ?? undefined, apellido: canonical.apellido ?? undefined } : effectiveName
-      ? splitFullName(effectiveName)
-      : { nombre: undefined, apellido: undefined };
-    await timedStage('ingest.projection_enqueue', { trace_id: envelope.trace_id }, () => upsertInboundLeadProjection({
-      contactId: contact.id,
-      phone: canonical?.telefono ?? captured_identity?.declaredPhone ?? contact.declared_phone ?? contact.phone,
-      nombre,
-      apellido,
-      email: canonical ? canonical.correo ?? undefined : captured_identity?.email ?? contact.email ?? undefined,
-      traceId: envelope.trace_id,
-    }));
-  }
+  await projectInboundLead({ contact, replayed, explicit_opt_out, captured_identity }, envelope.trace_id);
   // Fase 3: la ingesta no construye contexto. Recuperación semántica, base de
   // conocimiento y regeneración de resumen son trabajo derivado y se hacen una
   // sola vez, en el claim, por el workflow que realmente es dueño del lote.

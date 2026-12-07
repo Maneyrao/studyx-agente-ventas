@@ -76,7 +76,7 @@ export async function resolveMetaTestTarget(db: DbClient, workspaceSlug: string,
 }
 
 export async function assertMetaTestBatchScope(db: DbClient, batchId: string,
-  target: Awaited<ReturnType<typeof resolveMetaTestTarget>>): Promise<void> {
+  target: { scope: Scope; contact: { id: string }; thread_id: string; conversation_id: string }): Promise<void> {
   const { scope, contact, thread_id, conversation_id } = target;
   const [proof] = await db<Array<{ valid: boolean }>>`
     SELECT b.contact_id = ${contact.id}::uuid AND b.conversation_id = ${conversation_id}::uuid AND

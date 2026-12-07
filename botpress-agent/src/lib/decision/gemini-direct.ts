@@ -5,7 +5,7 @@ import {
   MEMORY_CANDIDATE_TYPES,
   type Decision,
 } from '../../schemas/contracts'
-import { StudyxHttpError, withFullJitterRetry } from '../../utils/http'
+import { StudyxHttpError, withFullJitterRetry } from '../../utils/http-portable'
 import type { GenerateDecisionInput, GeneratedDecision } from './decision-generator'
 
 /**
