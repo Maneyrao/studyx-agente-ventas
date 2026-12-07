@@ -162,8 +162,9 @@ run('portable direct Agent A turn', () => {
     const job: WhatsAppInboxJob = { captureId: capture.id, scope: { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId },
       expectedRevision: 1, kind: 'message', token: randomUUID(), attempts: 1, decisionId: null, deadlineAt: Date.now() + 45000 };
     const failure = vi.spyOn(projectionService, 'upsertInboundLeadProjection').mockRejectedValueOnce(new Error('INBOUND_LEAD_PROJECTION_UNAVAILABLE'));
-    await expect(processCapture(job)).rejects.toThrow('INBOUND_LEAD_PROJECTION_UNAVAILABLE');
-    failure.mockRestore();
+    try {
+      await expect(processCapture(job)).rejects.toThrow('INBOUND_LEAD_PROJECTION_UNAVAILABLE');
+    } finally { failure.mockRestore(); }
     const [linked] = await db`SELECT direct_batch_id FROM studyx_private.whatsapp_webhook_inbox WHERE id=${capture.id}::uuid`;
     expect(linked.direct_batch_id).toBeTruthy();
     const [origin] = await db`SELECT id,contact_id FROM messages WHERE batch_id=${linked.direct_batch_id}::uuid LIMIT 1`;

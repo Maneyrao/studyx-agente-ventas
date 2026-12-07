@@ -45,7 +45,10 @@ run('drain waits for a pending batch window in PostgreSQL', () => {
   it('reports nothing pending through the runtime role', async () => {
     await clients[0].begin(async tx => {
       await tx`SET LOCAL ROLE orchestrator_role`;
-      const [row] = await tx`SELECT studyx_private.whatsapp_inbox_next_due_ms(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId}) AS due`;
+      const [permissions] = await tx`SELECT has_function_privilege(current_user,
+        'studyx_private.whatsapp_inbox_next_due_ms(uuid,text,text)','EXECUTE') AS legacy_due`;
+      expect(permissions.legacy_due).toBe(false);
+      const [row] = await tx`SELECT studyx_private.whatsapp_pilot_inbox_next_due_ms(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId},'5491100007777') AS due`;
       expect(row.due).toBeNull();
     });
   });
