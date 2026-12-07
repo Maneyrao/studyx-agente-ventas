@@ -1,3 +1,5 @@
+import { NextRequest } from 'next/server';
+import { GET as dispatchBonusCron } from '@/app/api/cron/course-bonus-followups/route';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomInt, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -106,6 +108,81 @@ run('owned direct WhatsApp scheduled followups',()=>{
     await scheduleCommercialFollowupRetryV1(id,0,{db,fetchImpl:fetcher});
     expect(fetcher).toHaveBeenCalledTimes(refused?3:2);
     expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).to).toBe(f.sender);
+  });
+  it('cron processes only the exact Meta pilot and leaves a due Botpress offer untouched on replay', async () => {
+    vi.stubEnv('CENTRAL_CARGA_BONUS_ENABLED', 'true');
+    vi.stubEnv('CRON_SECRET', 'fixture-cron-selector');
+    vi.stubEnv('AGENT_A_ADVISOR_NAME', 'Emma');
+    vi.stubEnv('DEEPSEEK_API_KEY', 'fixture');
+    const previousManagedToken=process.env.BOTPRESS_MANAGED_EGRESS_TOKEN;
+    const previousManagedBotId=process.env.BOTPRESS_MANAGED_EGRESS_BOT_ID;
+    // Complete synthetic credentials make accidental legacy scheduling observable.
+    vi.stubEnv('BOTPRESS_MANAGED_EGRESS_TOKEN', 'fixture-managed-token');
+    vi.stubEnv('BOTPRESS_MANAGED_EGRESS_BOT_ID', randomUUID());
+    try {
+    const main = await voiceFixture();
+    const mainPolicy = process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON!;
+    async function review(f: Awaited<ReturnType<typeof voiceFixture>>) {
+      const bonusCode = 'bonus-'+randomUUID();
+      await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
+        VALUES(${workspaceId}::uuid,${bonusCode},'Complemento de prueba','course','active','Complemento de prueba','fixed',360,'USD','one_time')`;
+      const [outbound] = await db`INSERT INTO messages(conversation_id,contact_id,direction,content,in_reply_to)
+        VALUES(${f.turn.conversationId}::uuid,${f.contactId}::uuid,'outbound','Reviso una alternativa.',${f.turn.turnId}::uuid) RETURNING id`;
+      const result = await db.begin(tx=>commitCommercialActionV1(tx,{workspace_id:workspaceId,contact_id:f.contactId,conversation_id:f.turn.conversationId,
+        paid_offering_code:f.course,source_turn_id:f.turn.turnId,source_outbound_message_id:outbound.id,now:new Date(Date.now()-120000),
+        action:{type:'request_promotion_review',reason:'persistent_price_objection',bonus_offering_code:bonusCode}}));
+      expect(result.followup).toBeTruthy();
+      return result.followup!.id;
+    }
+    const mainId = await review(main);
+    const foreign = await voiceFixture();
+    expect(foreign.scope).not.toEqual(main.scope);
+    expect(foreign.sender).not.toBe(main.sender);
+    expect(await new PostgresWhatsAppRouteStore(db).changeOwner(foreign.scope,1,'botpress')).toMatchObject({owner:'botpress',revision:2});
+    await db`UPDATE channel_threads SET metadata=metadata||${db.json({botpress_conversation_id:'fixture-botpress-'+randomUUID()})}
+      WHERE id=(SELECT channel_thread_id FROM conversations WHERE id=${foreign.turn.conversationId}::uuid)`;
+    const foreignId = await review(foreign);
+    // These two synthetic overdue jobs are first even in a reused disposable DB.
+    await db`UPDATE course_bonus_followups SET due_at=now()-interval '1 day' WHERE id IN (${mainId}::uuid,${foreignId}::uuid)`;
+    vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', mainPolicy);
+    vi.stubEnv('WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID', main.scope.wabaId);
+    vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID', main.scope.phoneNumberId);
+    const [before] = await db`SELECT to_jsonb(f) AS snapshot FROM course_bonus_followups f WHERE id=${foreignId}::uuid`;
+    expect(before.snapshot).toMatchObject({status:'pending',attempt_count:0,schedule_attempt_count:0,claim_token:null,lease_until:null,provider_event_id:null,whatsapp_route:{owner:'botpress',revision:2}});
+    const [due] = await db`SELECT count(*)::int AS count FROM course_bonus_followups WHERE id IN (${mainId}::uuid,${foreignId}::uuid) AND due_at<=now()`;
+    expect(due.count).toBe(2);
+    const narrative={kind:'promotion_review',value_angle:'progression',cta:'advance',treatment:'tu'};
+    const foreignRequests:string[]=[];
+    let graphSends=0;
+    const fetcher=vi.fn<typeof fetch>(async (url,init)=>{
+      const target=new URL(String(url));
+      if(target.origin==='https://api.deepseek.com') return Response.json({output_text:JSON.stringify(narrative)});
+      if(target.origin==='https://graph.facebook.com' && target.pathname.endsWith('/'+main.scope.phoneNumberId+'/messages')) {
+        const payload=JSON.parse(String(init?.body));
+        expect(payload.to).toBe(main.sender);
+        graphSends++;
+        return Response.json({messages:[{id:'wamid.'+randomUUID()}]});
+      }
+      foreignRequests.push(target.origin+target.pathname);
+      throw new Error('UNEXPECTED_FOREIGN_PROVIDER_REQUEST');
+    });
+    vi.stubGlobal('fetch',fetcher);
+    for(let replay=0;replay<2;replay++) {
+      const response=await dispatchBonusCron(new NextRequest('http://localhost/api/cron/course-bonus-followups',{
+        headers:{authorization:'Bearer fixture-cron-selector'},
+      }));
+      expect(response.status).toBe(200);
+      const [after]=await db`SELECT to_jsonb(f) AS snapshot FROM course_bonus_followups f WHERE id=${foreignId}::uuid`;
+      expect(after.snapshot).toEqual(before.snapshot);
+      const [sent]=await db`SELECT status FROM course_bonus_followups WHERE id=${mainId}::uuid`;
+      expect(sent.status).toBe('sent');
+      expect(graphSends).toBe(1);
+      expect(foreignRequests).toEqual([]);
+    }
+    } finally {
+      vi.stubEnv('BOTPRESS_MANAGED_EGRESS_TOKEN', previousManagedToken);
+      vi.stubEnv('BOTPRESS_MANAGED_EGRESS_BOT_ID', previousManagedBotId);
+    }
   });
   it('records late authentic result and revocation after owner change, without applying optional selection',async()=>{
     const f=await voiceFixture();await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope,1,'botpress');
