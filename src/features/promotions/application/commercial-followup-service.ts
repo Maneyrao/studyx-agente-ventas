@@ -1,3 +1,5 @@
+import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { lockPaymentSaleV1, readNegotiationPaymentStateV1 } from '@/features/payments/application/negotiation-payment-state';
 import { createHash, randomUUID } from 'node:crypto';
@@ -657,6 +659,7 @@ export async function claimCommercialFollowupV1(
   const db = deps.db ?? await defaultDatabase();
   return db.begin(async (tx) => {
     const source = await followupSource(tx, id);
+    if(source?.route_owner==='meta' && !await isPilotConversationAllowed(tx,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {claimed:false as const};
     if (!source || !source.route_current || !(deps.consumer === 'meta' ? source.route_owner === 'meta' : ['legacy','botpress'].includes(source.route_owner)) || source.botpress_conversation_id !== botpressConversationId) return { claimed: false as const };
     if (source.route_owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return { claimed: false as const };
     const reason = await cancellationReason(tx, source);
@@ -964,6 +967,7 @@ export async function deliverCommercialFollowupV1(
   const narrative = CommercialFollowupNarrativeSchema.parse(input.narrative);
   const prepared = await db.begin(async (tx) => {
     const source = await followupSource(tx, id);
+    if(source?.route_owner==='meta' && !await isPilotConversationAllowed(tx,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {outcome:'not_authorized' as const};
     if (!source || !source.route_current || !(deps.consumer === 'meta' ? source.route_owner === 'meta' : ['legacy','botpress'].includes(source.route_owner)) || source.botpress_conversation_id !== input.botpress_conversation_id) {
       return { outcome: 'not_authorized' as const };
     }
@@ -1148,6 +1152,7 @@ export async function scheduleCommercialFollowupRetryV1(
 ) {
   const db = deps.db ?? await defaultDatabase();
   const source = await followupSource(db, id);
+  if(source?.route_owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {scheduled:false as const,provider_event_id:null};
   if (source?.route_owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return {scheduled:false as const,provider_event_id:null};
   if (source?.route_current && source.route_owner === 'meta' && source.due_at.getTime() <= Date.now()) {
     const claim = await claimCommercialFollowupV1(id, source.botpress_conversation_id, `meta:${id}`, {db,consumer:'meta'});
@@ -1240,6 +1245,7 @@ export async function dispatchDueCommercialFollowupsV1(
   const limit = Math.min(Math.max(input.limit ?? 25, 1), 100);
   const lookaheadSeconds = Math.min(Math.max(input.lookahead_seconds ?? 60, 0), 300);
   const retryAfterSeconds = Math.min(Math.max(input.retry_after_seconds ?? 30, 0), 600);
+  await quarantinePilotEffectQueue(db,'followup');
   const exhaustedClaims = await db<Array<{ id: string }>>`
     UPDATE course_bonus_followups
     SET status = 'ambiguous', claim_token = NULL, claimed_by = NULL, lease_until = NULL,
@@ -1267,7 +1273,7 @@ export async function dispatchDueCommercialFollowupsV1(
       SELECT followup.id
       FROM course_bonus_followups followup
       JOIN promotion_offers owner_offer ON owner_offer.id=followup.offer_id
-      WHERE studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
+      WHERE (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${JSON.stringify(loadWhatsAppPilotScope())}::jsonb,'followup')) AND studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
           (followup.status = 'pending' AND followup.provider_event_id IS NULL)
           OR (followup.status = 'processing' AND followup.lease_until <= now()
             AND followup.attempt_count < followup.max_attempts)

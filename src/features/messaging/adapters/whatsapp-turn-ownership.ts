@@ -1,3 +1,4 @@
+import { isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
 
@@ -20,6 +21,12 @@ export async function assertFreshWhatsAppInbound(db: DbClient, input: {
   scope: WhatsAppScope; sourceTurnId: string;
 }): Promise<void> {
   const s = input.scope;
+  const [source]=await db<{contact_id:string;conversation_id:string;sender_id:string}[]>`SELECT m.contact_id,m.conversation_id,si.sender_id
+    FROM messages m JOIN conversations c ON c.id=m.conversation_id AND c.contact_id=m.contact_id
+    JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id AND si.contact_id=c.contact_id
+      AND si.workspace_id=${s.workspaceId}::uuid AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
+    WHERE m.id=${input.sourceTurnId}::uuid`;
+  if(!source || !await isPilotConversationAllowed(db,{workspaceId:s.workspaceId,contactId:source.contact_id,conversationId:source.conversation_id},source.sender_id,'turn')) throw new Error('PILOT_SCOPE_DENIED');
   const [proof] = await db<{ fresh: boolean }[]>`
     WITH origin AS (
       SELECT m.batch_id, si.sender_id

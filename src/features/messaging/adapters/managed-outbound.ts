@@ -1,3 +1,4 @@
+import { isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute, ownedWhatsAppIdentities, sendOnOwnedWhatsAppRoute, ownedRouteHold } from './whatsapp-owned-outbound';
 import type { ChannelIdentityStore } from '../ports/channel-identity-store';
 import type postgres from 'postgres';
@@ -83,7 +84,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
     preferenceOrder: messaging?.channelPreference ?? ['whatsapp', 'telegram'],
     contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
     sideEffectAuthorizer: {
-      authorize: async ({ destination }) => pinnedDestination && destination !== pinnedDestination
+      authorize: async ({ destination, channel }) => channels[channel]?.provider === 'whatsapp_cloud' ? {allowed:false as const,reason:'PILOT_VERIFIED_SCOPE_REQUIRED'} : pinnedDestination && destination !== pinnedDestination
         ? { allowed: false as const, reason: 'POST_SALE_WRONG_CONVERSATION' }
         : { allowed: true as const, reason: null },
     },
@@ -125,7 +126,8 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
         maxTextLength:ownedChannel.maxTextLength,approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate,
         sendText:async value=>{try{return await ownedChannel.sendText(value);}catch(error){onFailure(error);throw error;}}} }, preferenceOrder: ['whatsapp'],
       contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
-      sideEffectAuthorizer: { authorize: async () => ({ allowed: true as const, reason: null }) }, db,
+      sideEffectAuthorizer: { authorize: async ({destination}) => owned.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:owned.conversationId},destination,'message')
+        ? {allowed:false as const,reason:'PILOT_SCOPE_DENIED'} : { allowed: true as const, reason: null } }, db,
     }), {approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate});
   };
 }

@@ -1,3 +1,4 @@
+import { isPilotEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
 import { loadBusinessWorkspaceConfig, loadSheetsProjectionConfig } from '@/lib/config';
@@ -91,6 +92,7 @@ export interface EnqueueLeadProjectionResult {
 export type EnqueueCompleteLeadProjectionResult = EnqueueLeadProjectionResult | null;
 
 interface ExistingRow {
+  pilot_quarantined_at: Date | null;
   id: string;
   row_number: number;
   source_order: string | number;
@@ -201,11 +203,12 @@ async function enqueueLeadProjectionInTransaction(
 
   for (let attempt = 0; attempt < MAX_ROW_RESERVE_ATTEMPTS; attempt++) {
     const existingRows = await sql<ExistingRow[]>`
-      SELECT id, row_number, source_order, source_key, payload
+      SELECT id, row_number, source_order, source_key, payload, pilot_quarantined_at
       FROM sheet_projection_rows
       WHERE projection_key = ${projectionKey}
     `;
     const existing = existingRows[0];
+    if(existing?.pilot_quarantined_at)return {id:existing.id,rowNumber:existing.row_number,changed:false};
 
     const values: SheetRowValues = {
       fecha_ingreso: input.fechaIngreso ?? existing?.payload.fecha_ingreso ?? '',
@@ -269,7 +272,7 @@ async function enqueueLeadProjectionInTransaction(
             leased_by = NULL,
             error_code = NULL,
             projected_at = NULL
-        WHERE id = ${existing.id}
+        WHERE pilot_quarantined_at IS NULL AND id = ${existing.id}
           AND (
             (${hasOrderingProof} AND (
               source_order < ${persistedSourceOrder}
@@ -657,12 +660,13 @@ export async function upsertVerifiedPaymentProjection(
 
     const applyVerifiedPayment = async (tx: postgres.TransactionSql) => {
       const existingRows = await tx<ExistingRow[]>`
-        SELECT id, row_number, source_order, source_key, payload
+        SELECT id, row_number, source_order, source_key, payload, pilot_quarantined_at
         FROM sheet_projection_rows
         WHERE projection_key = ${projectionKey}
         FOR UPDATE
       `;
       const existing = existingRows[0];
+      if(existing?.pilot_quarantined_at)return;
       const monto = `${payment.currency.toUpperCase()} ${Number(payment.amount).toFixed(2)}`;
       if (!existing) {
         await enqueueLeadProjectionInTransaction({
@@ -718,7 +722,7 @@ export async function upsertVerifiedPaymentProjection(
             leased_by = NULL,
             error_code = NULL,
             projected_at = NULL
-        WHERE id = ${existing.id}
+        WHERE pilot_quarantined_at IS NULL AND id = ${existing.id}
       `;
     };
     if ('begin' in db && typeof db.begin === 'function') {
@@ -836,7 +840,7 @@ async function requeueLegacyLeadRows(sql: DbClient, limit: number): Promise<numb
           leased_by = NULL,
           error_code = NULL,
           projected_at = NULL
-      WHERE id = ${row.id}
+      WHERE pilot_quarantined_at IS NULL AND id = ${row.id}
         AND state <> 'leased'
       RETURNING id
     `;
@@ -869,6 +873,7 @@ export async function flushSheetProjections(
   // append, new row or database migration is needed, so deployments remain
   // reversible and existing leads retain their exact row identity.
   await requeueLegacyLeadRows(sql, limit);
+  await quarantinePilotEffectQueue(sql,'projection');
 
   let claimed = 0;
   let completed = 0;
@@ -901,6 +906,13 @@ export async function flushSheetProjections(
     claimed += 1;
 
     try {
+      const [pilotEligible]=await sql`SELECT id FROM sheet_projection_rows WHERE id=${row.id}::uuid AND pilot_quarantined_at IS NULL`;
+      if(!pilotEligible)continue;
+      const contactId=contactIdFromLeadProjectionKey(row.projection_key);
+      if(contactId && !await isPilotEffectAllowed(sql,{workspaceId:row.workspace_id,contactId,conversationId:null},'projection')) {
+        await quarantinePilotEffectQueue(sql,'projection');
+        continue;
+      }
       // Network call strictly outside any transaction.
       await deadline.run('sheets-update-row', () => provider.updateRow({
         spreadsheetId: row.spreadsheet_id,
@@ -913,7 +925,7 @@ export async function flushSheetProjections(
       const completedRows = await runDeadlineQuery(deadline, 'complete-sheet-projection', () => sql<Array<{ id: string }>>`
         UPDATE sheet_projection_rows
         SET state = 'projected', projected_at = now(), lease_until = NULL, leased_by = NULL, error_code = NULL
-        WHERE id = ${row.id} AND state = 'leased' AND leased_by = ${input.worker_id} AND lease_until > now()
+        WHERE pilot_quarantined_at IS NULL AND id = ${row.id} AND state = 'leased' AND leased_by = ${input.worker_id} AND lease_until > now()
         RETURNING id
       `);
       if (completedRows.length === 1) completed += 1;
@@ -934,7 +946,7 @@ export async function flushSheetProjections(
             lease_until = NULL,
             leased_by = NULL,
             error_code = ${terminal ? 'MAX_ATTEMPTS_EXHAUSTED' : 'PROJECTION_FAILED'}
-          WHERE id = ${row.id} AND state = 'leased' AND leased_by = ${input.worker_id} AND lease_until > now()
+          WHERE pilot_quarantined_at IS NULL AND id = ${row.id} AND state = 'leased' AND leased_by = ${input.worker_id} AND lease_until > now()
           RETURNING id
         `);
       } catch (failureError) {

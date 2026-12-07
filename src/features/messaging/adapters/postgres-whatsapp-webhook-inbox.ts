@@ -1,3 +1,4 @@
+import { loadWhatsAppPilotScope } from '../domain/whatsapp-pilot-policy';
 import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppWebhookAccount, WhatsAppWebhookEvent } from './whatsapp-webhook';
@@ -11,6 +12,8 @@ export async function captureWhatsAppWebhookBatch(
 ): Promise<void> {
   if (events.length === 0) return;
   const db = client ?? (await import('@/lib/db/orchestrator')).sql;
+  const pilot = loadWhatsAppPilotScope();
+  const enabled = process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true' && !!pilot?.allowedEffects.includes('turn');
   const [result] = await db<Array<{ workspace_found: boolean }>>`
     WITH workspace AS (
       SELECT id FROM public.workspaces WHERE slug = ${workspaceSlug} AND status = 'active'
@@ -20,10 +23,19 @@ export async function captureWhatsAppWebhookBatch(
       FROM workspace
     ), captured AS (
       INSERT INTO studyx_private.whatsapp_webhook_inbox (
-        workspace_id, business_account_id, phone_number_id, kind, message_id, status, occurred_at, payload
+        workspace_id, business_account_id, phone_number_id, kind, message_id, status, occurred_at, payload, pilot_eligible_at, pilot_quarantined_at, pilot_quarantine_reason
       )
       SELECT workspace.id, ${account.businessAccountId}, ${account.phoneNumberId},
-             event.kind, event.message_id, event.status, event.occurred_at, event.payload
+             event.kind, event.message_id, event.status, event.occurred_at, event.payload,
+             CASE WHEN event.kind='message' AND ${enabled} AND workspace.id=${pilot?.workspaceId??null}::uuid
+               AND ${account.businessAccountId}=${pilot?.wabaId??null} AND ${account.phoneNumberId}=${pilot?.phoneNumberId??null}
+               AND event.payload#>>'{message,from}'=${pilot?.participantPhoneE164.slice(1)??null} AND EXISTS(SELECT 1 FROM studyx_private.whatsapp_routes r WHERE r.workspace_id=workspace.id
+               AND r.waba_id=${account.businessAccountId} AND r.phone_number_id=${account.phoneNumberId} AND r.owner='meta') THEN clock_timestamp() END,
+             CASE WHEN event.kind='message' AND NOT coalesce(${enabled} AND workspace.id=${pilot?.workspaceId??null}::uuid
+               AND ${account.businessAccountId}=${pilot?.wabaId??null} AND ${account.phoneNumberId}=${pilot?.phoneNumberId??null}
+               AND event.payload#>>'{message,from}'=${pilot?.participantPhoneE164.slice(1)??null} AND EXISTS(SELECT 1 FROM studyx_private.whatsapp_routes r WHERE r.workspace_id=workspace.id
+               AND r.waba_id=${account.businessAccountId} AND r.phone_number_id=${account.phoneNumberId} AND r.owner='meta'),false) THEN clock_timestamp() END,
+             CASE WHEN event.kind='message' THEN 'PILOT_CAPTURE_SCOPE' END
       FROM workspace
       CROSS JOIN (SELECT count(*) FROM route_guard) AS ownership_fence
       CROSS JOIN jsonb_to_recordset(${jsonbParam(db, events)}) AS event (

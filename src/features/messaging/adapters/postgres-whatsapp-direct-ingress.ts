@@ -1,3 +1,4 @@
+import { isPilotCaptureAllowed, isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import { verifiesNormalizedWhatsAppMedia, type VerifiedNormalizedWhatsAppMedia } from './whatsapp-direct-media-normalizer';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import type { DbClient } from '@/lib/db/types';
@@ -10,6 +11,7 @@ export class WhatsAppDirectHold extends Error {
   constructor(public readonly code: string) { super(code); }
 }
 export async function resolveDirectWhatsAppTarget(db: DbClient, scope: WhatsAppScope, captureId: string, expectedRevision: number, normalizedMedia?: VerifiedNormalizedWhatsAppMedia) {
+  if(process.env.STUDYX_WHATSAPP_DIRECT_ENABLED!=='true'||!await isPilotCaptureAllowed(db,scope,captureId,'turn')) throw new WhatsAppDirectHold('PILOT_SCOPE_DENIED');
   const { workspaceSlug } = loadBusinessWorkspaceConfig();
   const [route] = await db<Array<{ owner: string; revision: number }>>`SELECT owner,revision FROM studyx_private.whatsapp_route_ingress_lock(${scope.workspaceId}::uuid,${scope.phoneNumberId}) WHERE waba_id=${scope.wabaId}`;
   if (route?.owner !== 'meta' || Number(route.revision) !== expectedRevision) throw new WhatsAppDirectHold('DIRECT_ROUTE_CHANGED');
@@ -41,6 +43,7 @@ export async function resolveDirectWhatsAppTarget(db: DbClient, scope: WhatsAppS
     if (open && open.channel_thread_id !== identity.canonicalThreadId) throw new WhatsAppDirectHold('DIRECT_THREAD_CONFLICT');
     conversationId = open?.id ?? (await getOrCreateOpenConversation(identity.contactId, 'whatsapp', { db, channel_thread_id: identity.canonicalThreadId })).id;
   }
+  if(!await isPilotConversationAllowed(db,{workspaceId:scope.workspaceId,contactId:identity.contactId,conversationId},identity.senderId,'turn')) throw new WhatsAppDirectHold('PILOT_SCOPE_DENIED');
   return { capture, normalized, identity, contact, thread_id: identity.canonicalThreadId, conversation_id: conversationId };
 }
 

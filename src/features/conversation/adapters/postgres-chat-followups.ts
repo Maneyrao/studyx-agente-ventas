@@ -1,3 +1,5 @@
+import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import {
   CHAT_FOLLOWUP_GRACE_MINUTES, CHAT_FOLLOWUP_WINDOW_MARGIN_MS,
@@ -52,7 +54,7 @@ async function loadWindow(db: DbClient, scope: ChatScope): Promise<WhatsAppWindo
     LIMIT 1
   `;
   if (!row) return null;
-  const owned = await resolveOwnedWhatsAppRoute(db,{workspaceId:row.workspace_id,contactId:scope.contact_id,conversationId:scope.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
+  const owned = await resolveOwnedWhatsAppRoute(db,{workspaceId:row.workspace_id,contactId:scope.contact_id,conversationId:scope.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1],'followup');
   if (owned) {
     if (owned === 'hold' || owned.owner === 'paused' || !owned.windowExpiresAt || new Date(owned.windowExpiresAt)<=row.now) return null;
     return {...row,deadline:new Date(owned.windowExpiresAt),destination:owned.owner === 'meta' ? owned.senderId : owned.destination!};
@@ -206,10 +208,11 @@ export class PostgresChatFollowups implements ChatFollowupStore {
   }
 
   async claimDue(): Promise<DueChatFollowup[]> {
+    await quarantinePilotEffectQueue(this.db,'followup');
     return this.db<DueChatFollowup[]>`
       WITH due AS (
         SELECT id FROM agent_a_chat_followups
-        WHERE (whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR ${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'})
+        WHERE (whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${JSON.stringify(loadWhatsAppPilotScope())}::jsonb,'followup')))
           AND studyx_private.followup_route_current(conversation_id,whatsapp_route)
           AND state = 'scheduled' AND scheduled_at <= now()
           AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()

@@ -1,3 +1,5 @@
+import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { evaluateSendEligibility } from '@/features/messaging/domain/eligibility';
 import type { DbClient } from '@/lib/db/types';
 import { CALL_APPOINTMENT_GRACE_MINUTES, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
@@ -120,6 +122,7 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
   }
 
   async claimDue(): Promise<DueCallAppointment[]> {
+    await quarantinePilotEffectQueue(this.db,'followup');
     const appointments = await this.db<DueCallAppointment[]>`
       WITH due AS (
         SELECT f.id, origin.conversation_id, COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id AND r.owner='meta'), thread.metadata->>'botpress_conversation_id') AS destination,
@@ -141,7 +144,7 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
         JOIN contacts contact ON contact.id = f.contact_id
         LEFT JOIN contact_channel_permissions permission ON permission.contact_id = f.contact_id AND permission.channel = 'whatsapp'
         WHERE (binding.canonical_thread_id IS NOT NULL OR EXISTS (SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=thread.id AND si.workspace_id=f.workspace_id AND si.contact_id=f.contact_id))
-          AND (f.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR ${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'})
+          AND (f.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND studyx_private.whatsapp_pilot_conversation_allowed(f.workspace_id,f.contact_id,origin.conversation_id,${JSON.stringify(loadWhatsAppPilotScope())}::jsonb,'followup')))
           AND studyx_private.followup_route_current(origin.conversation_id,f.whatsapp_route) AND f.appointment_state = 'planned' AND f.scheduled_at <= now()
           AND f.scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES}) > now()
           AND (f.reminder_lease_until IS NULL OR f.reminder_lease_until <= now())

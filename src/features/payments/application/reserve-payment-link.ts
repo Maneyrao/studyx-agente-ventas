@@ -1,3 +1,4 @@
+import { isPilotEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
@@ -113,6 +114,12 @@ export async function reservePaymentLink(
   db: DbClient,
   input: ReservePaymentLinkInput,
 ): Promise<ReservedPaymentLink> {
+  if(!await isPilotEffectAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null},'payment')) {
+    await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid AND source_conversation_id=${input.conversation_id??null}::uuid AND idempotency_key=${input.idempotency_key}`;
+    throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
+  }
+  const [quarantined]=await db`SELECT id FROM payments WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid AND idempotency_key=${input.idempotency_key} AND pilot_quarantined_at IS NOT NULL`;
+  if(quarantined)throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
   if (!input.idempotency_key.trim()) {
     throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_REQUIRED');
   }

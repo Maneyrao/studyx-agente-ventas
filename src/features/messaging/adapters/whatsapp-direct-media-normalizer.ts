@@ -1,3 +1,4 @@
+import { isPilotCaptureAllowed } from './postgres-whatsapp-pilot-policy';
 import { createHash } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
 import { sql } from '@/lib/db/orchestrator';
@@ -19,6 +20,7 @@ export async function normalizeDirectWhatsAppMediaCapture(scope:WhatsAppScope,ca
   const remaining=()=>{const ms=(deps.deadlineAt??Infinity)-Date.now();if(ms<1000)throw new Error('WHATSAPP_JOB_DEADLINE');return ms;};
   remaining();
   const db=deps.db??sql;
+  if(!await isPilotCaptureAllowed(db,scope,captureId,'media')) throw new Error('WHATSAPP_MEDIA_NOT_AUTHORIZED');
   const [capture]=await db<{payload:{message?:{id?:string;type?:string;audio?:{id?:string;mime_type?:string;sha256?:string};image?:{id?:string;mime_type?:string;sha256?:string}}};message_id:string}[]>`
     SELECT i.payload,i.message_id FROM studyx_private.whatsapp_webhook_inbox i
     JOIN studyx_private.whatsapp_routes r ON r.workspace_id=i.workspace_id AND r.waba_id=i.business_account_id AND r.phone_number_id=i.phone_number_id

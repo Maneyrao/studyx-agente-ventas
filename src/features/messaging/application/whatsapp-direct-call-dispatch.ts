@@ -1,3 +1,4 @@
+import { isPilotConversationAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
 import { after } from 'next/server';
 import { callAppointmentsEnabled } from '@/features/calls/domain/call-appointments';
 import { loadWhatsAppAppointmentDeadline } from '@/features/calls/adapters/postgres-call-appointments';
@@ -50,6 +51,7 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
   const reservation: { value: WhatsAppRouteReservation | null } = { value: null };
   const store = new PostgresCallStore(db, {
     async beforeDispatchClaim(tx, row) {
+      if(!await isPilotConversationAllowed(tx,{workspaceId:scope.workspaceId,contactId:row.contact_id,conversationId:row.conversation_id},row.phone_e164,'call')) return false;
       // Serialize with the same canonical contact/permission updates used by inbound opt-out.
       await tx`SELECT id FROM contacts WHERE id=${row.contact_id}::uuid FOR UPDATE`;
       await tx`SELECT contact_id FROM contact_channel_permissions WHERE contact_id=${row.contact_id}::uuid FOR UPDATE`;
@@ -88,9 +90,14 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
     findCallByInternalId: async id => (await configured()).findCallByInternalId(id),
     cancelCall: async id => (await configured()).cancelCall(id),
   };
+  const fencedProvider: VoiceProvider = {findCallByInternalId:id=>provider.findCallByInternalId(id),cancelCall:id=>provider.cancelCall(id), placeCall:async input=>{
+    const [call]=await db<{contact_id:string;conversation_id:string}[]>`SELECT contact_id,conversation_id FROM call_sessions WHERE id=${callId}::uuid`;
+    if(!call || !await isPilotConversationAllowed(db,{workspaceId:scope.workspaceId,contactId:call.contact_id,conversationId:call.conversation_id},input.phoneE164,'call')) throw new Error('PILOT_CALL_SCOPE_DENIED');
+    return provider.placeCall(input);
+  }};
   let disposition: 'confirmed' | 'not_sent' | 'uncertain' = 'not_sent';
   try {
-    const result = await dispatchCall({ callId, workerId: `whatsapp-direct:${traceId}` }, { store, provider, ...(callAppointmentsEnabled()
+    const result = await dispatchCall({ callId, workerId: `whatsapp-direct:${traceId}` }, { store, provider:fencedProvider, ...(callAppointmentsEnabled()
       ? {loadWhatsAppAppointmentDeadline:(id:string)=>loadWhatsAppAppointmentDeadline(db,id)} : {}) });
     if (result.status === 'failed') {
       try { after(async()=>{

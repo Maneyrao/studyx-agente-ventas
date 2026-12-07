@@ -1,3 +1,4 @@
+import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import { fallbackPostSaleNarrative } from '@/shared/conversation/post-sale-instructions';
 import { generatePostSaleNarrative } from './narrative';
@@ -75,7 +76,7 @@ async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, pa
     JOIN conversations v ON v.id = p.source_conversation_id AND v.contact_id = p.contact_id
     JOIN channel_threads t ON t.id = v.channel_thread_id AND t.contact_id = p.contact_id
     LEFT JOIN central_enrollments e ON e.payment_id = p.id
-    WHERE p.status = 'paid' AND p.paid_at >= ${config.paidAfter} AND p.environment = ${config.environment}
+    WHERE n.pilot_quarantined_at IS NULL AND p.status = 'paid' AND p.paid_at >= ${config.paidAfter} AND p.environment = ${config.environment}
       AND p.provider = 'stripe' AND p.plan_code IS NOT NULL AND c.deleted_at IS NULL
       AND n.status IN ('pending', 'dispatched', 'processing')
       AND (${id ?? null}::uuid IS NOT NULL OR (n.available_at <= now() AND (n.lease_until IS NULL OR n.lease_until <= now())))
@@ -97,7 +98,7 @@ async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, pa
 
 function notificationRoute(db: postgres.Sql, source: Source) {
   return resolveOwnedWhatsAppRoute(db, { workspaceId: source.workspace_id, contactId: source.contact_id,
-    conversationId: source.conversation_id, text: '', authorizedEgress: null, idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional' });
+    conversationId: source.conversation_id, text: '', authorizedEgress: null, idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional' }, 'post_sale');
 }
 async function notificationOwnerMatches(db: postgres.Sql, source: Source, owner: 'meta' | 'botpress') {
   const route = await notificationRoute(db, source);
@@ -128,7 +129,7 @@ export async function consumeDirectNotification(id: string, deps: Deps = {}) {
   if (!source || !validateNotificationSource(source) || !await notificationOwnerMatches(db, source, 'meta')) return { outcome: 'not_authorized' };
   const token = randomUUID();
   const [claimed] = await db`UPDATE post_sale_notifications SET status='processing',claim_token=${token}::uuid,
-    lease_until=now()+interval '120 seconds' WHERE id=${id}::uuid AND status='dispatched'
+    lease_until=now()+interval '120 seconds' WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='dispatched'
       AND claim_token=${source.claim_token}::uuid AND lease_until>now() RETURNING id`;
   if (!claimed) return { outcome: 'claim_lost' };
   try {
@@ -155,7 +156,7 @@ export async function consumeDirectNotification(id: string, deps: Deps = {}) {
       }
       // Persist only validated prose. Credentials never enter this record.
       await db`UPDATE post_sale_notifications SET prepared_narrative=${db.json(narrative)}
-        WHERE id=${id}::uuid AND status='processing' AND claim_token=${token}::uuid`;
+        WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='processing' AND claim_token=${token}::uuid`;
     }
     return await deliverNotification(id, { claim_token: token, narrative }, deps);
   } catch {
@@ -255,6 +256,7 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   const db = deps.db ?? defaultDb;
   const managed = loadBotpressManagedMessagingConfig();
   const fetchImpl = deps.fetchImpl ?? fetch;
+  await quarantinePilotEffectQueue(db,'post_sale');
   await supersedePostSalePredecessors(db, { paymentId });
   let dispatched = 0;
   for (const source of await sources(db, config, undefined, paymentId)) {
@@ -264,7 +266,7 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
     if (!direct && (!managed || !source.botpress_conversation_id)) continue;
     if (!validateNotificationSource(source)) {
       await db`UPDATE post_sale_notifications SET status = 'dead_letter', last_error_code = 'ENROLLMENT_IDENTITY_MISMATCH'
-        WHERE id = ${source.id}::uuid AND status IN ('pending', 'dispatched')`;
+        WHERE pilot_quarantined_at IS NULL AND id = ${source.id}::uuid AND status IN ('pending', 'dispatched')`;
       continue;
     }
     // `processing` only covers Botpress narrative generation. `deliverNotification`
@@ -272,17 +274,17 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
     // processing lease is proven pre-send and is safe to reclaim.
     await db`UPDATE post_sale_notifications SET status = 'pending', claim_token = NULL,
       lease_until = NULL, available_at = now(), last_error_code = 'NARRATIVE_LEASE_EXPIRED'
-      WHERE id = ${source.id}::uuid AND status = 'processing' AND lease_until <= now()
+      WHERE pilot_quarantined_at IS NULL AND id = ${source.id}::uuid AND status = 'processing' AND lease_until <= now()
         AND provider_message_id IS NULL`;
     await db`UPDATE post_sale_notifications SET status = 'dead_letter', last_error_code = 'DISPATCH_ATTEMPTS_EXHAUSTED'
-      WHERE id = ${source.id}::uuid AND status IN ('pending', 'dispatched') AND dispatch_attempts >= 3
+      WHERE pilot_quarantined_at IS NULL AND id = ${source.id}::uuid AND status IN ('pending', 'dispatched') AND dispatch_attempts >= 3
         AND (lease_until IS NULL OR lease_until <= now())`;
     const token = randomUUID();
     const [claimed] = await db<Array<{ id: string }>>`
       UPDATE post_sale_notifications SET status = 'dispatched', claim_token = ${token}::uuid,
         lease_until = now() + interval '90 seconds', dispatch_attempts = dispatch_attempts + 1,
         claimed_owner = ${route?.owner ?? null}, claimed_route_revision = ${route?.revision ?? null}
-      WHERE id = ${source.id}::uuid AND status IN ('pending', 'dispatched') AND available_at <= now()
+      WHERE pilot_quarantined_at IS NULL AND id = ${source.id}::uuid AND status IN ('pending', 'dispatched') AND available_at <= now()
         AND (lease_until IS NULL OR lease_until <= now()) AND dispatch_attempts < 3 RETURNING id`;
     if (!claimed) continue;
     try {
@@ -299,12 +301,12 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
       if (!response.ok) throw new Error(`EVENT_HTTP_${response.status}`);
       const payload = await response.json() as { event?: { id?: string } };
       await db`UPDATE post_sale_notifications SET provider_event_id = ${payload.event?.id ?? null}
-        WHERE id = ${source.id}::uuid AND status = 'dispatched' AND claim_token = ${token}::uuid`;
+        WHERE pilot_quarantined_at IS NULL AND id = ${source.id}::uuid AND status = 'dispatched' AND claim_token = ${token}::uuid`;
       dispatched++;
     } catch {
       await db`UPDATE post_sale_notifications SET status = 'pending', lease_until = NULL,
         available_at = now() + make_interval(secs => ${30 * 2 ** source.dispatch_attempts}), last_error_code = 'EVENT_DISPATCH_FAILED'
-        WHERE id = ${source.id}::uuid AND status = 'dispatched' AND claim_token = ${token}::uuid`;
+        WHERE pilot_quarantined_at IS NULL AND id = ${source.id}::uuid AND status = 'dispatched' AND claim_token = ${token}::uuid`;
     }
   }
   return { dispatched };
@@ -321,7 +323,7 @@ export async function claimNotification(id: string, botpressConversationId: stri
   const [claimed] = await db<Array<{ id: string }>>`
     UPDATE post_sale_notifications SET status = 'processing', claim_token = ${token}::uuid,
       lease_until = now() + interval '120 seconds'
-    WHERE id = ${id}::uuid AND status = 'dispatched' AND claim_token = ${source.claim_token}::uuid AND lease_until > now() RETURNING id`;
+    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'dispatched' AND claim_token = ${source.claim_token}::uuid AND lease_until > now() RETURNING id`;
   if (!claimed) return { claimed: false as const };
   return notificationClaimContext(db, source, token, config);
 }
@@ -406,7 +408,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
   }
   const [locked] = await db<Array<{ id: string }>>`
     UPDATE post_sale_notifications SET status = 'ambiguous', last_error_code = 'SEND_IN_PROGRESS'
-    WHERE id = ${id}::uuid AND status = 'processing' AND claim_token = ${input.claim_token}::uuid
+    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing' AND claim_token = ${input.claim_token}::uuid
       AND lease_until > now() RETURNING id`;
   if (!locked) return { outcome: 'claim_lost' };
   await auditLog({ action: 'post_sale.narrative.authorized', entity_type: 'post_sale_notification', entity_id: id,
@@ -420,6 +422,8 @@ export async function deliverNotification(id: string, input: { claim_token: stri
   const sender = deps.sender ?? createManagedOutboundSender(db, source.botpress_conversation_id ?? undefined);
   let result;
   try {
+    const [eligible]=await db`SELECT id FROM post_sale_notifications WHERE id=${id}::uuid AND pilot_quarantined_at IS NULL`;
+    if(!eligible)return {outcome:'claim_lost'};
     result = await sender({ workspaceId: source.workspace_id, contactId: source.contact_id,
       conversationId: source.conversation_id, text, authorizedEgress: authorization,
       ...(source.claimed_owner && source.claimed_route_revision ? { expectedWhatsAppRoute: { owner: source.claimed_owner, revision: Number(source.claimed_route_revision) } } : {}),
@@ -446,7 +450,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
       WHERE workspace_id=${source.workspace_id}::uuid AND contact_id=${source.contact_id}::uuid
         AND idempotency_key=${`post-sale:${source.payment_id}:${source.kind}`})
       WHEN ${held} THEN now() + interval '30 seconds' ELSE available_at END
-    WHERE id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid`;
+    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid`;
   if (status === 'sent') await dispatchNotifications(source.payment_id, deps);
   return { outcome: status };
 }
@@ -474,6 +478,6 @@ export async function releaseNotification(id: string, token: string, deps: Deps 
   const db = deps.db ?? defaultDb;
   await db`UPDATE post_sale_notifications SET status = 'pending', lease_until = NULL,
     available_at = now() + interval '30 seconds', last_error_code = 'NARRATIVE_GENERATION_FAILED'
-    WHERE id = ${id}::uuid AND status = 'processing' AND claim_token = ${token}::uuid`;
+    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing' AND claim_token = ${token}::uuid`;
   return { outcome: 'released' };
 }
