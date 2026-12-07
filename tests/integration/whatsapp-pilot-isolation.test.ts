@@ -12,7 +12,7 @@ import { openIndependentLocalTestDatabases } from '../helpers/db';
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
-import { isPilotCaptureAllowed, isPilotConversationAllowed, isPilotEffectAllowed, quarantinePilotEffectQueue, isPilotOutboundQuarantined, isPilotProjectionEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotCaptureAllowed, isPilotConversationAllowed, isPilotEffectAllowed, quarantinePilotEffectQueue, isPilotOutboundQuarantined, isPilotProjectionEffectAllowed, isPilotPaymentEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { createDirectWhatsAppProcessors } from '@/features/messaging/application/run-whatsapp-direct-job';
 import { PostgresWhatsAppScopedIdentity } from '@/features/messaging/adapters/postgres-whatsapp-scoped-identity';
 import { normalizeDirectWhatsAppMediaCapture } from '@/features/messaging/adapters/whatsapp-direct-media-normalizer';
@@ -214,6 +214,32 @@ run('durable exact participant pilot isolation', () => {
     expect(await isPilotEffectAllowed(db,input,'payment')).toBe(true);
     await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id) VALUES(${other.id}::uuid,${c.id}::uuid,${contact.id}::uuid)`;
     expect(await isPilotEffectAllowed(db,{...input,workspaceId:String(other.id)},'payment')).toBe(false);
+  }));
+  it('existing financial payment source cannot authorize unknown, crossed, Meta or held obligations',()=>fixture(async({db,scope,capture})=>{
+    const [other]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${'financial-'+randomUUID()},'Other') RETURNING id`;
+    const [contact]=await db`INSERT INTO contacts(phone,channel_origin) VALUES(${'+'+foreign},'whatsapp') RETURNING id`;
+    for(const workspace of [scope.workspaceId,String(other.id)])await db`INSERT INTO workspace_contacts(workspace_id,contact_id) VALUES(${workspace}::uuid,${contact.id}::uuid)`;
+    const [c]=await db`INSERT INTO conversations(contact_id,channel) VALUES(${contact.id}::uuid,'whatsapp') RETURNING id`;
+    const [o]=await db`INSERT INTO offerings(workspace_id,code,display_name,status,description,price_type,price_amount,currency,billing_interval) VALUES(${scope.workspaceId}::uuid,'FINANCIAL','Test','active','Test','fixed',360,'USD','one_time') RETURNING id`;
+    const reserve=async(contactId:string,conversationId:string)=>{
+      const [p]=await db`INSERT INTO payments(workspace_id,contact_id,offering_id,source_conversation_id,amount,currency,provider,environment,checkout_mode,idempotency_key) VALUES(${scope.workspaceId}::uuid,${contactId}::uuid,${o.id}::uuid,${conversationId}::uuid,360,'USD','fake','test','payment',${randomUUID()}) RETURNING id`;
+      return {paymentId:String(p.id),workspaceId:scope.workspaceId,contactId};
+    };
+    const valid=await reserve(String(contact.id),String(c.id));
+    expect(await isPilotEffectAllowed(db,{workspaceId:scope.workspaceId,contactId:String(contact.id),conversationId:String(c.id)},'enrollment')).toBe(false);
+    expect(await isPilotPaymentEffectAllowed(db,valid,'enrollment')).toBe(true);
+    for(const invalid of [{...valid,paymentId:randomUUID()},{...valid,workspaceId:String(other.id)},{...valid,contactId:randomUUID()}])expect(await isPilotPaymentEffectAllowed(db,invalid,'enrollment')).toBe(false);
+    await db`UPDATE payments SET pilot_quarantined_at=clock_timestamp(),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${valid.paymentId}::uuid`;
+    expect(await isPilotPaymentEffectAllowed(db,valid,'enrollment')).toBe(false);
+    const id=await capture(participant),identity=(await new PostgresWhatsAppScopedIdentity(db).resolveIncoming(scope,id))!;
+    const [meta]=await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid) RETURNING id`;
+    expect(await isPilotPaymentEffectAllowed(db,await reserve(String(contact.id),String(meta.id)),'enrollment')).toBe(false);
+    expect(await isPilotPaymentEffectAllowed(db,await reserve(identity.contactId,String(meta.id)),'enrollment')).toBe(false);
+    const integration='financial-'+randomUUID();
+    const [thread]=await db`INSERT INTO channel_threads(contact_id,provider,integration_id,channel,external_conversation_id,metadata) VALUES(${contact.id}::uuid,'botpress',${integration},'whatsapp',${randomUUID()},${jsonbParam(db,{bot_phone_number_id:'456789012'})}) RETURNING id`;
+    await db`UPDATE conversations SET channel_thread_id=${thread.id}::uuid WHERE id=${c.id}::uuid`;
+    await db`INSERT INTO channel_account_thread_bindings(workspace_id,contact_id,provider,integration_id,channel,bot_phone_number_id,canonical_thread_id,reason) VALUES(${other.id}::uuid,${contact.id}::uuid,'botpress',${integration},'whatsapp','456789012',${thread.id}::uuid,'verified different workspace')`;
+    expect(await isPilotPaymentEffectAllowed(db,await reserve(String(contact.id),String(c.id)),'enrollment')).toBe(false);
   }));
   it('canonical business ownership authorizes independent commerce without inventing a transport',()=>fixture(async({db,scope})=>{
     const [contact]=await db`INSERT INTO contacts(phone,channel_origin) VALUES(${'+'+foreign},'whatsapp') RETURNING id`;

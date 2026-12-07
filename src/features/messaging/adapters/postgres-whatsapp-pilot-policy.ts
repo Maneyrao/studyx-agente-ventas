@@ -146,7 +146,11 @@ export async function isPilotOutboundQuarantined(db:DbClient,input:{workspaceId:
 /** Existing financial obligations with no chat origin retain their independent contract.
  * This capability cannot authorize creation from a turn or infer a transport from Stripe. */
 export async function isPilotPaymentEffectAllowed(db:DbClient,input:{paymentId:string;workspaceId:string;contactId:string},effect:'payment'|'enrollment'|'post_sale'):Promise<boolean>{
- const [p]=await db<{source_conversation_id:string|null;held:boolean;meta_origin:boolean}[]>`SELECT p.source_conversation_id,p.pilot_quarantined_at IS NOT NULL AS held,
+ const [p]=await db<{source_conversation_id:string|null;held:boolean;meta_origin:boolean;financial_source_verified:boolean}[]>`SELECT p.source_conversation_id,p.pilot_quarantined_at IS NOT NULL AS held,
+ EXISTS(SELECT 1 FROM conversations source JOIN workspace_contacts wc ON wc.workspace_id=p.workspace_id AND wc.contact_id=source.contact_id AND wc.lifecycle_status='active'
+   WHERE source.id=p.source_conversation_id AND source.contact_id=p.contact_id
+   AND NOT EXISTS(SELECT 1 FROM channel_account_thread_bindings binding WHERE binding.canonical_thread_id=source.channel_thread_id AND binding.contact_id=source.contact_id AND binding.workspace_id<>p.workspace_id)
+   AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=source.channel_thread_id AND si.contact_id=source.contact_id AND si.workspace_id<>p.workspace_id)) AS financial_source_verified,
  (EXISTS(SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.workspace_id=p.workspace_id AND si.contact_id=p.contact_id)
  OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox i JOIN studyx_private.whatsapp_routes r ON r.workspace_id=i.workspace_id AND r.waba_id=i.business_account_id AND r.phone_number_id=i.phone_number_id
    WHERE i.workspace_id=p.workspace_id AND i.kind='message' AND i.payload#>>'{message,from}'=ltrim(co.phone,'+') AND r.owner IN ('meta','paused'))
@@ -163,6 +167,7 @@ export async function isPilotPaymentEffectAllowed(db:DbClient,input:{paymentId:s
  if(!p || p.held)return false;
  if(p.source_conversation_id!==null){
    if(await isPilotEffectAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:p.source_conversation_id},effect))return true;
+   if(!p.meta_origin && p.financial_source_verified)return true;
  }else if(!p.meta_origin)return true;
  await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${input.paymentId}::uuid`;
  if(effect==='enrollment')await db`UPDATE fulfillment_jobs SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE payment_id=${input.paymentId}::uuid`;
