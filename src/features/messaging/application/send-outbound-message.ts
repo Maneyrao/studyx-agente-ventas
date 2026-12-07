@@ -66,6 +66,8 @@ export interface SendOutboundMessageDeps {
   sideEffectAuthorizer: OutboundSideEffectAuthorizer;
   db?: DbClient;
   now?: () => Date;
+  /** Recheck time-sensitive permission after acquiring the delivery lease. */
+  beforeSend?: () => Promise<boolean>;
 }
 
 export async function sendOutboundMessage(
@@ -253,6 +255,12 @@ export async function sendOutboundMessage(
           : input.authorizedEgress,
         channel: identity.channel, backend_sha: backendReleaseSha(), idempotency_key: input.idempotencyKey }),
     }, db);
+    if (deps.beforeSend && !await deps.beforeSend()) {
+      await db`UPDATE outbound_deliveries SET state='cancelled', lease_until=NULL, leased_by=NULL,
+        last_error_code='OUTBOUND_SUPERSEDED' WHERE id=${deliveryId}::uuid AND state='leased'`;
+      return { outcome: 'rejected_by_policy', channel: identity.channel, providerMessageId: null,
+        deliveryId, reason: 'OUTBOUND_SUPERSEDED' };
+    }
     const providerResult = await attemptSend(channel, identity.destination, input);
     const decision = decideDeliveryOutcome(providerResult);
 

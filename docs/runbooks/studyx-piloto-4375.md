@@ -1,7 +1,7 @@
 # Piloto 4375 — entrega local y ventana posterior
 
 Fecha: 2026-12-07. Este documento complementa `studyx-meta-sigma.md` y no autoriza un corte.
-Base de Lucas: `4e5a92fbebbbf130b1877741af0c755ff8daf3c8`. Brain v218, prompt v126,
+Base de Lucas: `4e5a92fbebbbf130b1877741af0c755ff8daf3c8`. Brain v218, prompt v127,
 DeepSeek `deepseek-v4-flash`, planificación comercial apagada: conservar sin cambios.
 
 ## Estado comprobado y límites
@@ -24,6 +24,8 @@ DeepSeek `deepseek-v4-flash`, planificación comercial apagada: conservar sin ca
   valores no se exportaron. No copiar claves de otro entorno.
 
 ## Configuración que debe confirmar Lucas
+
+Para el seguimiento de 15 minutos ver [activación de v127](../reports/seguimiento-llamada-silencio-2026-12-07.md). Mantener el temporizador apagado durante la captura y el primer intercambio. La autorización para enviar una invitación por chat es independiente del permiso para efectuar llamadas.
 
 | Variable | Función | Evidencia / acción |
 |---|---|---|
@@ -60,7 +62,7 @@ un proveedor comercial en sandbox. Mantener esos efectos excluidos en el primer 
 ## Prueba reproducible exclusivamente local
 
 Usar dependencias fijadas por ambos lockfiles y PostgreSQL local con pgvector/pgcrypto
-en `extensions`, roles canónicos, migraciones hasta `20261207010002` y semilla sintética.
+en `extensions`, roles canónicos, migraciones hasta `20261207010003` y semilla sintética.
 No reutilizar DB compartida, túnel ni `.env.local`. La base debe llamarse `studyx_pilot_*`
 y escuchar en 127.0.0.1:54322 o 55432–55435. El comando comprueba servidor, DB y migración.
 
@@ -79,7 +81,7 @@ Si faltan DB, migración, build o interceptores, corregir el prerrequisito; no r
 
 ## Colas y cuarentena
 
-La migración nueva es aditiva y no trae teléfonos ni hace backfill global. Lucas informó
+Aplicar sólo las pendientes, primero `20261207010002` (aislamiento) y después `20261207010003` (invitaciones). Lucas informó
 que `20261207010001` ya estaba aplicada: no repetir migraciones antiguas en Sigma.
 
 Capturas durante pausa, captura sola, config inválida o de un tercero quedan retenidas.
@@ -117,8 +119,7 @@ La consulta fue validada localmente; no se ejecutó contra datos compartidos.
 ## Pasos posteriores exactos — no ejecutados por esta entrega
 
 1. Lucas importa el bundle según `PARA-LUCAS.md`, revisa el diff y confirma la base,
-   roles, workspace, variables y aislamiento de proveedores. Aplica únicamente la nueva
-   migración después de revisar la lista ya aplicada. Despliega con captura true,
+   roles, workspace, variables y aislamiento de proveedores. Aplica sólo las migraciones pendientes en el orden indicado arriba. Despliega con captura true,
    respuesta false, selector completo y Botpress como dueño. Confirma SHA y salud.
 2. Verifica challenge y POST firmado sobre el dominio definitivo previsto:
    `https://studyx-agente-ventas-sigma.vercel.app/api/webhooks/whatsapp`. Confirma rechazo

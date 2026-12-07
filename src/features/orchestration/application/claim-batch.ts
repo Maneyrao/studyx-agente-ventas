@@ -269,6 +269,8 @@ export interface ClaimedTurn {
     readonly recent_turns: RecentTurn[];
     /** Complete interventions dedicated to the conversational brain. */
     readonly logical_recent_turns?: RecentTurn[];
+    readonly prior_lead_replies?: number;
+    readonly silence_offer_reserved?: boolean;
     readonly summary: { text: string | null; version: number; updated_at: string | null };
     readonly selected_memories: RetrievedMemory[];
     readonly long_term_memory_available: boolean;
@@ -1313,6 +1315,8 @@ export async function claimBatch(
       batch_messages: batchMessages,
       recent_turns: recentTurns,
       logical_recent_turns: logicalRecentTurns,
+      prior_lead_replies: core.prior_lead_replies,
+      silence_offer_reserved: core.silence_offer_reserved,
       summary: facts.summary,
       selected_memories,
       long_term_memory_available,

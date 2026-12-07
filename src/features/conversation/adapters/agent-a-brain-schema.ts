@@ -118,6 +118,7 @@ export const AgentAContextV1Schema = z.object({
   }).strict(),
   continuity: z.object({
     assistant_has_spoken: z.boolean(),
+    opening_reply: z.union([z.literal(2), z.literal(3)]).optional(),
     first_name_status: z.enum(['missing', 'requested', 'known']),
     last_agent_reply: z.string().trim().min(1).max(4_096).nullable(),
     /** Model-authored markers of what earlier turns of the verified conversation family already said (newest first). */

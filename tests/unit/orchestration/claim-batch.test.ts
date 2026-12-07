@@ -256,7 +256,7 @@ function buildDeps(options: {
     loadClaimedBatchContext: vi.fn().mockResolvedValue(
       selectedFacts === null
         ? null
-        : { facts: selectedFacts, batch_messages: messages, call_facts: selectedCallFacts }
+        : { facts: selectedFacts, batch_messages: messages, call_facts: selectedCallFacts, prior_lead_replies: 2 }
     ),
     expireStaleClaims: vi.fn(),
   } as unknown as OrchestrationStore;
@@ -491,6 +491,7 @@ describe('claimBatch', () => {
     expect(result.batch.claim_token).toBe('token-1');
     expect(result.turn_id).toBe('turn-1');
     expect(result.context.batch_messages.map((m) => m.conversation_seq)).toEqual([1, 2]);
+    expect(result.context.prior_lead_replies).toBe(2);
     expect(result.context.summary.version).toBe(4);
     expect(result.context.recent_turns).toHaveLength(1);
   });

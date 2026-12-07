@@ -740,7 +740,9 @@ export const ClaimedTurnSchema = z.object({
     recent_turns: z.array(RecentTurnSchema),
     // Added independently from the legacy physical history so an older
     // backend remains compatible during rollout.
-      logical_recent_turns: z.array(RecentTurnSchema).optional(),
+    logical_recent_turns: z.array(RecentTurnSchema).optional(),
+    prior_lead_replies: z.number().int().min(0).max(3).optional(),
+    silence_offer_reserved: z.boolean().optional(),
     summary: z.object({
       text: z.string().nullable().default(null),
       version: z.number().int(),
