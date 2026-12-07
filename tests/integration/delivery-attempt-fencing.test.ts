@@ -754,6 +754,10 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
       },
       model: { provider: 'botpress' as const, model: 'test-model', prompt_version: 'v-g35-02' },
     });
+    // Keep registration identity stable: changing the email after the first
+    // checkout intentionally creates a new revision rather than a duplicate.
+    await sql`UPDATE contacts SET name='Ariana Paz', email='ariana.paz@example.test'
+      WHERE id=${firstContext.contact.id}::uuid`;
     const first = await commitAgentDecision(paymentInput(firstContext.turn_id));
     await recordReportedSale(
       firstContext.contact.id, firstContext.conversation_id, 'decoracion_interiores', 'monthly_6',
@@ -790,7 +794,12 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
         reply_to_external_message_id: firstEnvelope.external_message_id,
       },
     });
-    const repeated = await commitAgentDecision(paymentInput(repeatedContext.turn_id));
+    const repeatedInput = paymentInput(repeatedContext.turn_id);
+    // Idempotency governs the effect. Author the actual follow-up response;
+    // the backend must not infer and rewrite commercial intent from prose.
+    const repeated = await commitAgentDecision({ ...repeatedInput, decision: {
+      ...repeatedInput.decision, response: 'Podés hacerme tus consultas por este chat.',
+    } });
 
     expect(first.outbound?.content).toContain('https://buy.stripe.com/test_6m_fence');
     expect(repeated.outbound?.content).toBe('Podés hacerme tus consultas por este chat.');
