@@ -241,6 +241,23 @@ run('durable exact participant pilot isolation', () => {
     await db`INSERT INTO channel_account_thread_bindings(workspace_id,contact_id,provider,integration_id,channel,bot_phone_number_id,canonical_thread_id,reason) VALUES(${other.id}::uuid,${contact.id}::uuid,'botpress',${integration},'whatsapp','456789012',${thread.id}::uuid,'verified different workspace')`;
     expect(await isPilotPaymentEffectAllowed(db,await reserve(String(contact.id),String(c.id)),'enrollment')).toBe(false);
   }));
+  it.each(['business','call'] as const)('financial source rejects conflicting canonical %s ownership without any transport binding',kind=>fixture(async({db,scope})=>{
+    const [other]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${'source-'+randomUUID()},'Other source') RETURNING id`;
+    const [contact]=await db`INSERT INTO contacts(phone,channel_origin) VALUES(${'+'+foreign},'whatsapp') RETURNING id`;
+    for(const workspace of [scope.workspaceId,String(other.id)])await db`INSERT INTO workspace_contacts(workspace_id,contact_id) VALUES(${workspace}::uuid,${contact.id}::uuid)`;
+    const [c]=await db`INSERT INTO conversations(contact_id,channel) VALUES(${contact.id}::uuid,'whatsapp') RETURNING id`;
+    if(kind==='business')await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id) VALUES(${other.id}::uuid,${c.id}::uuid,${contact.id}::uuid)`;
+    else {
+      await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id) VALUES(${other.id}::uuid,${c.id}::uuid,${contact.id}::uuid)`;
+      const [m]=await db`INSERT INTO messages(contact_id,conversation_id,direction,content) VALUES(${contact.id}::uuid,${c.id}::uuid,'inbound','Test') RETURNING id`;
+      await db`INSERT INTO call_sessions(workspace_id,source_turn_id,contact_id,conversation_id,provider,request_idempotency_key,status,consent_source_message_id,context_snapshot,context_hash,prompt_version) VALUES(${other.id}::uuid,${m.id}::uuid,${contact.id}::uuid,${c.id}::uuid,'retell',${randomUUID()},'requested',${m.id}::uuid,'{}',decode(${'0'.repeat(64)},'hex'),'test')`;
+    }
+    const [o]=await db`INSERT INTO offerings(workspace_id,code,display_name,status,description,price_type,price_amount,currency,billing_interval) VALUES(${scope.workspaceId}::uuid,'SOURCE','Test','active','Test','fixed',360,'USD','one_time') RETURNING id`;
+    const [p]=await db`INSERT INTO payments(workspace_id,contact_id,offering_id,source_conversation_id,amount,currency,provider,environment,checkout_mode,idempotency_key) VALUES(${scope.workspaceId}::uuid,${contact.id}::uuid,${o.id}::uuid,${c.id}::uuid,360,'USD','fake','test','payment',${randomUUID()}) RETURNING id`;
+    const input={paymentId:String(p.id),workspaceId:scope.workspaceId,contactId:String(contact.id)};
+    expect(await isPilotEffectAllowed(db,{...input,conversationId:String(c.id)},'enrollment')).toBe(false);
+    expect(await isPilotPaymentEffectAllowed(db,input,'enrollment')).toBe(false);
+  }));
   it('canonical business ownership authorizes independent commerce without inventing a transport',()=>fixture(async({db,scope})=>{
     const [contact]=await db`INSERT INTO contacts(phone,channel_origin) VALUES(${'+'+foreign},'whatsapp') RETURNING id`;
     const [c]=await db`INSERT INTO conversations(contact_id,channel) VALUES(${contact.id}::uuid,'whatsapp') RETURNING id`;

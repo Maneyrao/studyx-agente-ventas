@@ -150,6 +150,8 @@ export async function isPilotPaymentEffectAllowed(db:DbClient,input:{paymentId:s
  EXISTS(SELECT 1 FROM conversations source JOIN workspace_contacts wc ON wc.workspace_id=p.workspace_id AND wc.contact_id=source.contact_id AND wc.lifecycle_status='active'
    WHERE source.id=p.source_conversation_id AND source.contact_id=p.contact_id
    AND NOT EXISTS(SELECT 1 FROM channel_account_thread_bindings binding WHERE binding.canonical_thread_id=source.channel_thread_id AND binding.contact_id=source.contact_id AND binding.workspace_id<>p.workspace_id)
+   AND NOT EXISTS(SELECT 1 FROM conversation_sales_context_states_v1 business WHERE business.conversation_id=source.id AND business.contact_id=source.contact_id AND business.workspace_id IS DISTINCT FROM p.workspace_id)
+   AND NOT EXISTS(SELECT 1 FROM call_sessions cs WHERE cs.conversation_id=source.id AND cs.contact_id=source.contact_id AND cs.workspace_id IS DISTINCT FROM p.workspace_id)
    AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.canonical_thread_id=source.channel_thread_id AND si.contact_id=source.contact_id AND si.workspace_id<>p.workspace_id)) AS financial_source_verified,
  (EXISTS(SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.workspace_id=p.workspace_id AND si.contact_id=p.contact_id)
  OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox i JOIN studyx_private.whatsapp_routes r ON r.workspace_id=i.workspace_id AND r.waba_id=i.business_account_id AND r.phone_number_id=i.phone_number_id
