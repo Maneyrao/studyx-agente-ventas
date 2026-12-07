@@ -1,4 +1,4 @@
-Exact tracked application candidate delta: origin/main 550d92d524794879da69ddcabb7b330e8142c70e -> dc82d66011d2b0cd5b1318b40d73ee12fd195ab8
+Exact tracked application candidate delta: origin/main 550d92d524794879da69ddcabb7b330e8142c70e -> 63408bd5d1199713b045c3b0e364f1dccbb4213b
 Includes inherited pilot changes. Subsequent commits are documentation/tests/release tooling only; inspect git diff origin/main...HEAD for final complete patch.
 
 M	.env.example
@@ -23,16 +23,20 @@ M	botpress-agent/src/utils/commercial-followup-instructions.ts
 A	botpress-agent/src/utils/http-portable.ts
 M	botpress-agent/src/utils/http.ts
 M	botpress-agent/src/utils/post-sale-instructions.ts
+M	botpress-agent/src/workflows/processInboundTurn.source.json
 M	botpress-agent/src/workflows/processInboundTurn.ts
 M	botpress-agent/src/workflows/processPostSale.ts
 M	botpress-agent/tsconfig.json
+A	docs/reports/studyx-meta-main-diff.txt
 A	docs/reports/studyx-meta-parity.md
+A	docs/runbooks/studyx-meta-sigma.md
 A	docs/runbooks/whatsapp-meta-test.md
 A	docs/superpowers/plans/2026-12-05-studyx-whatsapp-sin-botpress.md
 A	docs/superpowers/plans/2026-12-06-studyx-meta-codex-cli.md
 M	next.config.mjs
 M	package-lock.json
 M	package.json
+M	scripts/lib/botpress-release-provenance.mjs
 A	scripts/lib/check-meta-test-number.ts
 A	scripts/lib/meta-test-http.ts
 A	scripts/lib/meta-test-queue.ts
@@ -127,6 +131,9 @@ A	tests/integration/whatsapp-route-ownership.test.ts
 M	tests/integration/whatsapp-thread-continuity.test.ts
 A	tests/integration/whatsapp-turn-ownership.test.ts
 A	tests/integration/whatsapp-webhook-inbox.test.ts
+M	tests/unit/botpress/brain-unavailable.test.ts
+M	tests/unit/botpress/commercial-router-wiring.test.ts
+M	tests/unit/botpress/single-route-rollback.test.ts
 A	tests/unit/fulfillment/post-sale-dispatch-token.test.ts
 A	tests/unit/fulfillment/post-sale-generation.test.ts
 A	tests/unit/messaging/meta-test-number.test.ts

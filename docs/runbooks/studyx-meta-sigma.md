@@ -1,6 +1,6 @@
 # StudyX Meta directo — entrega local para Sigma
 
-Estado: código local congelado `dc82d66011d2b0cd5b1318b40d73ee12fd195ab8` bajo verificación final; **no publicado ni desplegado**. Este runbook prepara la operación posterior de Lucas y Thiago, que exige autorización expresa. El número comercial sigue con Botpress y la configuración de retorno del piloto se conserva.
+Estado: código local congelado `63408bd5d1199713b045c3b0e364f1dccbb4213b` bajo verificación final; **no publicado ni desplegado**. Este runbook prepara la operación posterior de Lucas y Thiago, que exige autorización expresa. El número comercial sigue con Botpress y la configuración de retorno del piloto se conserva.
 
 ## Referencia y activación
 
