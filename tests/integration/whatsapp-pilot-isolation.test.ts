@@ -200,6 +200,19 @@ run('durable exact participant pilot isolation', () => {
     await db`INSERT INTO conversations(contact_id,channel,channel_thread_id,status) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid,'closed')`;
     expect(await isPilotEffectAllowed(db,{...input,conversationId:null},'payment')).toBe(false);
   }));
+  it('legacy binding proves exactly one workspace even when the contact belongs to two active workspaces',()=>fixture(async({db,scope})=>{
+    const [other]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${'cross-'+randomUUID()},'Other') RETURNING id`;
+    const [contact]=await db`INSERT INTO contacts(phone,channel_origin) VALUES(${'+'+foreign},'whatsapp') RETURNING id`;
+    for(const workspace of [scope.workspaceId,String(other.id)])await db`INSERT INTO workspace_contacts(workspace_id,contact_id) VALUES(${workspace}::uuid,${contact.id}::uuid)`;
+    const integration='legacy-'+randomUUID();
+    const [thread]=await db`INSERT INTO channel_threads(contact_id,provider,integration_id,channel,external_conversation_id,metadata) VALUES(${contact.id}::uuid,'botpress',${integration},'whatsapp',${randomUUID()},${jsonbParam(db,{bot_phone_number_id:'345678901'})}) RETURNING id`;
+    const [c]=await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${contact.id}::uuid,'whatsapp',${thread.id}::uuid) RETURNING id`;
+    const input={workspaceId:scope.workspaceId,contactId:String(contact.id),conversationId:String(c.id)};
+    expect(await isPilotEffectAllowed(db,input,'payment')).toBe(false);
+    await db`INSERT INTO channel_account_thread_bindings(workspace_id,contact_id,provider,integration_id,channel,bot_phone_number_id,canonical_thread_id,reason) VALUES(${scope.workspaceId}::uuid,${contact.id}::uuid,'botpress',${integration},'whatsapp','345678901',${thread.id}::uuid,'verified test account')`;
+    expect(await isPilotEffectAllowed(db,input,'payment')).toBe(true);
+    expect(await isPilotEffectAllowed(db,{...input,workspaceId:String(other.id)},'payment')).toBe(false);
+  }));
   it('reserved followups stay quarantined after scope restoration, lease expiry and ownership change',()=>fixture(async({db,scope,capture})=>{
     const id=await capture(participant);const identity=(await new PostgresWhatsAppScopedIdentity(db).resolveIncoming(scope,id))!;
     const [c]=await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid) RETURNING id`;

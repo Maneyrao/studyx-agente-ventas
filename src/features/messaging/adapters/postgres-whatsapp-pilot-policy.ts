@@ -40,8 +40,9 @@ export async function inspectPilotConversation(db: DbClient, input: { workspaceI
 
 /** Non-Meta traffic retains its existing policy; ambiguous Meta identity never falls back. */
 export async function isPilotEffectAllowed(db: DbClient, input: { workspaceId: string; contactId: string; conversationId: string | null }, effect: WhatsAppPilotEffect): Promise<boolean> {
-  const rows = await db<{conversation_id:string;phone:string;provider:string|null;scope_workspace:string|null;owner:string|null;migrated:boolean;voice_verified:boolean}[]>`
+  const rows = await db<{conversation_id:string;phone:string;provider:string|null;scope_workspace:string|null;owner:string|null;migrated:boolean;voice_verified:boolean;binding_verified:boolean}[]>`
  SELECT c.id AS conversation_id,co.phone,t.provider,si.workspace_id AS scope_workspace,r.owner,
+ (binding.canonical_thread_id IS NOT NULL AND binding.provider=t.provider AND binding.integration_id=t.integration_id) AS binding_verified,
  (t.channel='voice' AND EXISTS(SELECT 1 FROM call_sessions cs WHERE cs.workspace_id=wc.workspace_id AND cs.contact_id=c.contact_id AND cs.conversation_id=c.id AND cs.provider IN ('retell','telegram_sandbox'))) AS voice_verified,
  EXISTS(SELECT 1 FROM studyx_private.whatsapp_route_history h WHERE h.workspace_id=${input.workspaceId}::uuid
    AND h.phone_number_id=coalesce(binding.bot_phone_number_id,t.metadata->>'bot_phone_number_id')) AS migrated
@@ -59,7 +60,7 @@ export async function isPilotEffectAllowed(db: DbClient, input: { workspaceId: s
   if(row.owner==='meta')return (input.conversationId!==null || effect==='projection') && isPilotConversationAllowed(db,{...input,conversationId:row.conversation_id},row.phone,effect);
   if(row.owner==='botpress' && row.scope_workspace===input.workspaceId)return true;
   if(row.scope_workspace || row.owner || row.migrated)return false;
-  return row.voice_verified || row.provider!==null && ['botpress','telegram','telegram_sandbox'].includes(row.provider);
+  return row.voice_verified || row.binding_verified;
 
 }
 
