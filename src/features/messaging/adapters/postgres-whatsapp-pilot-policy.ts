@@ -1,13 +1,15 @@
+import { callDestinationQuoteContainsPhoneV1, callDestinationWithinVerifiedCountryV1 } from '@/shared/conversation/call-destination';
 import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
-import { isWhatsAppPilotAllowed, type WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
+import { loadWhatsAppPilotScope, isWhatsAppPilotAllowed, type WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
 /** Signed, persisted ingress proves the participant; caller-supplied IDs cannot grant permission. */
 export async function isPilotCaptureAllowed(db: DbClient, scope: WhatsAppScope, captureId: string, effect: WhatsAppPilotEffect = 'turn'): Promise<boolean> {
   if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return false;
+  const policy = loadWhatsAppPilotScope();
   const rows = await db<{ sender: string }[]>`SELECT payload#>>'{message,from}' AS sender FROM studyx_private.whatsapp_webhook_inbox i
  WHERE id=${captureId}::uuid AND workspace_id=${scope.workspaceId}::uuid AND business_account_id=${scope.wabaId}
- AND phone_number_id=${scope.phoneNumberId} AND kind='message' AND EXISTS(SELECT 1 FROM studyx_private.whatsapp_routes r WHERE r.workspace_id=i.workspace_id AND r.waba_id=i.business_account_id AND r.phone_number_id=i.phone_number_id AND r.owner='meta') AND pilot_quarantined_at IS NULL AND pilot_eligible_at IS NOT NULL`;
+ AND phone_number_id=${scope.phoneNumberId} AND kind='message' AND i.public_capture=${!!policy && 'mode' in policy} AND EXISTS(SELECT 1 FROM studyx_private.whatsapp_routes r WHERE r.workspace_id=i.workspace_id AND r.waba_id=i.business_account_id AND r.phone_number_id=i.phone_number_id AND r.owner='meta') AND pilot_quarantined_at IS NULL AND pilot_eligible_at IS NOT NULL`;
   return rows.length === 1 && isWhatsAppPilotAllowed(scope, rows[0].sender, rows[0].sender, effect);
 }
 export async function isPilotConversationAllowed(db: DbClient, input: { workspaceId: string; contactId: string; conversationId: string },
@@ -23,6 +25,28 @@ export async function isPilotConversationAllowed(db: DbClient, input: { workspac
  WHERE c.id=${input.conversationId}::uuid AND c.contact_id=${input.contactId}::uuid AND si.workspace_id=${input.workspaceId}::uuid`;
   if (rows.length !== 1) return false;
   const row = rows[0]; return isWhatsAppPilotAllowed({ workspaceId: row.workspace_id, wabaId: row.waba_id, phoneNumberId: row.phone_number_id }, row.sender_id, destination, effect);
+}
+
+// A one-call override is never a new WhatsApp identity. request-call validates consent
+// and freezes the exact inbound evidence, which is unique to this reservation.
+export async function isDirectCallDestinationAllowed(db: DbClient,
+  input: { workspaceId: string; contactId: string; conversationId: string }, destination: string, callId: string): Promise<boolean> {
+  if (await isPilotConversationAllowed(db, input, destination, 'call')) return true;
+  const policy = loadWhatsAppPilotScope();
+  if (!policy || !('mode' in policy) || !policy.allowedEffects.includes('call')) return false;
+  const [proof] = await db<{ phone: string; content: string }[]>`
+    SELECT c.phone, m.content FROM call_sessions cs
+    JOIN contacts c ON c.id=cs.contact_id AND c.deleted_at IS NULL
+    JOIN messages m ON m.id=cs.destination_source_message_id AND m.direction='inbound'
+      AND m.contact_id=cs.contact_id AND m.conversation_id=cs.conversation_id
+    WHERE cs.id=${callId}::uuid AND cs.workspace_id=${input.workspaceId}::uuid
+      AND cs.contact_id=${input.contactId}::uuid AND cs.conversation_id=${input.conversationId}::uuid
+      AND cs.destination_phone_e164=${destination} AND cs.consent_source_message_id IS NOT NULL
+      AND cs.status IN ('requested','dispatching') AND cs.pilot_quarantined_at IS NULL`;
+  return !!proof && typeof proof.content === 'string'
+    && callDestinationWithinVerifiedCountryV1(destination, proof.phone)
+    && callDestinationQuoteContainsPhoneV1(proof.content, destination)
+    && isPilotConversationAllowed(db, input, proof.phone, 'call');
 }
 
 /** Provider-boundary classification: unresolved migrated identity never grants a legacy fallback. */
@@ -70,7 +94,6 @@ export async function isPilotEffectAllowed(db: DbClient, input: { workspaceId: s
 
 /** Quarantine only proven Meta work before attempts; in-flight/uncertain ledgers stay intact. */
 export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollment' | 'projection' | 'post_sale' | 'followup'): Promise<void> {
-  const { loadWhatsAppPilotScope } = await import('../domain/whatsapp-pilot-policy');
   const scope = loadWhatsAppPilotScope();
   const policy = scope;
   const workspaceSlug = process.env.BUSINESS_WORKSPACE_SLUG?.trim()||null;

@@ -1,4 +1,4 @@
-import { loadWhatsAppPilotScope, isWhatsAppPilotAllowed } from '../domain/whatsapp-pilot-policy';
+import { loadWhatsAppPilotScope, matchesWhatsAppChannel } from '../domain/whatsapp-pilot-policy';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
 import { sql } from '@/lib/db/orchestrator';
@@ -19,23 +19,33 @@ export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs {
     this.resolvedScope = { workspaceId: workspace.id, wabaId, phoneNumberId };
     return this.resolvedScope;
   }
-  private participant(scope: WhatsAppScope): string | null {
-    const pilot = loadWhatsAppPilotScope();
-    return pilot && isWhatsAppPilotAllowed(scope,pilot.participantPhoneE164,pilot.participantPhoneE164,'turn')
-      ? pilot.participantPhoneE164.slice(1) : null;
+  private selector(scope: WhatsAppScope) {
+    const policy = loadWhatsAppPilotScope();
+    if (!policy || !matchesWhatsAppChannel(policy, scope) || !policy.allowedEffects.includes('turn')) return null;
+    return policy;
   }
   async nextDueInMs(): Promise<number | null> {
     const scope = await this.resolveScope();
+    const selector = this.selector(scope);
+    if (selector && 'mode' in selector) {
+      const [row] = await this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_public_inbox_next_due_ms(
+        ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}) AS due_ms`;
+      return row?.due_ms == null ? null : Number(row.due_ms);
+    }
     const [row] = await this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_pilot_inbox_next_due_ms(
-      ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, ${this.participant(scope)}) AS due_ms`;
+      ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, ${selector?.participantPhoneE164.slice(1) ?? null}) AS due_ms`;
     return row?.due_ms == null ? null : Number(row.due_ms);
   }
   async claim(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | null> {
     const scope = await this.resolveScope();
-    const [row] = await this.db<Array<{ capture_id: string; workspace_id: string; waba_id: string;
-      phone_number_id: string; revision: number; kind: 'message' | 'status'; token: string; attempts: number; decision_id: string | null }>>`
-      SELECT * FROM studyx_private.whatsapp_pilot_inbox_claim(${workerId}, ${leaseMs}::integer,
-        ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${this.participant(scope)})`;
+    const selector = this.selector(scope);
+    type Claim = { capture_id: string; workspace_id: string; waba_id: string;
+      phone_number_id: string; revision: number; kind: 'message' | 'status'; token: string; attempts: number; decision_id: string | null };
+    const [row] = selector && 'mode' in selector
+        ? await this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_public_inbox_claim(${workerId}, ${leaseMs}::integer,
+          ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId})`
+        : await this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_pilot_inbox_claim(${workerId}, ${leaseMs}::integer,
+        ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${selector?.participantPhoneE164.slice(1) ?? null})`;
     return row ? { captureId: row.capture_id, scope: { workspaceId: row.workspace_id, wabaId: row.waba_id,
       phoneNumberId: row.phone_number_id }, expectedRevision: Number(row.revision), kind: row.kind,
       token: row.token, attempts: row.attempts, decisionId: row.decision_id } : null;
