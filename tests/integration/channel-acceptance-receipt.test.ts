@@ -5,7 +5,7 @@ import { openLocalTestDatabase } from '../helpers/db';
 import { seedConversationForAgentTurn } from '../helpers/agent-turn-fixtures';
 import { recordDeliveryReport } from '@/lib/services/decision.service';
 import { readCourseBonusCapabilityV1 } from '@/features/promotions/application/read-course-bonus-capability';
-import { recordModelPriceObjection } from '../helpers/record-model-negotiation-facts';
+import { recordModelPriceObjection, seedPriorModelNegotiation } from '../helpers/record-model-negotiation-facts';
 
 /** 2026-11-02: the WhatsApp channel sends no delivery webhook, so every live
  * outbound stayed `submitted` and Rule A escalation (gated on a confirmed
@@ -36,6 +36,8 @@ async function withOutbox(outbound: string): Promise<void> {
 run('channel acceptance receipt', () => {
   it('accepts a lagging receipt bounded to submitted_at and unlocks the next bonus', async () => {
     const f = await seedConversationForAgentTurn({ selected_offering_code: paid, first_message: 'Me parece caro' });
+    // The receipt is tested on a permitted second objection, not a first gift.
+    await seedPriorModelNegotiation(db!, f, 1);
     await recordModelPriceObjection(db!, f.turn_id, { source_quote: 'Me parece caro' });
     const outbound = randomUUID();
     const offer = await offerBonusWithMotive(db!, { workspace_id: f.workspace_id, contact_id: f.contact_id,
@@ -80,6 +82,8 @@ run('channel acceptance receipt', () => {
 
   it('stamps a timeless acceptance receipt with submitted_at and replays it exactly', async () => {
     const f = await seedConversationForAgentTurn({ selected_offering_code: paid, first_message: 'Me parece caro' });
+    // The receipt is tested on a permitted second objection, not a first gift.
+    await seedPriorModelNegotiation(db!, f, 1);
     await recordModelPriceObjection(db!, f.turn_id, { source_quote: 'Me parece caro' });
     const outbound = randomUUID();
     const offer = await offerBonusWithMotive(db!, { workspace_id: f.workspace_id, contact_id: f.contact_id,
@@ -103,6 +107,8 @@ run('channel acceptance receipt', () => {
 
   it('still rejects a receipt for a bubble that was never submitted', async () => {
     const f = await seedConversationForAgentTurn({ selected_offering_code: paid, first_message: 'Me parece caro' });
+    // The receipt is tested on a permitted second objection, not a first gift.
+    await seedPriorModelNegotiation(db!, f, 1);
     await recordModelPriceObjection(db!, f.turn_id, { source_quote: 'Me parece caro' });
     const outbound = randomUUID();
     const offer = await offerBonusWithMotive(db!, { workspace_id: f.workspace_id, contact_id: f.contact_id,
