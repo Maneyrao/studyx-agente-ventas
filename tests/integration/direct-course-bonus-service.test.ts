@@ -147,7 +147,11 @@ run('atomic direct bonus service', () => {
     const f=await fixture(1);
     const quote='No me hacés un descuento? USD 360 me parece caro.';
     await db!`UPDATE messages SET content=${quote} WHERE id=${f.source}`;
-    const input={...f.input(),motive:{kind:'price_objection' as const,quote},declared_moves:['price_objection']};
+    // A question is never the objection evidence. The literal complaint in the
+    // same unmodified message is: the model cites that clause specifically.
+    const input={...f.input(),motive:{kind:'price_objection' as const,quote:'USD 360 me parece caro.'},declared_moves:['price_objection']};
+    expect(await offerWithMotive(db!,{...input,motive:{kind:'price_objection',quote:'No me hacés un descuento?'}}))
+      .toMatchObject({ok:false,reason:'ladder_step_pending',motive_reason:'motive_price_quote_invalid'});
     expect(await offerWithMotive(db!,input)).toMatchObject({ok:true,offer_version:1});
   });
   it('REAL TRACE: after the first bonus, "osea me regalas otro curso?" + "dos por uno?" with a clarification move adds nothing',async()=>{
