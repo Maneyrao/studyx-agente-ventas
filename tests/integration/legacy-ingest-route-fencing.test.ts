@@ -1,3 +1,5 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
+import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
 import { randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
@@ -53,7 +55,16 @@ run('legacy ingest route fencing', () => {
       expect(await ownsWhatsAppTurnRoute(db!, { workspaceId, phoneNumberId: scope.phoneNumberId,
         provider: 'botpress', integrationId: 'legacy-api' })).toBe(false);
     }
-    await expect(ingestDirectWhatsAppCapture(randomUUID(), scope, 1))
+    // Exercise a stale revision using an otherwise valid, current pilot receipt.
+    // An invented receipt ID is rejected earlier by the independent pilot guard.
+    stubWhatsAppPilotFixture(scope, phone, ['turn']);
+    const staleMessageId = `wamid.${randomUUID()}`;
+    await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{
+      kind: 'message', message_id: staleMessageId, status: '', occurred_at: new Date().toISOString(),
+      payload: { message: { id: staleMessageId, from: phone.slice(1), type: 'text', text: { body: 'Entrada de prueba' } } },
+    }], db!);
+    const [staleCapture] = await db!`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE workspace_id=${workspaceId}::uuid AND message_id=${staleMessageId}`;
+    await expect(ingestDirectWhatsAppCapture(staleCapture.id, scope, 1))
       .rejects.toMatchObject({ code: 'DIRECT_ROUTE_CHANGED' });
     const [{ count: after }] = await db!`SELECT count(*)::int AS count FROM messages m
       JOIN workspace_contacts wc ON wc.contact_id=m.contact_id WHERE wc.workspace_id=${workspaceId}::uuid`;
