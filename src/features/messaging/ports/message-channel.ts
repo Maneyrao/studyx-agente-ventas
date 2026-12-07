@@ -92,3 +92,19 @@ export class AmbiguousChannelError extends Error {
     this.code = code;
   }
 }
+
+/** Cloud media IDs originate in a verified upload/catalog port; never arbitrary remote URLs. */
+export interface SendMediaInput {
+  destination: string;
+  correlationId: string;
+  mediaId?: string;
+  /** Trusted registry URL only; caller validates authorization before reaching this port. */
+  mediaUrl?: string;
+  caption?: string;
+  filename?: string;
+}
+export interface WhatsAppMediaChannel extends MessageChannel {
+  sendDocument(input: SendMediaInput): Promise<SendTextResult>;
+  sendImage(input: SendMediaInput): Promise<SendTextResult>;
+  signalTyping(inboundMessageId: string): Promise<void>;
+}

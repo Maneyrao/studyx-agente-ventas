@@ -1,3 +1,4 @@
+import { resolveOwnedWhatsAppRoute, ownedWhatsAppIdentities, sendOnOwnedWhatsAppRoute, ownedRouteHold } from './whatsapp-owned-outbound';
 import type { ChannelIdentityStore } from '../ports/channel-identity-store';
 import type postgres from 'postgres';
 import {
@@ -26,10 +27,9 @@ export type ManagedOutboundSender = (
 /**
  * One route-selection boundary for every asynchronous Agent A send.
  *
- * Botpress-managed egress wins when configured because it owns the active
- * WhatsApp/Telegram OAuth connection. Direct-provider adapters remain an
- * explicit fallback for installations that do not use Botpress-managed
- * channels.
+ * Registered WhatsApp numbers follow their persisted conversation owner.
+ * Numbers never registered retain credential-based legacy behavior; Telegram
+ * remains independent. Paused, ambiguous and stale routes hold the send.
  */
 export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?: string,
   appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false): ManagedOutboundSender {
@@ -76,7 +76,7 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
     markIdentityUnusable: (...args) => identities.markIdentityUnusable(...args),
     closeReplyWindow: (...args) => identities.closeReplyWindow(...args),
   } : identities;
-  return (input) => sendOutboundMessage(input, {
+  const legacySender: ManagedOutboundSender = (input) => sendOutboundMessage(input, {
     identities: routedIdentities,
     channels,
     preferenceOrder: messaging?.channelPreference ?? ['whatsapp', 'telegram'],
@@ -88,4 +88,31 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
     },
     db,
   });
+  return async input => {
+    if (input.preferredChannel === 'telegram') return legacySender(input);
+    const owned = await resolveOwnedWhatsAppRoute(db, input);
+    if (!owned) return legacySender(input);
+    if (owned === 'hold') return ownedRouteHold('WHATSAPP_MIGRATED_SCOPE_UNAVAILABLE');
+    // Resolve provider from conversation owner even when both credentials are configured.
+    if (appointmentTemplate && owned.owner === 'meta') return ownedRouteHold('META_APPROVED_TEMPLATE_UNAVAILABLE');
+    let ownedChannel: MessageChannel | undefined;
+    if (owned.owner === 'meta') {
+      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return ownedRouteHold('DIRECT_DISABLED');
+      const direct = loadMessagingChannelsConfig().whatsapp;
+      if (!direct || direct.phoneNumberId !== owned.scope.phoneNumberId) return ownedRouteHold('META_SCOPE_NOT_CONFIGURED');
+      ownedChannel = new WhatsAppCloudChannel({ ...direct, timeoutMs: direct.requestTimeoutMs,
+        integrationId: `${owned.scope.wabaId}:${owned.scope.phoneNumberId}` });
+    } else if (owned.owner === 'botpress' && botpress && channels.whatsapp?.provider === 'botpress') ownedChannel = channels.whatsapp;
+    if (!ownedChannel) return ownedRouteHold('WHATSAPP_OWNER_NOT_CONFIGURED');
+    if (pinnedDestination && ![owned.senderId, '+' + owned.senderId, owned.destination].includes(pinnedDestination))
+      return ownedRouteHold('POST_SALE_WRONG_CONVERSATION');
+    return sendOnOwnedWhatsAppRoute(db, input, owned, onFailure => sendOutboundMessage({ ...input,
+      conversationId: owned.conversationId, preferredChannel: 'whatsapp' }, {
+      identities: ownedWhatsAppIdentities(db, owned), channels: { whatsapp: {channel:ownedChannel.channel,provider:ownedChannel.provider,integrationId:ownedChannel.integrationId,
+        maxTextLength:ownedChannel.maxTextLength,approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate,
+        sendText:async value=>{try{return await ownedChannel.sendText(value);}catch(error){onFailure(error);throw error;}}} }, preferenceOrder: ['whatsapp'],
+      contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
+      sideEffectAuthorizer: { authorize: async () => ({ allowed: true as const, reason: null }) }, db,
+    }), {approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate});
+  };
 }

@@ -88,3 +88,19 @@ describe('WhatsAppCloudChannel', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
+
+describe('WhatsAppCloudChannel media and typing', () => {
+  it('sends a PDF then an image using typed provider payloads and correlation', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ messages: [{ id: 'wamid.media' }] }));
+    const cloud = channel(fetchImpl);
+    await cloud.sendDocument({ destination: '5491100000000', mediaId: '123', filename: 'Programa.pdf', correlationId: 'part-pdf' });
+    await cloud.sendImage({ destination: '5491100000000', mediaId: '456', correlationId: 'part-image' });
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({ type: 'document', document: { id: '123', filename: 'Programa.pdf' }, biz_opaque_callback_data: 'part-pdf' });
+    expect(JSON.parse(String(fetchImpl.mock.calls[1][1]?.body))).toMatchObject({ type: 'image', image: { id: '456' } });
+  });
+  it('typing is best effort and has no delivery acceptance result', async () => {
+    const fetchImpl = vi.fn<typeof fetch>().mockRejectedValue(new Error('private provider URL'));
+    await expect(channel(fetchImpl).signalTyping('wamid.incoming')).resolves.toBeUndefined();
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toMatchObject({ status: 'read', message_id: 'wamid.incoming', typing_indicator: { type: 'text' } });
+  });
+});

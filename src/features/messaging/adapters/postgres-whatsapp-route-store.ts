@@ -1,6 +1,6 @@
 import { sql } from '@/lib/db/orchestrator';
 import type { DbClient } from '@/lib/db/types';
-import type { WhatsAppOwner, WhatsAppRoute, WhatsAppRouteReservation, WhatsAppRouteStore, WhatsAppScope } from '../ports/whatsapp-route';
+import type { WhatsAppOwner, WhatsAppRoute, WhatsAppRouteReservation, WhatsAppRouteStore, WhatsAppScope, WhatsAppSendIntent } from '../ports/whatsapp-route';
 
 type Row = { owner: WhatsAppOwner; revision: string | number; reservation_token?: string };
 function route(scope: WhatsAppScope, row?: Row): WhatsAppRoute | null {
@@ -28,6 +28,16 @@ export class PostgresWhatsAppRouteStore implements WhatsAppRouteStore {
       ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${revision}::bigint,${owner})`;
     const resolved = route(scope, row);
     return resolved && row?.reservation_token ? { ...resolved, token: row.reservation_token } : null;
+  }
+  async reserveIntent(scope:WhatsAppScope,owner:'meta'|'botpress',revision:number,intent:WhatsAppSendIntent):Promise<WhatsAppRouteReservation|null> {
+    const [row]=await this.db<Row[]>`SELECT * FROM studyx_private.whatsapp_send_reserve(${scope.workspaceId}::uuid,
+      ${scope.wabaId},${scope.phoneNumberId},${owner},${revision}::bigint,${intent.logicalKey},${intent.contactId??null}::uuid,
+      ${intent.outboundId??null}::uuid,${intent.attempt??null}::integer,${intent.traceId??null}::uuid)`;
+    const resolved=route(scope,row);return resolved&&row?.reservation_token?{...resolved,token:row.reservation_token}:null;
+  }
+  async markSending(scope:WhatsAppScope,token:string) {
+    const [row]=await this.db<{started:boolean}[]>`SELECT studyx_private.whatsapp_send_start(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${token}::uuid) AS started`;
+    return row.started;
   }
   async release(scope: WhatsAppScope, token: string, outcome: 'confirmed' | 'not_sent' | 'uncertain') {
     const [row] = await this.db<{ released: boolean }[]>`SELECT studyx_private.whatsapp_route_release(

@@ -2,9 +2,10 @@ import {
   AmbiguousChannelError,
   ConfirmedChannelError,
   type ChannelFailureKind,
-  type MessageChannel,
   type SendTextInput,
   type SendTextResult,
+  type SendMediaInput,
+  type WhatsAppMediaChannel,
 } from '../ports/message-channel';
 
 const WHATSAPP_MAX_TEXT_LENGTH = 4096;
@@ -37,7 +38,7 @@ type WhatsAppEnvelope = {
   error?: { code?: number; message?: string; error_data?: { details?: string } };
 };
 
-export class WhatsAppCloudChannel implements MessageChannel {
+export class WhatsAppCloudChannel implements WhatsAppMediaChannel {
   readonly channel = 'whatsapp' as const;
   readonly provider = 'whatsapp_cloud';
   readonly maxTextLength = WHATSAPP_MAX_TEXT_LENGTH;
@@ -62,6 +63,36 @@ export class WhatsAppCloudChannel implements MessageChannel {
       throw new ConfirmedChannelError('config_error', 'WHATSAPP_TEXT_TOO_LONG');
     }
 
+    return this.sendPayload(input.destination, { type: 'text', text: { preview_url: false, body: input.text } }, input.correlationId);
+  }
+
+  sendDocument(input: SendMediaInput): Promise<SendTextResult> { return this.sendMedia('document', input); }
+  sendImage(input: SendMediaInput): Promise<SendTextResult> { return this.sendMedia('image', input); }
+
+  private sendMedia(kind: 'document' | 'image', input: SendMediaInput): Promise<SendTextResult> {
+    if ((input.mediaId ? !/^[0-9]{1,128}$/u.test(input.mediaId) || !!input.mediaUrl : !input.mediaUrl?.startsWith('https://')) || (input.caption?.length ?? 0) > 1024)
+      throw new ConfirmedChannelError('config_error', 'WHATSAPP_INVALID_MEDIA');
+    return this.sendPayload(input.destination, { type: kind, [kind]: {
+      ...(input.mediaId ? { id: input.mediaId } : { link: input.mediaUrl }), ...(input.caption ? { caption: input.caption } : {}),
+      ...(kind === 'document' && input.filename ? { filename: input.filename } : {}),
+    } }, input.correlationId);
+  }
+
+  /** Best effort; deliberately never changes delivery state. */
+  async signalTyping(inboundMessageId: string): Promise<void> {
+    if (!/^wamid\.[!-~]{1,506}$/u.test(inboundMessageId)) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), Math.min(3000, this.options.timeoutMs));
+    try {
+      await (this.options.fetchImpl ?? fetch)(`https://graph.facebook.com/${this.options.graphApiVersion}/${this.options.phoneNumberId}/messages`, {
+        method: 'POST', headers: { authorization: `Bearer ${this.options.accessToken}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: inboundMessageId, typing_indicator: { type: 'text' } }),
+        signal: controller.signal,
+      });
+    } catch { /* decoration must not delay a reply */ } finally { clearTimeout(timer); }
+  }
+
+  private async sendPayload(destination: string, body: Record<string, unknown>, correlationId: string): Promise<SendTextResult> {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs);
     try {
@@ -69,19 +100,9 @@ export class WhatsAppCloudChannel implements MessageChannel {
         `https://graph.facebook.com/${this.options.graphApiVersion}/${this.options.phoneNumberId}/messages`,
         {
           method: 'POST',
-          headers: {
-            authorization: `Bearer ${this.options.accessToken}`,
-            'content-type': 'application/json',
-          },
-          body: JSON.stringify({
-            messaging_product: 'whatsapp',
-            recipient_type: 'individual',
-            to: input.destination,
-            type: 'text',
-            // Links stay clickable regardless; a preview is best-effort on the
-            // client and not observable from here, so nothing depends on it.
-            text: { preview_url: false, body: input.text },
-          }),
+          headers: { authorization: `Bearer ${this.options.accessToken}`, 'content-type': 'application/json' },
+          body: JSON.stringify({ messaging_product: 'whatsapp', recipient_type: 'individual', to: destination,
+            ...body, biz_opaque_callback_data: correlationId }),
           signal: controller.signal,
         },
       );
@@ -114,4 +135,11 @@ export class WhatsAppCloudChannel implements MessageChannel {
       clearTimeout(timeout);
     }
   }
+}
+
+/** Call immediately when processing starts; stop in finally. Does not block generation. */
+export function startWhatsAppTyping(channel: WhatsAppMediaChannel, inboundMessageId: string): () => void {
+  const signal = () => { void channel.signalTyping(inboundMessageId).catch(() => undefined); };
+  signal(); const timer = setInterval(signal, 20_000); timer.unref?.();
+  return () => clearInterval(timer);
 }
