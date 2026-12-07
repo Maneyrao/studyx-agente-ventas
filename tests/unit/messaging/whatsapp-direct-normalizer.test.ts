@@ -8,7 +8,7 @@ import type { DbClient } from '@/lib/db/types';
 const scope={workspaceId:'c00748c1-798f-4bee-b452-b790a23d9a6d',wabaId:'123',phoneNumberId:'456'};
 describe('verified media normalization handoff',()=>{
   it('binds interpreted text to exact signed payload, capture and business scope',async()=>{
-    stubWhatsAppPilotFixture(scope, '+1512555555555', ['media']);
+    stubWhatsAppPilotFixture(scope, '+1512555555555', ['turn', 'media']);
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');vi.stubEnv('WHATSAPP_CLOUD_ACCESS_TOKEN','fake');vi.stubEnv('WHATSAPP_CLOUD_GRAPH_API_VERSION','v23.0');
     try {
       const bytes=Buffer.from('OggSfixture'),sha256=createHash('sha256').update(bytes).digest('base64');
@@ -30,7 +30,7 @@ describe('verified media normalization handoff',()=>{
     expect(await ports.analyzeImage!(Buffer.from('image'), 'image/png')).toBe('[imagen_no_interpretada]');
   });
   it('preserves unsupported media markers without downloading or interpreting',async()=>{
-    stubWhatsAppPilotFixture(scope, '+1512555555555', ['media']);
+    stubWhatsAppPilotFixture(scope, '+1512555555555', ['turn', 'media']);
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
     try {
       for(const type of ['video','document','sticker','location']) {
@@ -45,7 +45,7 @@ describe('verified media normalization handoff',()=>{
   });
 
   it('defers media before any work when its job budget is exhausted',async()=>{
-    stubWhatsAppPilotFixture(scope, '+1512555555555', ['media']);
+    stubWhatsAppPilotFixture(scope, '+1512555555555', ['turn', 'media']);
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
     try{
       const db=vi.fn() as unknown as DbClient;
