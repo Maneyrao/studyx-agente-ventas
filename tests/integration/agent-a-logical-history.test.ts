@@ -1,3 +1,4 @@
+import { answerTurn } from '../helpers/answer-turn';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -73,6 +74,9 @@ run('Agent A logical-history metadata', () => {
         metadata: { source: 'logical-history-test' },
       }, { db: db!, embedding: 'skip' });
     }
+
+    // History begins at a durably answered intervention, not an outbound clock.
+    await answerTurn(db!, first.turn_id);
 
     const followUp = await processInboundMessage({
       ...firstEnvelope,
@@ -154,6 +158,8 @@ run('Agent A logical-history metadata', () => {
         SELECT conversation_id FROM messages WHERE id = ${inbound.turn_id}::uuid
       `;
       if (!conversationId) throw new Error('expected historical conversation');
+
+      await answerTurn(db!, inbound.turn_id);
 
       for (let partIndex = 0; partIndex < 3; partIndex += 1) {
         await registerMessage({
