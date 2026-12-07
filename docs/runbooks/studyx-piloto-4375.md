@@ -105,8 +105,10 @@ no prometer que Botpress responderá mientras el número pertenezca a Meta.
 Consulta agregada, sólo lectura, sin teléfonos ni cuerpos:
 
 ```sh
-psql "$DATABASE_URL" -v workspace_id="$VERIFIED_WORKSPACE_ID" -v waba_id="$VERIFIED_WABA_ID" -v phone_number_id="$VERIFIED_PHONE_NUMBER_ID" -f docs/runbooks/studyx-piloto-4375-pending.sql
+PGSERVICE=studyx_sigma_readonly psql -v workspace_id="$VERIFIED_WORKSPACE_ID" -v waba_id="$VERIFIED_WABA_ID" -v phone_number_id="$VERIFIED_PHONE_NUMBER_ID" -f docs/runbooks/studyx-piloto-4375-pending.sql
 ```
+
+`studyx_sigma_readonly` es un servicio de conexión privado configurado por Lucas (credenciales fuera de argumentos y logs); no crear aquí una conexión a producción.
 
 El diagnóstico de ventana usa exclusivamente WhatsApps capturados en Meta; ausencia es
 ventana no verificada/cerrada, nunca permiso. No representa una certificación de entrega.
