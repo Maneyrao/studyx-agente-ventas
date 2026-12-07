@@ -1,3 +1,4 @@
+import { ChannelIdentityConflictError } from './channel-thread-continuity.service';
 import type { VerifiedNormalizedWhatsAppMedia } from '@/features/messaging/adapters/whatsapp-direct-media-normalizer';
 import { resolveDirectWhatsAppTarget, WhatsAppDirectHold, assertLegacyWhatsAppIngressOwnership } from '@/features/messaging/adapters/postgres-whatsapp-direct-ingress';
 import type { WhatsAppScope } from '@/features/messaging/ports/whatsapp-route';
@@ -392,8 +393,14 @@ async function persistInbound(envelope: InboundEnvelope | DirectPreviewEnvelope,
     };
 
     if (!preview && envelope.source === 'botpress' && channel === 'whatsapp') {
-      await assertLegacyWhatsAppIngressOwnership(db, { workspaceSlug, integrationId: envelope.integration_id,
-        externalConversationId: envelope.external_conversation_id, rawNumber: envelope.message.metadata?.bot_phone_number_id });
+      try {
+        await assertLegacyWhatsAppIngressOwnership(db, { workspaceSlug, integrationId: envelope.integration_id,
+          externalConversationId: envelope.external_conversation_id, rawNumber: envelope.message.metadata?.bot_phone_number_id });
+      } catch (error) {
+        // Preserve the public ingress conflict contract while keeping the new account fence.
+        if (error instanceof WhatsAppDirectHold && error.code === 'LEGACY_ACCOUNT_MISMATCH') throw new ChannelIdentityConflictError();
+        throw error;
+      }
     }
 
     const reservations = await db<Array<{

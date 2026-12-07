@@ -1,5 +1,3 @@
-import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
-import { PostgresChannelIdentityStore } from '@/features/messaging/adapters/postgres-channel-identity-store';
 import { evaluateSendEligibility } from '@/features/messaging/domain/eligibility';
 import type { DbClient } from '@/lib/db/types';
 import { CALL_APPOINTMENT_GRACE_MINUTES, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
@@ -14,6 +12,10 @@ export interface LiveCallAppointment {
 export async function loadWhatsAppAppointmentDeadline(db: DbClient, callId: string): Promise<string | null> {
   const [call] = await db<Array<{workspace_id:string;contact_id:string;conversation_id:string}>>`SELECT workspace_id,contact_id,conversation_id FROM call_sessions WHERE id=${callId}::uuid`;
   if (!call) return null;
+  const [{ resolveOwnedWhatsAppRoute }, { PostgresChannelIdentityStore }] = await Promise.all([
+    import('@/features/messaging/adapters/whatsapp-owned-outbound'),
+    import('@/features/messaging/adapters/postgres-channel-identity-store'),
+  ]);
   const owned = await resolveOwnedWhatsAppRoute(db,{workspaceId:call.workspace_id,contactId:call.contact_id,conversationId:call.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
   if (owned) {
     if (owned === 'hold' || owned.owner === 'paused' || !owned.windowExpiresAt) return null;
@@ -155,6 +157,8 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
         f.contact_id, due.conversation_id, due.destination, due.academy_name, due.contact_name, f.reminder_text,
         due.use_template, due.user_phone, due.bot_phone_number_id
     `;
+    if (!appointments.length) return [];
+    const { resolveOwnedWhatsAppRoute } = await import('@/features/messaging/adapters/whatsapp-owned-outbound');
     return Promise.all(appointments.map(async appointment=>{
       const route = await resolveOwnedWhatsAppRoute(this.db,{workspaceId:appointment.workspace_id,contactId:appointment.contact_id,conversationId:appointment.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
       if (route && route !== 'hold' && !appointment.reminder_text) return {...appointment,use_template:!route.windowExpiresAt || new Date(route.windowExpiresAt).getTime()<=Date.now()+60_000};

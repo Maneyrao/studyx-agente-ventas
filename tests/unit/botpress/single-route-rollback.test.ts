@@ -3,10 +3,12 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { isLegacyConversationPipelineEligibleV1 } from '../../../botpress-agent/src/lib/conversation/agent-a-routing';
 
-const workflowSource = readFileSync(
-  fileURLToPath(new URL('../../../botpress-agent/src/workflows/processInboundTurn.ts', import.meta.url)),
-  'utf8',
-);
+// The native adapter and Meta both execute this extracted motor. Inspect the
+// complete executable chain so containment assertions survive source movement.
+const workflowSource = [
+  '../../../botpress-agent/src/workflows/processInboundTurn.ts',
+  '../../../src/features/orchestration/application/run-agent-a-turn.ts',
+].map(file => readFileSync(fileURLToPath(new URL(file, import.meta.url)), 'utf8')).join('\n');
 
 /**
  * Fase 3 · R6 — la ruta duplicada se desactiva, no se borra.
