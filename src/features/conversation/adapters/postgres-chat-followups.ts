@@ -1,3 +1,4 @@
+import { jsonbParam } from '@/lib/db/json';
 import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
@@ -212,7 +213,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
     return this.db<DueChatFollowup[]>`
       WITH due AS (
         SELECT id FROM agent_a_chat_followups
-        WHERE (whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${JSON.stringify(loadWhatsAppPilotScope())}::jsonb,'followup')))
+        WHERE (whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR (${process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true'} AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')))
           AND studyx_private.followup_route_current(conversation_id,whatsapp_route)
           AND state = 'scheduled' AND scheduled_at <= now()
           AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
@@ -226,6 +227,11 @@ export class PostgresChatFollowups implements ChatFollowupStore {
   }
 
   async destination(row: DueChatFollowup) {
+    if(process.env.STUDYX_WHATSAPP_DIRECT_ENABLED!=='true'){
+      const [paused]=await this.db`SELECT id FROM agent_a_chat_followups WHERE id=${row.id}::uuid AND whatsapp_route->>'owner'='meta'
+        AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')`;
+      if(paused)throw new Error('DIRECT_DISABLED');
+    }
     const [active] = await this.db<{ id: string }[]>`
       SELECT id FROM agent_a_chat_followups
       WHERE studyx_private.followup_route_current(conversation_id,whatsapp_route) AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid

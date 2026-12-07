@@ -1,3 +1,4 @@
+import { jsonbParam } from '@/lib/db/json';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
 import { dispatchCall } from '@/features/calls/application/dispatch-call';
 import { enqueueLeadProjection } from '@/lib/services/projection.service';
@@ -80,8 +81,10 @@ run('durable exact participant pilot isolation', () => {
     await db`UPDATE studyx_private.whatsapp_routes SET owner='botpress',revision=revision+1 WHERE workspace_id=${scope.workspaceId}::uuid`;
     expect(await isPilotEffectAllowed(db,input,'call')).toBe(true);
     await db`UPDATE studyx_private.whatsapp_routes SET owner='meta',revision=revision+1 WHERE workspace_id=${scope.workspaceId}::uuid`;
-    const [sqlPolicy] = await db`SELECT studyx_private.whatsapp_pilot_conversation_allowed(${input.workspaceId}::uuid,${input.contactId}::uuid,${input.conversationId}::uuid,${process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON!}::jsonb,'followup') AS allowed`;
+    const [sqlPolicy] = await db`SELECT studyx_private.whatsapp_pilot_conversation_allowed(${input.workspaceId}::uuid,${input.contactId}::uuid,${input.conversationId}::uuid,${jsonbParam(db,JSON.parse(process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON!))},'followup') AS allowed`;
     expect(sqlPolicy.allowed).toBe(false);
+    const [allowedPolicy]=await db`SELECT studyx_private.whatsapp_pilot_conversation_allowed(${input.workspaceId}::uuid,${input.contactId}::uuid,${input.conversationId}::uuid,${jsonbParam(db,JSON.parse(process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON!))},'message') AS allowed`;
+    expect(allowedPolicy.allowed).toBe(true);
     await db`UPDATE contacts SET phone='+' || ${foreign} WHERE id=${identity.contactId}::uuid`;
     expect(await isPilotConversationAllowed(db, input, participant, 'message')).toBe(false);
   }));

@@ -1273,7 +1273,7 @@ export async function dispatchDueCommercialFollowupsV1(
       SELECT followup.id
       FROM course_bonus_followups followup
       JOIN promotion_offers owner_offer ON owner_offer.id=followup.offer_id
-      WHERE (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${JSON.stringify(loadWhatsAppPilotScope())}::jsonb,'followup')) AND studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
+      WHERE (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${jsonbParam(db,loadWhatsAppPilotScope())},'followup')) AND studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
           (followup.status = 'pending' AND followup.provider_event_id IS NULL)
           OR (followup.status = 'processing' AND followup.lease_until <= now()
             AND followup.attempt_count < followup.max_attempts)
