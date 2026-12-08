@@ -46,6 +46,8 @@ function isoOrNull(value: Date | string | null): string | null {
  */
 function mapRow(row: ConversationStateRowV1): ConversationStateV1 {
   const { silence_offer_reservation: _reservation, silence_offer_until: _until, ...visible } = row;
+  void _reservation;
+  void _until;
   return {
     ...visible,
     version: parseConversationStateVersionV1(row.version),

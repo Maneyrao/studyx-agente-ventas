@@ -51,7 +51,7 @@ run('direct post-turn scoped maintenance and attribution',()=>{
     expect(membership.attribution.last_touch).toMatchObject({utm_campaign:'Retorno',utm_content:'video-2',ctwa_clid:'click-last'});
     const [foreign]=await db!`INSERT INTO contacts(phone,channel_origin,status) VALUES(${'+1512'+randomInt(100000000,999999999)},'whatsapp','prospecto') RETURNING id`;
     await db!`INSERT INTO workspace_contacts(workspace_id,contact_id,source_channel) VALUES(${f.scope.workspaceId}::uuid,${foreign.id},'whatsapp')`;
-    await enqueueLeadProjection({workspaceId:f.scope.workspaceId,contactId:String(foreign.id),spreadsheetId:'fixture-post-turn',tabName:'Leads',telefono:'fixture'},{sql:db!});
+    await enqueueLeadProjection({workspaceId:f.scope.workspaceId,contactId:String(foreign.id),spreadsheetId:'fixture-post-turn',tabName:'Leads',telefono:'fixture',ultimaSenal:'fixture',traceId:f.traceId},{sql:db!});
     const updateRow=vi.fn().mockResolvedValue(undefined);
     expect(await flushSheetProjections({worker_id:'scoped-CRM',scope:f.queueScope,limit:2},{sql:db!,provider:{updateRow}})).toMatchObject({claimed:1,completed:1});
     expect(updateRow).toHaveBeenCalledOnce();expect(updateRow).toHaveBeenCalledWith(expect.objectContaining({contactId:f.contactId,values:expect.objectContaining({campana:'Equipo Norte',anuncio:'video-1'})}));
