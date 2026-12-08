@@ -1,3 +1,4 @@
+import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
 import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
 import { ownsWhatsAppTurnRoute, assertFreshWhatsAppInbound } from '@/features/messaging/adapters/whatsapp-turn-ownership';
 import { isRestrictedLocalMetaTestTurn, isRestrictedMetaTestCommit } from '@/features/messaging/adapters/restricted-meta-test-turn';
@@ -1965,6 +1966,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // was already sent, so the action is dropped and the text stays.
       let programDocument: { readonly offering_code: string; readonly asset_version: string; readonly sha256: string; readonly filename: string; readonly title: string } | null = null;
       let programHasImage = false;
+      let programHasDocument = false;
       if (committedBusinessAction?.type === 'send_course_program') {
         const code = committedBusinessAction.offering_code;
         const asset = courseProgramAssetV1(code);
@@ -1979,20 +1981,33 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         const workspace = await db<Array<{ id: string; display_name: string }>>`
           SELECT w.id, o.display_name FROM workspaces w JOIN offerings o ON o.workspace_id=w.id AND o.code=${code} AND o.status='active'
           WHERE w.slug=${workspaceSlug} LIMIT 1`;
+        // Keep every piece already accepted by its provider. A failed companion
+        // never authorizes sending that same PDF/image a second time.
+        const [priorMaterial]=await db<Array<{preserve_document:boolean;preserve_image:boolean}>>`
+          SELECT (document.state IN ('submitted','delivered') AND document.last_error_code IS DISTINCT FROM 'WHATSAPP_RECEIPT_FAILED') AS preserve_document,
+            (image.state IN ('submitted','delivered') AND image.last_error_code IS DISTINCT FROM 'WHATSAPP_RECEIPT_FAILED') AS preserve_image
+          FROM course_program_deliveries material
+          LEFT JOIN outbound_deliveries document ON document.message_id=material.outbound_message_id
+          LEFT JOIN outbound_deliveries image ON image.message_id=material.image_outbound_message_id
+          WHERE material.conversation_id=${turn.conversation_id}::uuid AND material.offering_code=${code}
+            AND material.asset_version=${asset?.version??''} AND material.status='failed' FOR UPDATE OF material`;
         const reserved = asset && courseProgramUrlV1(code, process.env) !== null && courseProgramImageUrlV1(code, process.env) !== null && workspace[0]
-          ? await db<Array<{ id: string }>>`
+          ? await db<Array<{ id: string;outbound_message_id:string|null;image_outbound_message_id:string|null }>>`
               INSERT INTO course_program_deliveries (workspace_id, conversation_id, contact_id, offering_code, asset_version, sha256, status, decision_id)
               VALUES (${workspace[0].id}::uuid, ${turn.conversation_id}::uuid, ${turn.contact_id}::uuid, ${code}, ${asset.version}, ${asset.sha256}, 'pending', ${decisionId}::uuid)
               ON CONFLICT (conversation_id, offering_code, asset_version) DO UPDATE
-                SET status='pending', decision_id=EXCLUDED.decision_id, outbound_message_id=NULL, image_outbound_message_id=NULL, updated_at=now()
+                SET status='pending', decision_id=EXCLUDED.decision_id,
+                  outbound_message_id=CASE WHEN ${priorMaterial?.preserve_document??false} THEN course_program_deliveries.outbound_message_id ELSE NULL END,
+                  image_outbound_message_id=CASE WHEN ${priorMaterial?.preserve_image??false} THEN course_program_deliveries.image_outbound_message_id ELSE NULL END, updated_at=now()
                 WHERE course_program_deliveries.status='failed'
                   OR (${requestedProgramAgain} AND course_program_deliveries.status='submitted'
                     AND course_program_deliveries.decision_id <> EXCLUDED.decision_id)
-              RETURNING id`
+              RETURNING id,outbound_message_id,image_outbound_message_id`
           : [];
         if (asset && workspace[0] && reserved[0]) {
           programDocument = { offering_code: code, asset_version: asset.version, sha256: asset.sha256, filename: asset.filename, title: workspace[0].display_name };
-          programHasImage = true;
+          programHasDocument = !reserved[0].outbound_message_id;
+          programHasImage = !reserved[0].image_outbound_message_id;
         } else {
           committedBusinessAction = null;
           await db`UPDATE agent_decisions SET business_action = NULL WHERE id = ${decisionId}::uuid`;
@@ -2001,10 +2016,10 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // WhatsApp material handoff: the useful files arrive before the model's
       // short explanation. This keeps the promise and the physical delivery in
       // the same visual order: PDF, course image, then authored text.
-      const documentIndex = programDocument === null ? -1 : 0;
-      const imageIndex = programHasImage ? 1 : -1;
+      const documentIndex = programHasDocument ? 0 : -1;
+      const imageIndex = programHasImage ? (programHasDocument?1:0) : -1;
       const mediaParts = programDocument === null ? []
-        : [`[programa enviado: ${programDocument.title}]`, ...(programHasImage ? [`[imagen enviada: ${programDocument.title}]`] : [])];
+        : [...(programHasDocument ? [`[programa enviado: ${programDocument.title}]`] : []), ...(programHasImage ? [`[imagen enviada: ${programDocument.title}]`] : [])];
       const partsToPersist = [...mediaParts, ...partTexts];
       const authoredProfileRequests = preparedAgentTurn && validatedInput.agent_turn_v2
         ? contactProfileRequestsForPartsV1({
@@ -2797,8 +2812,7 @@ export async function recordDeliveryReport(input: DeliveryReportInput): Promise<
         `;
       }
 
-      await db`UPDATE course_program_deliveries SET status='submitted', updated_at=now()
-        WHERE outbound_message_id=${input.outbound_id}::uuid AND status<>'submitted'`;
+
       await markPaymentProjectionJobDelivered(db, input.outbound_id);
       await applyAcceptedOutboundStatePatchV3(db, input.outbound_id);
       // P1-C (re-review 2026-09-05): a `prepare_lead_projection` commit is
@@ -2843,11 +2857,10 @@ export async function recordDeliveryReport(input: DeliveryReportInput): Promise<
           leased_by = NULL
         WHERE id = ${delivery.outbox_id}::uuid
       `;
-      // A programme PDF that did not leave can be proposed again (the ledger allows a retry).
-      await db`UPDATE course_program_deliveries SET status='failed', updated_at=now()
-        WHERE outbound_message_id=${input.outbound_id}::uuid AND status='pending'`;
+
     }
 
+    await reconcileCourseMaterialDelivery(db,{messageId:input.outbound_id});
     await auditLog({
       action: 'outbound.delivery.reported',
       entity_type: 'message',
