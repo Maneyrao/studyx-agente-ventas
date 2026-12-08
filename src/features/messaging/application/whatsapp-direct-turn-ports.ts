@@ -31,6 +31,7 @@ import { CommitDecisionResponseSchema, type ClaimedTurn } from '../../../../botp
 import type { AgentATurnPorts } from '@/features/orchestration/application/run-agent-a-turn'
 
 import type { WhatsAppInboxJob } from '../ports/whatsapp-inbox-jobs'
+import { persistDirectRecoveryFeedback, readDirectRecoveryFeedback } from './whatsapp-direct-recovery-feedback'
 
 
 /** Channel adapter only: no commercial interpretation, reduced context or pilot restrictions. */
@@ -58,7 +59,7 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
   );
   return {
     owned, state, journal, step, timings: {}, occurredAtMs: Date.parse(owned.context.batch_messages[0]?.occurred_at ?? ''),
-    input: { trace_id: job.captureId },
+    input: { trace_id: job.captureId, recovery_feedback: await readDirectRecoveryFeedback(sql,job,owned) },
     configuration: {
       automationEnabled: true, requestTimeoutMs: 8000, agentAAdvisorName: process.env.AGENT_A_ADVISOR_NAME ?? 'Emma',
       agentAPlannerlessV2Enabled: process.env.AGENT_A_PLANNERLESS_V2 === 'true',
@@ -112,6 +113,13 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
     }) },
     // A recovery is resumed by this signed capture's durable job, never a fabricated Botpress workflow.
     getOrCreateEvidenceWorkflow: async () => undefined,
+    persistRecoveryFeedback: feedback => withSerializableTransaction(async db => {
+      if (!await ownsWhatsAppTurnRoute(db,{workspaceId:job.scope.workspaceId,phoneNumberId:job.scope.phoneNumberId,
+        provider:'whatsapp_cloud',integrationId:`${job.scope.wabaId}:${job.scope.phoneNumberId}`,expected:transport_ownership}))
+        throw new Error('WHATSAPP_ROUTE_NOT_OWNER');
+      await assertFreshWhatsAppInbound(db,{scope:job.scope,sourceTurnId:owned.turn_id});
+      await persistDirectRecoveryFeedback(db,owned,feedback);
+    }),
   };
 }
 
