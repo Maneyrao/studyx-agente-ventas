@@ -659,6 +659,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
   // Set inside the transaction, consumed after it commits: the operator row is
   // a derived projection and must never run inside the canonical write.
   let reportedPaymentContactId: string | null = null;
+  let deferredPurchaseAcceptance: Parameters<typeof acceptDirectCourseBonusV1>[1] | null = null;
 
   const commit = async (): Promise<CommitDecisionResult> => {
   try {
@@ -1023,6 +1024,17 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           checkout_locked: async (lock) => isCheckoutLockedV1(db, { workspace_id: workspaceId, ...lock }),
         });
       } catch (error) {
+        if(error instanceof AgentTurnV2RejectedError && error.rejectionSubjects?.includes('promotion_acceptance_required')
+          && agentTurnProposal.proposed_action.type==='send_payment_link'
+          && [agentTurnProposal.move.move,...agentTurnProposal.move.secondary_moves].includes('request_payment_link')
+          && courseBonusCapability?.status==='offer_available' && courseBonusCapability.may_accept_offer
+          && courseBonusCapability.promotion_code && courseBonusCapability.promotion_cycle_id
+          && pipelineStateBefore?.selected_offering_code===agentTurnProposal.proposed_action.offering_code){
+          deferredPurchaseAcceptance={workspace_id:workspaceId,contact_id:turn.contact_id,conversation_id:turn.conversation_id,
+            paid_offering_code:agentTurnProposal.proposed_action.offering_code,source_turn_id:turn.id,
+            expected_offer_version:courseBonusCapability.offer_version??0,promotion_code:courseBonusCapability.promotion_code,
+            promotion_cycle_id:courseBonusCapability.promotion_cycle_id,allow_pending_delivery:true};
+        }
         if (error instanceof AgentTurnV2RejectedError) {
           throw new DecisionPolicyError(
             `${error.code}:${error.reasons.join(',')}`,
@@ -1232,6 +1244,12 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           promotion_code: courseBonusCapability.promotion_code,
           promotion_cycle_id: courseBonusCapability.promotion_cycle_id,
         });
+        if(!accepted.ok&&accepted.reason==='bonus_without_reply')deferredPurchaseAcceptance={
+          workspace_id:canonicalWorkspaceId,contact_id:turn.contact_id,conversation_id:turn.conversation_id,
+          paid_offering_code:action.offering_sku,source_turn_id:turn.id,expected_offer_version:courseBonusCapability.offer_version??0,
+          promotion_code:courseBonusCapability.promotion_code,promotion_cycle_id:courseBonusCapability.promotion_cycle_id,
+          allow_pending_delivery:true,
+        };
         if (!accepted.ok) throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION',
           ['forbidden_promise', `direct_bonus:${accepted.reason}`]);
         courseBonusCapability = { ...courseBonusCapability, package_status: 'accepted', status: 'accepted' };
@@ -2527,7 +2545,22 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
   }
   };
 
-  const result = await commit();
+  let result:CommitDecisionResult;
+  try { result=await commit(); } catch(error){
+    // A valid purchase request also accepts its exact offered package. Preserve
+    // that independent authorization if its link must wait for the receipt.
+    const intent=deferredPurchaseAcceptance as Parameters<typeof acceptDirectCourseBonusV1>[1]|null;
+    if(intent){
+      const {readPendingDirectAcceptanceProof}=await import('@/features/promotions/application/pending-direct-bonus-acceptance');
+      await withSerializableTransaction(async db=>{
+        const proof=await readPendingDirectAcceptanceProof(db,{...intent,offer_version:intent.expected_offer_version});
+        if(!proof||!await ownsWhatsAppTurnRoute(db,{workspaceId:proof.scope.workspaceId,phoneNumberId:proof.scope.phoneNumberId,
+          provider:'whatsapp_cloud',integrationId:proof.scope.wabaId+':'+proof.scope.phoneNumberId,expected:proof}))return;
+        await acceptDirectCourseBonusV1(db,intent);
+      });
+    }
+    throw error;
+  }
 
   // Keep the single operator-facing lead row synchronized with durable
   // commercial progress (course, plan and stage). This is fail-soft and

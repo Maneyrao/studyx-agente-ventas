@@ -454,9 +454,10 @@ export async function acceptDirectCourseBonusV1(db: DbClient, input: AcceptDirec
     if (paymentState.blocked) reject('sale_already_closed');
     await validateOpen(tx,input,context,offer);
     const [delivery]=await tx<{confirmed:boolean}[]>`SELECT bool_and(delivered_at IS NOT NULL) AS confirmed FROM promotion_offer_bonus_offerings WHERE offer_id=${offer.id}::uuid`;
-    if(!delivery?.confirmed && input.allow_pending_delivery){
+    if(input.allow_pending_delivery){
       const proof=await readPendingDirectAcceptanceProof(tx,{...input,offer_version:input.expected_offer_version});
-      if(!proof)reject('bonus_without_reply');
+      if(!proof&&!delivery?.confirmed)reject('bonus_without_reply');
+      if(proof){
       const pending=await tx`UPDATE promotion_offers SET pending_acceptance_turn_id=coalesce(pending_acceptance_turn_id,${input.source_turn_id}::uuid),
         pending_acceptance_offer_version=coalesce(pending_acceptance_offer_version,${input.expected_offer_version}),
         pending_acceptance_scope=coalesce(pending_acceptance_scope,${tx.json({...proof.scope,revision:proof.revision,participantPhoneE164:proof.participantPhoneE164})}),
@@ -464,7 +465,8 @@ export async function acceptDirectCourseBonusV1(db: DbClient, input: AcceptDirec
         WHERE id=${offer.id}::uuid AND status='offered' AND offer_version=${input.expected_offer_version}
           AND (pending_acceptance_turn_id IS NULL OR pending_acceptance_offer_version=${input.expected_offer_version}) RETURNING id`;
       if(!pending.length)reject('stale_offer_version');
-      return {...durable(offer),pending_delivery:true as const};
+      }
+      if(!delivery?.confirmed)return {...durable(offer),pending_delivery:true as const};
     }
     await tx`SELECT accept_direct_course_bonus(${offer.id}::uuid,${input.source_turn_id}::uuid,${input.expected_offer_version})`;
     return durable(offer);

@@ -18,7 +18,9 @@ export async function readPendingDirectAcceptanceProof(db:DbClient,input:{worksp
       AND (o.expires_at IS NULL OR o.expires_at>now())
       AND EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox capture
         WHERE capture.workspace_id=si.workspace_id AND capture.business_account_id=si.waba_id AND capture.phone_number_id=si.phone_number_id
-          AND capture.kind='message' AND capture.direct_batch_id=source.batch_id AND capture.payload#>>'{message,from}'=si.sender_id
+          AND capture.kind='message' AND capture.direct_batch_id=source.batch_id
+          AND capture.message_id=(SELECT event.external_message_id FROM channel_events event WHERE event.id=source.source_event_id AND event.provider='whatsapp_cloud' AND event.integration_id=si.waba_id||':'||si.phone_number_id)
+          AND capture.payload#>>'{message,from}'=si.sender_id
           AND capture.pilot_eligible_at IS NOT NULL AND capture.pilot_quarantined_at IS NULL)
       AND EXISTS(SELECT 1 FROM promotion_offer_bonus_offerings b WHERE b.offer_id=o.id)
       AND NOT EXISTS(SELECT 1 FROM promotion_offer_bonus_offerings b
@@ -30,7 +32,10 @@ export async function readPendingDirectAcceptanceProof(db:DbClient,input:{worksp
           OR a.workspace_id IS DISTINCT FROM si.workspace_id OR a.waba_id IS DISTINCT FROM si.waba_id
           OR a.phone_number_id IS DISTINCT FROM si.phone_number_id OR a.revision IS DISTINCT FROM r.revision
           OR a.failed_at IS NOT NULL OR b.source_turn_id=source.id
-          OR message_occurrence_v1(source.metadata,source.created_at)<=d.submitted_at))`;
+          OR (SELECT min(receipt.received_at) FROM studyx_private.whatsapp_webhook_inbox receipt
+            JOIN channel_events event ON event.id=source.source_event_id AND event.external_message_id=receipt.message_id
+            WHERE receipt.workspace_id=si.workspace_id AND receipt.business_account_id=si.waba_id AND receipt.phone_number_id=si.phone_number_id
+              AND receipt.kind='message' AND receipt.direct_batch_id=source.batch_id AND receipt.payload#>>'{message,from}'=si.sender_id)<=d.submitted_at))`;
   if(!row)return null;
   const proof={scope:{workspaceId:row.workspace_id,wabaId:row.waba_id,phoneNumberId:row.phone_number_id},revision:Number(row.revision),participantPhoneE164:'+'+row.sender_id,operationCreatedAt:row.created_at};
   return stabilizationOperationAllowed({...proof,block:'commerce'})?proof:null;

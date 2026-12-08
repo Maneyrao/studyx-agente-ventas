@@ -1,3 +1,5 @@
+import { withSerializableTransactionOn } from '@/lib/db/transaction';
+import { ownsWhatsAppTurnRoute } from '@/features/messaging/adapters/whatsapp-turn-ownership';
 import type { DbClient } from '@/lib/db/types';
 import { sql } from '@/lib/db/orchestrator';
 import type { WhatsAppScope } from '@/features/messaging/ports/whatsapp-route';
@@ -30,22 +32,31 @@ export async function continueWhatsAppCommerce(input:{scope:WhatsAppScope;revisi
   let accepted=0;
   for(const intent of pending){
     if(!stabilizationOperationAllowed({scope:s,participantPhoneE164:intent.pending_acceptance_scope.participantPhoneE164,block:'commerce',operationCreatedAt:intent.created_at}))continue;
-    const [ready]=await db<{ready:boolean}[]>`SELECT
+    const apply=async(tx:DbClient)=>{
+    if(!await ownsWhatsAppTurnRoute(tx,{workspaceId:s.workspaceId,phoneNumberId:s.phoneNumberId,provider:'whatsapp_cloud',integrationId:s.wabaId+':'+s.phoneNumberId,expected:input}))return false;
+    const [ready]=await tx<{ready:boolean}[]>`SELECT
       NOT EXISTS(SELECT 1 FROM messages newer JOIN messages source ON source.id=${intent.pending_acceptance_turn_id}::uuid
         LEFT JOIN agent_decisions decision ON decision.turn_id=newer.id
         WHERE newer.conversation_id=source.conversation_id AND newer.contact_id=source.contact_id AND newer.direction='inbound'
           AND newer.conversation_seq>source.conversation_seq
-          AND (decision.id IS NULL OR decision.intent IN ('opt_out','commercial_decline')))
+          AND (decision.id IS NULL OR decision.intent='opt_out'))
       AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox capture
         WHERE capture.workspace_id=${s.workspaceId}::uuid AND capture.business_account_id=${s.wabaId} AND capture.phone_number_id=${s.phoneNumberId}
           AND capture.kind='message' AND '+'||(capture.payload#>>'{message,from}')=${intent.pending_acceptance_scope.participantPhoneE164}
           AND capture.direct_batch_id IS NULL AND capture.pilot_eligible_at IS NOT NULL AND capture.pilot_quarantined_at IS NULL
-          AND capture.received_at>${intent.created_at}) AS ready`;
-    if(!ready?.ready)continue;
-    const result=await acceptDirectCourseBonusV1(db,{workspace_id:s.workspaceId,contact_id:intent.contact_id,conversation_id:intent.conversation_id,
+          AND studyx_private.whatsapp_capture_ingestible(capture.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})
+          AND capture.received_at>(SELECT max(source_capture.received_at) FROM studyx_private.whatsapp_webhook_inbox source_capture
+            JOIN messages source ON source.id=${intent.pending_acceptance_turn_id}::uuid AND source.batch_id=source_capture.direct_batch_id
+            WHERE source_capture.kind='message' AND source_capture.workspace_id=${s.workspaceId}::uuid
+              AND source_capture.business_account_id=${s.wabaId} AND source_capture.phone_number_id=${s.phoneNumberId})) AS ready`;
+    if(!ready?.ready)return false;
+    const result=await acceptDirectCourseBonusV1(tx,{workspace_id:s.workspaceId,contact_id:intent.contact_id,conversation_id:intent.conversation_id,
       paid_offering_code:intent.paid_offering_code,source_turn_id:intent.pending_acceptance_turn_id,expected_offer_version:intent.pending_acceptance_offer_version,
       promotion_code:intent.promotion_code,promotion_cycle_id:intent.promotion_cycle_id});
-    if(result.ok&&!result.pending_delivery)accepted++;
+    return result.ok&&!result.pending_delivery;
+    };
+    const applied='begin' in db?await withSerializableTransactionOn(db,apply):await db.savepoint(apply);
+    if(applied)accepted++;
   }
   return {materials:materials.reconciled,accepted};
 }
