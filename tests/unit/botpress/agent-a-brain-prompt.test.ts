@@ -415,7 +415,10 @@ describe('Agent A Brain prompt', () => {
     const instructions = buildAgentABrainInstructionsV1(context());
     const technicalOnly = instructions.replace(STUDYX_AGENT_A_CANONICAL_PROMPT, '');
 
-    expect(STUDYX_AGENT_A_CANONICAL_PROMPT).toContain('Etapa:');
+    expect(STUDYX_AGENT_A_CANONICAL_PROMPT).toContain('Reconoce en qué momento está el cliente');
+    expect(STUDYX_AGENT_A_CANONICAL_PROMPT).not.toContain('Cada turno tiene un propósito comercial');
+    expect(STUDYX_AGENT_A_CANONICAL_PROMPT).toContain('Adapta la extensión, el ritmo y la energía');
+    expect(STUDYX_AGENT_A_CANONICAL_PROMPT).toContain('elegir el argumento verificado');
     expect(STUDYX_AGENT_A_CANONICAL_PROMPT).toContain('uno o dos mensajes breves');
     expect(technicalOnly).toContain('stage_hypothesis is diagnostic');
     expect(technicalOnly).not.toContain('Identify the current commercial phase');
@@ -429,7 +432,7 @@ describe('Agent A Brain prompt', () => {
     const encoded = instructions.split('<authorized_context>')[1]!.split('</authorized_context>')[0]!;
     expect(JSON.parse(encoded)).toEqual(current);
     expect(instructions).not.toContain('<current_turn_guidance>');
-    expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v129');
+    expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v130');
     expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v219');
   });
 

@@ -29,7 +29,7 @@ describe('Agent A canonical sales prompt authority', () => {
     expect(`## Anexo técnico\n${annex}`).toBe(TECHNICAL_ANNEX);
   });
 
-  it('keeps both generated modules byte-identical to the canonical source at v129', () => {
+  it('keeps both generated modules byte-identical to the canonical source at v130', () => {
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
     const generated = GENERATED_PATHS.map((path) => readFileSync(path, 'utf8'));
 
@@ -38,7 +38,7 @@ describe('Agent A canonical sales prompt authority', () => {
       `export const STUDYX_AGENT_A_CANONICAL_PROMPT = ${JSON.stringify(prompt)} as const;`,
     );
     expect(generated[0]).toContain(
-      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v129' as const;",
+      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v130' as const;",
     );
   });
 
@@ -53,7 +53,7 @@ describe('Agent A canonical sales prompt authority', () => {
   });
 });
 
-describe('Agent A canonical prompt v129 (Gabi manual integration)', () => {
+describe('Agent A canonical prompt v130 (Gabi manual integration)', () => {
   const prompt = readFileSync(PROMPT_PATH, 'utf8');
   const authority = readFileSync(AUTHORITY_PATH, 'utf8');
 
@@ -104,7 +104,7 @@ describe('Agent A canonical prompt v129 (Gabi manual integration)', () => {
     // a classes question ended "te paso el formulario de inscripción?" right after an enrollment ask;
     // the testimonial said "tenemos egresadas que hoy cobran por sus servicios de belleza".
     expect(prompt).not.toContain('Cada respuesta tuya debe terminar con un avance');
-    for (const phrase of ['no es un pedido de inscripción o plan', 'nunca pidas la inscripción en dos turnos seguidos',
+    for (const phrase of ['Pide la inscripción o la elección de un plan sólo ante una señal real de compra', 'nunca pidas la inscripción en dos turnos seguidos',
       'no vuelvas a empujar la inscripción ni repitas el paquete', 'no es una señal',
       'nunca «cómo te acomoda pagarlo?»', 'nunca «tenemos egresadas/alumnas que…» genérico']) expect(prompt).toContain(phrase);
   });
@@ -135,7 +135,7 @@ describe('Agent A canonical prompt v129 (Gabi manual integration)', () => {
 
   it('pins the canonical source in the generator', () => {
     const generator = readFileSync('scripts/generate-agent-a-prompt-module.mjs', 'utf8');
-    expect(generator).toContain('studyx-agent-a-canonical-v129');
+    expect(generator).toContain('studyx-agent-a-canonical-v130');
     expect(generator).toContain(`lineCount !== ${prompt.match(/\n/gu)!.length}`);
   });
 
