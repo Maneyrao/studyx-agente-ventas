@@ -13,6 +13,7 @@ import { sendAuthorizedWhatsAppParts } from '@/features/messaging/adapters/whats
 import type { WhatsAppMediaChannel } from '@/features/messaging/ports/message-channel';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { applyContactProfileUpdatesV1, loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
 import { processStatus } from '@/features/messaging/application/run-whatsapp-direct-job';
 import type { WhatsAppInboxJob } from '@/features/messaging/ports/whatsapp-inbox-jobs';
 
@@ -47,6 +48,49 @@ run('direct call continuation through the receipt handler', () => {
     await new PostgresWhatsAppRouteStore(db).create({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, 'meta');
   });
   afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
+  it('reserves an immediate call through ingress and decision commit after así es', async () => {
+    const sender = `1512${randomInt(10000000, 99999999)}`;
+    const scope = { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId };
+    stubWhatsAppPilotFixture(scope,'+'+sender,['turn','message','call','followup']);
+    const captureText = async (text: string) => {
+      const id='wamid.'+randomUUID();
+      await captureWhatsAppWebhookBatch(slug,account,[{ kind:'message',message_id:id,status:'',occurred_at:new Date().toISOString(),
+        payload:{ message:{ id,from:sender,type:'text',text:{ body:text } } } }],db);
+      const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;
+      return ingestDirectWhatsAppCapture(capture.id,scope,1);
+    };
+    const intake = await captureText('Quiero hablar. Soy Ana Pérez, mi correo es ana@example.test');
+    const [member] = await db`SELECT contact_id,batch_id FROM messages WHERE id=${intake.turnId}::uuid`;
+    await db`UPDATE inbound_batches SET due_at=now()-interval '1 second' WHERE id=${member.batch_id}::uuid`;
+    const [claim] = await db`SELECT * FROM claim_inbound_batch(${member.batch_id}::uuid,'availability-fixture',120000)`;
+    const profile = await loadContactProfileV1(member.contact_id,db);
+    await db.begin(tx => applyContactProfileUpdatesV1(tx, { turn_id:intake.turnId,batch_id:member.batch_id,
+      claim_token:claim.claim_token,expected_version:profile!.version,updates:[
+        { field:'nombre',value:'Ana',operation:'set',source_message_id:intake.turnId,source_quote:'Ana' },
+        { field:'apellido',value:'Pérez',operation:'set',source_message_id:intake.turnId,source_quote:'Pérez' },
+        { field:'correo',value:'ana@example.test',operation:'set',source_message_id:intake.turnId,source_quote:'ana@example.test' },
+      ] }));
+    const commit = async (turnId: string, dispatch: boolean) => commitAgentDecision({ turn_id:turnId,trace_id:randomUUID(),
+      supports_multi_outbound:true,supports_send_fencing:true,transport_ownership:{scope,revision:1},
+      agent_turn_v2:{ schema_version:2,proposal:{ schema_version:1,
+        move:{schema_version:1,move:'request_call',secondary_moves:[],vetoes:[],confidence:1},
+        response:{messages:[dispatch ? 'Te llamamos ahora.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
+        proposed_action: dispatch ? {type:'request_call_now',reason:'direct_request'} : {type:'none'},
+        used_fact_ids:[],used_memory_ids:[],memory_candidates:[],profile_updates:[],profile_requests:[],repair_of:null,
+      } },
+      decision:{schema_version:4,intent:'commercial',kind:'reply',response:'Puedes atender si te llamamos ahora?',response_type:'commercial_reply',
+        business_action:null,memory_candidates:[],missing_information:[],next_state:'waiting_user',reason_code:'INFORMATION',confidence:1,retrieval_used:null},
+      model:{provider:'deepseek-direct',model:'fixture',prompt_version:'fixture'},
+    });
+    await commit(intake.turnId,false);
+    await db`SELECT * FROM complete_inbound_batch(${member.batch_id}::uuid,${claim.claim_token}::uuid)`;
+    const confirmation = await captureText('Así es');
+    const result = await commit(confirmation.turnId,true);
+    expect(result.call_request?.call_id).toBeTruthy();
+    const [reserved] = await db`SELECT status,source_turn_id,consent_source_message_id FROM call_sessions WHERE id=${result.call_request!.call_id}::uuid`;
+    expect(reserved).toMatchObject({status:'requested',source_turn_id:confirmation.turnId,consent_source_message_id:confirmation.turnId});
+    expect(voice.placeCall).not.toHaveBeenCalled();
+  });
   it.each(['allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken'] as const)('resumes exact acknowledged reservation: %s', async mode => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
