@@ -12,14 +12,17 @@ describe('direct inbox drain', () => {
   });
   it('passes a confirmed decision to recovery and completes only with its token', async () => {
     const jobs = { claim: vi.fn().mockResolvedValueOnce(job).mockResolvedValue(null), finish: vi.fn().mockResolvedValue(true), retry: vi.fn(), nextDueInMs: vi.fn().mockResolvedValue(null) };
-    const processCapture = vi.fn().mockResolvedValue({ outcome: 'done' });
+    const processCapture = vi.fn().mockResolvedValue({ outcome: 'done',decisionId:'committed-new' });
     expect((await drainWhatsAppInbox({ enabled: true, jobs, processCapture, processStatus: vi.fn(), limit: 2, deadlineMs: 1000, workerId: 'test' })).completed).toBe(1);
-    expect(processCapture).toHaveBeenCalledWith(expect.objectContaining({ ...job, deadlineAt: expect.any(Number) })); expect(jobs.finish).toHaveBeenCalledWith(job);
+    expect(processCapture).toHaveBeenCalledWith(expect.objectContaining({ ...job, deadlineAt: expect.any(Number) }));
+    expect(jobs.finish).toHaveBeenCalledWith(expect.objectContaining({...job,decisionId:'committed-new',resultReason:'PROCESSING_COMPLETED'}));
   });
   it('backs off failed processing without completing', async () => {
     const jobs = { claim: vi.fn().mockResolvedValue(job), finish: vi.fn(), retry: vi.fn().mockResolvedValue(true), nextDueInMs: vi.fn().mockResolvedValue(null) };
     const result = await drainWhatsAppInbox({ enabled: true, jobs, processCapture: vi.fn().mockRejectedValue(new Error('offline')),
       processStatus: vi.fn(), limit: 1, deadlineMs: 1000, workerId: 'test' });
-    expect(result.failed).toBe(1); expect(jobs.retry).toHaveBeenCalledWith(job); expect(jobs.finish).not.toHaveBeenCalled();
+    expect(result.failed).toBe(1);
+    expect(jobs.retry).toHaveBeenCalledWith(expect.objectContaining({...job,resultReason:'WHATSAPP_PROCESSING_FAILED'}));
+    expect(jobs.finish).not.toHaveBeenCalled();
   });
 });
