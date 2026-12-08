@@ -91,4 +91,16 @@ describe('verified media normalization handoff',()=>{
     }finally{vi.unstubAllEnvs();}
   });
 
+  it.each(['image','video','document'] as const)('respects a signed STOP caption on %s without media permission or provider access',async kind=>{
+    stubWhatsAppPilotFixture(scope,'+1512555555555',['turn']);vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try{
+      const payload={message:{id:'wamid.stop',type:kind,from:'1512555555555',[kind]:{id:'789',mime_type:kind==='image'?'image/png':'application/octet-stream',sha256:'invalid',caption:'STOP'}}};
+      const db=vi.fn().mockResolvedValue([{sender:'1512555555555',payload,message_id:'wamid.stop'}]) as unknown as DbClient;
+      const fetchImpl=vi.fn<typeof fetch>(),analyzeImage=vi.fn();
+      const proof=await normalizeDirectWhatsAppMediaCapture(scope,'capture',1,{db,fetchImpl,ports:{verifyMediaIdentity:vi.fn(),analyzeImage}});
+      expect(proof?.text).toBe('STOP');expect(proof?.kind).toBe('unsupported');
+      expect(fetchImpl).not.toHaveBeenCalled();expect(analyzeImage).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
+
 });

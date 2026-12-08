@@ -1,3 +1,4 @@
+import { isExplicitOptOut } from '@/lib/heuristics/opt-out';
 import { isPilotCaptureAllowed } from './postgres-whatsapp-pilot-policy';
 import { createHash } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
@@ -31,6 +32,10 @@ export async function normalizeDirectWhatsAppMediaCapture(scope:WhatsAppScope,ca
   if (message.id!==capture.message_id || typeof message.type !== 'string') throw new Error('WHATSAPP_MEDIA_NOT_AUTHORIZED');
   const captionMedia = message.type === 'image' ? message.image : message.type === 'video' ? message.video : message.type === 'document' ? message.document : undefined;
   const caption = typeof captionMedia?.caption === 'string' && captionMedia.caption.length <= 1024 ? captionMedia.caption.trim() : '';
+  if(caption&&isExplicitOptOut(caption)){
+    const result=Object.freeze({captureId,scope:Object.freeze({...scope}),payloadHash:hash(capture.payload),text:caption,kind:'unsupported' as const});
+    verified.add(result);return result;
+  }
   const withCaption = (text: string) => caption ? `${caption}\n${text}` : text;
   if (!['audio','image'].includes(message.type)) {
     // Same canonical markers as channels/whatsapp.channel.ts; no media download or interpretation.
