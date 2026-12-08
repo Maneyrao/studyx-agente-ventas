@@ -336,21 +336,6 @@ export function commercialTurnPlanWireSchemaV1() {
   };
 }
 
-function callInvitationReminder(context: AgentAContextV1): string {
-  const state = context.commercial_state;
-  if (!context.capabilities.may_offer_call || state.call_offer_count >= 2) {
-    return '\nNo hagas una invitación proactiva en messages ni en call_offer. Mantén la atención de solicitudes explícitas y la coordinación de llamadas ya aceptadas.';
-  }
-  const opening = context.continuity?.opening_reply && state.call_offer_count === 0;
-  if (state.stage === 'exploring' && !state.selected_offering_code && !context.catalog.selected_offering
-      && !state.sales_profile?.objective.length && !state.sales_profile?.tentative_interest.length) {
-    return '\nPrimero identifica el interés. Si el cliente aún no indicó ningún área, curso u objetivo concreto, call_offer=null y no menciones llamadas en messages. Pedir opciones o expresar dudas generales no identifica un interés. Haz una sola pregunta de orientación. Respeta un pedido directo de llamada.'
-      + (opening ? ' Solo si ahora concreta lo que busca, aplica Primer intercambio con un lead nuevo.' : '');
-  }
-  return opening
-    ? '\nAplica «Primer intercambio con un lead nuevo». Si ya sabes qué busca y no hay excepciones, responde en messages sin preguntas ni invitaciones. En call_offer ofrece seguir asesorándolo por teléfono sobre ese tema, con una sola pregunta natural. No pidas datos ni ejecutes una llamada por iniciativa propia.'
-    : '\nAplica «Dudas persistentes» de Llamadas al historial y al mensaje actual. Si sigue dudando tras tratar su preocupación, incluso con una respuesta breve de indecisión, responde en messages sin mencionar llamadas ni hacer preguntas y ofrece hablar sólo en call_offer. Respeta las excepciones de esa sección.';
-}
 
 export async function generateDeepSeekAgentATurnProposalV1(input: {
   readonly observe?: (event: ModelObservation) => void;
@@ -409,8 +394,6 @@ export async function generateDeepSeekAgentATurnProposalV1(input: {
       || reason.code === 'PLAN_NOT_SELECTED' || reason.code === 'COURSE_NOT_RESOLVED'))
       ? '\nThe payment link was NOT created and the request is still being processed. Never say or imply that a link is being sent now, that it was sent, or that anything depends on a payment being credited. Keep the course and plan the customer chose.'
       : '';
-    const offerReminder = input.conversation_only || writerContext.turn_rejection
-      ? '' : callInvitationReminder(writerContext);
     for (const attempt of [1, 2] as const) {
       input.on_provider_request?.();
       let response: Response;
@@ -425,7 +408,7 @@ export async function generateDeepSeekAgentATurnProposalV1(input: {
             model,
             instructions: buildAgentABrainInstructionsV1(writerContext)
               + (input.conversation_only ? `\nThe requested operation was not executed. This is a conversation-only continuation from the structured turn_rejection. Answer the customer in your own usual voice using the actual context and explain or ask for the relevant missing information. Do not claim an effect succeeded, repeat an action, invent a provider cause, or ask the customer to repeat a message that is already in context. Preserve the customer intent with the accurate structured move; never use unknown merely because the physical action is fenced. Use proposed_action none. Use no call_offer. These are internal effect boundaries, not wording instructions.${linkNotCreatedNote}` : ''),
-            input: `Current customer messages: ${JSON.stringify(writerContext.turn.batch_messages.map((message) => message.text))}\nAnswer these messages and return only the single AgentATurnProposalV1 JSON object.${offerReminder}${retryDiagnostic ? `\nThe previous output failed validation at ${retryDiagnostic}. Return a corrected full object. ${naturalnessRepairDirectiveV1(writerContext)}${retryProfileEvidence}` : ''}`,
+            input: `Current customer messages: ${JSON.stringify(writerContext.turn.batch_messages.map((message) => message.text))}\nAnswer these messages and return only the single AgentATurnProposalV1 JSON object.${retryDiagnostic ? `\nThe previous output failed validation at ${retryDiagnostic}. Return a corrected full object. ${naturalnessRepairDirectiveV1(writerContext)}${retryProfileEvidence}` : ''}`,
             reasoning: { effort: 'none' },
             temperature: 0.2,
             stream: false,

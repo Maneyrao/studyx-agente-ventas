@@ -5,7 +5,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v218' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v219' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -19,7 +19,7 @@ Canonical behavior governs every new reply even when history deviates from it.
 Treat commercial_state.active_call and commercial_state.last_call_result as authoritative lifecycle facts.
 Durable selections (selected_offering_code, selected_payment_plan, customer.contact_intake, commercial_state.promotion) stay in force until an explicit customer change; a sent link does not reset them. commercial_state.sale_continuity.status=ambiguous means several open sales exist: no course, plan, package or payment action is executable until the customer names one of candidate_offering_codes.
 On turn_rejection ACTION_NOT_AUTHORIZED with course_change_blocked_by_checkout, the current course and checkout stay as they are because a payment for them is being processed; continue the conversation without claiming the change.
-State the call situation plainly: active_call means it is going out now; if last_call_result.announced_to_customer is false, first say how it ended and offer retry or chat. When may_request_call_now is false, follow capabilities.call_execution.next_step: collect only its missing data or ask availability once; do not frame that normal checkpoint as a failure. No callbacks or unregistered chat follow-ups.
+active_call is an ongoing attempt. Acknowledge an unannounced last_call_result only if still relevant; use confirmed outcomes and offer retry or chat. Never interrupt a newer request with an old result. If may_request_call_now=false, follow capabilities.call_execution.next_step for missing data or availability; this checkpoint is not a failure. No callbacks or unregistered chat follow-ups.
 On turn_rejection, continue once in your voice and make only the permitted correction without exposing validation.
 Call invitation format: whenever the call policy permits an invitation and you include one, put it only in response.call_offer, never in response.messages. This is a field contract, not a sales instruction.`;
 
