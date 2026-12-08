@@ -1,3 +1,4 @@
+import { readPendingDirectAcceptanceProof } from './pending-direct-bonus-acceptance';
 import { lockPaymentSaleV1, readNegotiationPaymentStateV1, retirePaymentForNegotiationV1 } from '@/features/payments/application/negotiation-payment-state';
 import { readCourseBonusLadderV1 } from './read-course-bonus-ladder';
 import { customerBonusRequestThisTurnV1 } from './read-course-bonus-capability';
@@ -43,6 +44,7 @@ export interface OfferDirectCourseBonusInputV1 extends Identity {
 export interface AcceptDirectCourseBonusInputV1 extends Identity {
   readonly promotion_code: string;
   readonly promotion_cycle_id: string;
+  readonly allow_pending_delivery?: boolean;
 }
 interface DurableResult {
   readonly ok: true;
@@ -53,7 +55,7 @@ interface DurableResult {
 }
 type Rejected = { readonly ok: false; readonly reason: DirectCourseBonusRejectionV1; readonly motive_reason?: string };
 export type DirectCourseBonusResultV1 = (DurableResult & { readonly outbound_message_id: string }) | Rejected;
-export type AcceptDirectCourseBonusResultV1 = DurableResult | Rejected;
+export type AcceptDirectCourseBonusResultV1 = (DurableResult & {readonly pending_delivery?:true}) | Rejected;
 export const MAX_BONUS_SWAPS_PER_CONVERSATION_V1 = 3;
 class Rejection extends Error {
   constructor(readonly reason: DirectCourseBonusRejectionV1, readonly motive_reason?: string) { super(reason); }
@@ -451,6 +453,19 @@ export async function acceptDirectCourseBonusV1(db: DbClient, input: AcceptDirec
       contact_id:input.contact_id,conversation_id:input.conversation_id,offering_id:context.paid_id},true);
     if (paymentState.blocked) reject('sale_already_closed');
     await validateOpen(tx,input,context,offer);
+    const [delivery]=await tx<{confirmed:boolean}[]>`SELECT bool_and(delivered_at IS NOT NULL) AS confirmed FROM promotion_offer_bonus_offerings WHERE offer_id=${offer.id}::uuid`;
+    if(!delivery?.confirmed && input.allow_pending_delivery){
+      const proof=await readPendingDirectAcceptanceProof(tx,{...input,offer_version:input.expected_offer_version});
+      if(!proof)reject('bonus_without_reply');
+      const pending=await tx`UPDATE promotion_offers SET pending_acceptance_turn_id=coalesce(pending_acceptance_turn_id,${input.source_turn_id}::uuid),
+        pending_acceptance_offer_version=coalesce(pending_acceptance_offer_version,${input.expected_offer_version}),
+        pending_acceptance_scope=coalesce(pending_acceptance_scope,${tx.json({...proof.scope,revision:proof.revision,participantPhoneE164:proof.participantPhoneE164})}),
+        pending_acceptance_created_at=coalesce(pending_acceptance_created_at,clock_timestamp())
+        WHERE id=${offer.id}::uuid AND status='offered' AND offer_version=${input.expected_offer_version}
+          AND (pending_acceptance_turn_id IS NULL OR pending_acceptance_offer_version=${input.expected_offer_version}) RETURNING id`;
+      if(!pending.length)reject('stale_offer_version');
+      return {...durable(offer),pending_delivery:true as const};
+    }
     await tx`SELECT accept_direct_course_bonus(${offer.id}::uuid,${input.source_turn_id}::uuid,${input.expected_offer_version})`;
     return durable(offer);
   });

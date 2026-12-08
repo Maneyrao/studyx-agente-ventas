@@ -2302,7 +2302,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
               workspace_id:canonicalWorkspaceId,contact_id:turn.contact_id,conversation_id:turn.conversation_id,
               paid_offering_code:action.interest_offering_code ?? paidOfferingCode,source_turn_id:turn.id,
               expected_offer_version:action.offer_version ?? 0,promotion_code:action.promotion_code ?? '',
-              promotion_cycle_id:action.promotion_cycle_id ?? '',
+              promotion_cycle_id:action.promotion_cycle_id ?? '',allow_pending_delivery:true,
             });
             if (!result.ok) throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION',
               ['forbidden_promise',`direct_bonus:${result.reason}`]);

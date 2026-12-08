@@ -1,3 +1,4 @@
+import { readPendingDirectAcceptanceProof } from './pending-direct-bonus-acceptance';
 import { readNegotiationPaymentStateV1 } from '@/features/payments/application/negotiation-payment-state';
 import { readCourseBonusLadderV1 } from './read-course-bonus-ladder';
 import { TERMINAL_CALL_STATUSES } from '@/features/calls/domain/call-state';
@@ -682,7 +683,9 @@ async function readDirectCapability(input: {
     ...(ladder ? {ladder} : {}),
     max_bonus_courses:max,customer_request:customerRequest,
     package:row.promotion_code ? {...row,promotion_code:row.promotion_code} : null});
-  return {...derived, ...((inCheckout && !mayReopen) || paymentState?.blocked ? {may_offer_bonus:false,may_accept_offer:false,may_send_promoted_payment:false} : {}),
+  const pendingAcceptance=scope&&row.status==='offered'&&!row.delivered&&input.source_turn_id
+    ? await readPendingDirectAcceptanceProof(db,{workspace_id:scope.workspace_id,contact_id:input.contact_id,conversation_id:input.conversation_id,source_turn_id:input.source_turn_id,promotion_cycle_id:row.promotion_cycle_id,offer_version:row.offer_version}):null;
+  return {...derived,...(pendingAcceptance?{may_accept_offer:true}:{}), ...((inCheckout && !mayReopen) || paymentState?.blocked ? {may_offer_bonus:false,may_accept_offer:false,may_send_promoted_payment:false} : {}),
     sales_flow:{retention_used:ladder?.retention_used ?? false,
       promo_expires_at:row.status==='offered' && row.expires_at ? new Date(row.expires_at).toISOString() : null}};
 }
