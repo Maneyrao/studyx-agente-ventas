@@ -1,0 +1,27 @@
+{
+  "migration": "20261208010007_whatsapp_continuation_scan_progress.sql",
+  "source_sha256": "789c25ea853fce759ef339fe61e41ea588aadc28a982b2c140cb25494677beac",
+  "catalog": {
+    "from_zero": [
+      {
+        "source": "CREATE OR REPLACE FUNCTION studyx_private.whatsapp_continuation_touch(w uuid, a text, p text, v bigint, d uuid)\n RETURNS boolean\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\nBEGIN\n INSERT INTO studyx_private.whatsapp_continuation_checks(workspace_id,waba_id,phone_number_id,revision,decision_id,checked_at)\n SELECT w,a,p,v,d,clock_timestamp() FROM public.agent_decisions decision\n JOIN public.messages message ON message.id=decision.turn_id\n JOIN public.conversations conversation ON conversation.id=message.conversation_id AND conversation.contact_id=message.contact_id\n JOIN studyx_private.whatsapp_scoped_identities identity ON identity.canonical_thread_id=conversation.channel_thread_id AND identity.contact_id=message.contact_id\n JOIN studyx_private.whatsapp_routes route ON route.workspace_id=identity.workspace_id AND route.waba_id=identity.waba_id AND route.phone_number_id=identity.phone_number_id\n WHERE decision.id=d AND identity.workspace_id=w AND identity.waba_id=a AND identity.phone_number_id=p\n   AND route.owner='meta' AND route.revision=v\n ON CONFLICT(workspace_id,waba_id,phone_number_id,revision,decision_id)\n DO UPDATE SET checked_at=greatest(whatsapp_continuation_checks.checked_at,excluded.checked_at);\n RETURN FOUND;\nEND $function$\n",
+        "acl": "{postgres=X/postgres,orchestrator_role=X/postgres,service_role=X/postgres}",
+        "runtime_execute": true,
+        "anon_execute": false,
+        "authenticated_execute": false
+      }
+    ],
+    "upgrade": [
+      {
+        "source": "CREATE OR REPLACE FUNCTION studyx_private.whatsapp_continuation_touch(w uuid, a text, p text, v bigint, d uuid)\n RETURNS boolean\n LANGUAGE plpgsql\n SECURITY DEFINER\n SET search_path TO 'pg_catalog', 'public'\nAS $function$\nBEGIN\n INSERT INTO studyx_private.whatsapp_continuation_checks(workspace_id,waba_id,phone_number_id,revision,decision_id,checked_at)\n SELECT w,a,p,v,d,clock_timestamp() FROM public.agent_decisions decision\n JOIN public.messages message ON message.id=decision.turn_id\n JOIN public.conversations conversation ON conversation.id=message.conversation_id AND conversation.contact_id=message.contact_id\n JOIN studyx_private.whatsapp_scoped_identities identity ON identity.canonical_thread_id=conversation.channel_thread_id AND identity.contact_id=message.contact_id\n JOIN studyx_private.whatsapp_routes route ON route.workspace_id=identity.workspace_id AND route.waba_id=identity.waba_id AND route.phone_number_id=identity.phone_number_id\n WHERE decision.id=d AND identity.workspace_id=w AND identity.waba_id=a AND identity.phone_number_id=p\n   AND route.owner='meta' AND route.revision=v\n ON CONFLICT(workspace_id,waba_id,phone_number_id,revision,decision_id)\n DO UPDATE SET checked_at=greatest(whatsapp_continuation_checks.checked_at,excluded.checked_at);\n RETURN FOUND;\nEND $function$\n",
+        "acl": "{postgres=X/postgres,orchestrator_role=X/postgres,service_role=X/postgres}",
+        "runtime_execute": true,
+        "anon_execute": false,
+        "authenticated_execute": false
+      }
+    ]
+  },
+  "fresh_upgrade_identical": true,
+  "all_migration_count": 141,
+  "literal_file_count": 143
+}

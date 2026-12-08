@@ -1,8 +1,8 @@
 # Handoff — estabilización WhatsApp 4375
 
-Entrega documental del8/12/2026. Rama `codex/meta-integracion-4375`, referencia documental `36ba72b`, base `7e8ae7d`. Se conservan **brain219 y prompt130**, con planner comercial apagado. [Paridad A–I](../studyx-meta-parity.md), [runbook Sigma](../../runbooks/studyx-meta-sigma.md), [plan original](inputs/StudyX-plan-integral-Meta-4375-Codex.md).
+Entrega documental del 8/12/2026. Rama `codex/meta-integracion-4375`, candidato verificado `82dd583`, base `7e8ae7d`. Se conservan **brain 219 y prompt 130**, con planner comercial apagado. [Paridad A–I](../studyx-meta-parity.md), [runbook Sigma](../../runbooks/studyx-meta-sigma.md), [plan original](inputs/StudyX-plan-integral-Meta-4375-Codex.md).
 
-**SHA final y verificación integrada: PENDIENTE DE COMPLETAR POR EL COORDINADOR.** Sólo se acreditan pruebas locales con proveedores interceptados. No hubo despliegue, apertura productiva, IA real, mensajes/llamadas externas, cobros ni altas reales. No se afirma aceptación comercial ni naturalidad.
+**Candidato verificado: `82dd583`; verificación local concluida.** [Evidencia completa](verification.md). El SHA de entrega de la rama puede incluir documentación posterior sin cambios de código. Sólo se acreditan pruebas locales con proveedores interceptados. No hubo despliegue, apertura productiva, IA real, mensajes/llamadas externas, cobros ni altas reales. No se afirma aceptación comercial ni naturalidad.
 
 ## Migraciones aditivas
 
@@ -14,11 +14,11 @@ Consultar el historial real y aplicar **sólo las faltantes**, en orden, con el 
 | `20261208010002_whatsapp_recovery_feedback.sql` | Feedback estructurado durable del lote |
 | `20261208010003_whatsapp_receipt_application.sql` | Checkpoint del recibo sólo tras completar reporte y orígenes |
 | `20261208010004_whatsapp_deferred_promotion_acceptance.sql` | Journal de aceptación exacta pendiente y excepción con prueba directa; append y regla normal conservados |
-| `20261208010005_whatsapp_scoped_post_turn_claims.sql` | Claims Sheets/embeddings de4 argumentos por scope; firmas de3 intactas |
+| `20261208010005_whatsapp_scoped_post_turn_claims.sql` | Claims Sheets/embeddings de 4 argumentos por scope; firmas de 3 intactas |
 | `20261208010006_whatsapp_transient_media_continuity.sql` | Prueba durable de sucesor válido para diferir medios transitorios nuevos |
 | `20261208010007_whatsapp_continuation_scan_progress.sql` | Checkpoint operativo por decisión/scope/revisión para evitar starvation de continuaciones inciertas; sin cola ni ejecutor nuevo |
 
-Ensayo preparatorio: fresh literal PostgreSQL17, **142 archivos** (roles+140 migraciones+seed); upgrade01–06 sobre plantilla7e8; columnas/funciones nuevas y permisos equivalentes. Código anterior7e8 sobre upgrade: **21/21**, únicamente inbox-recovery/direct-turn, con preload externo bloqueado. [Detalle y hash de evidencia](../studyx-meta-parity.md#ensayo-de-migraciones-y-reversión-compatible). No extrapolar21 casos a todos los servicios. El intento fresh en clúster compartido se abandonó ante roles globales existentes; el ensayo completo usó otro clúster limpio sin adaptar SQL. El inventario final agrega07: **141 migraciones y143 archivos** en fresh. Su aplicación fresh/upgrade y ACL runtime quedan pendientes del ensayo complementario del coordinador; los142 archivos y21 tests anteriores no acreditan07.
+Ensayo preparatorio: fresh literal PostgreSQL17, **142 archivos** (roles+140 migraciones+seed); upgrade 01–06 sobre plantilla 7e8; columnas/funciones nuevas y permisos equivalentes. Código anterior 7e8 sobre upgrade: **21/21**, únicamente inbox-recovery/direct-turn, con preload externo bloqueado. [Detalle y hash de evidencia](../studyx-meta-parity.md#ensayo-de-migraciones-y-reversión-compatible). No extrapolar21 casos a todos los servicios. El intento fresh en clúster compartido se abandonó ante roles globales existentes; el ensayo completo usó otro clúster limpio sin adaptar SQL. El inventario final agrega07: **141 migraciones y143 archivos** en fresh. La migración 07 se aplicó después en ambas bases, con fuente y ACL iguales; el rol runtime puede ejecutar la función y no escribir la tabla directamente. El código 7e8 volvió a pasar 21/21 con el esquema final de siete migraciones. [Addendum](evidence/migration-rehearsal-07-rollback.json).
 
 ## Variables sin secretos
 
@@ -45,14 +45,14 @@ Sólo laboratorio: `TEST_DATABASE_URL`, `STUDYX_PILOT_DATABASE_MARKER`, y opcion
 
 ## Despliegue y apertura
 
-1. Lucas revisa e integra el candidato definitivo en main y registra SHA. La entrega conserva brain219/prompt130. La rama `codex/meta-integracion-4375` tiene despliegue Git desactivado en `vercel.json`; conservar esa protección y la política vigente de main.
-2. Aplicar sólo migraciones01–07 faltantes antes del backend que las requiere. Comprobar columnas/RPC/permisos con rol runtime y readiness; mantener cerrados los bloques nuevos hasta preparar el participante.
+1. Lucas revisa e integra el candidato definitivo en main y registra SHA. La entrega conserva brain 219/prompt 130. La rama `codex/meta-integracion-4375` tiene despliegue Git desactivado en `vercel.json`; conservar esa protección y la política vigente de main.
+2. Aplicar sólo migraciones 01–07 faltantes antes del backend que las requiere. Comprobar columnas/RPC/permisos con rol runtime y readiness; mantener cerrados los bloques nuevos hasta preparar el participante.
 3. Construir con fuentes compartidas de `botpress-agent` y material staged. No borrar esas carpetas ni publicar otro bot/proyecto como parte de esta entrega. Ejecutar `scripts/verify-course-material-urls.mts` contra el despliegue autorizado y exigir cero faltantes de las114 rutas.
 4. Conservar webhooks, suscripciones y rutas públicas vigentes4375/7602. No hay cambio de credenciales, Xendra o webhook por defecto. Comprobar SHA en salud y readiness directo autenticado, más capacidades opcionales del recorrido.
 5. Confirmar ejecución **efectiva**, autenticación y presupuesto/ejecutor de los crons declarados: `/api/cron/whatsapp-recovery`, `/api/cron/call-appointments`, `/api/cron/whatsapp-commercial-followups` cada minuto; mantener los demás horarios de proyección, memoria, posllamada y Central. Declaración Git no prueba scheduler alojado.
-6. Abrir sólo participante/bloques acordados con `enabledAt` nuevo y revisión vigente. No convertir el selector público4375 en un piloto exclusivo ni barrer historia al abrir. Post-turn usa colas existentes por lote/decisión; CRM/memoria no dependen de aceptación física de salida. La revalidación de permisos antes del callback post-turn y el checkpoint07 son ajustes de la revisión final; comprobarlos en el resultado integrado del coordinador.
+6. Abrir sólo participante/bloques acordados con `enabledAt` nuevo y revisión vigente. No convertir el selector público4375 en un piloto exclusivo ni barrer historia al abrir. Post-turn usa colas existentes por lote/decisión; CRM/memoria no dependen de aceptación física de salida. La revisión final verificó la revalidación de permisos antes del callback post-turn y el progreso del checkpoint 07.
 
-## Prueba4497→4375
+## Prueba 4497→4375
 
 Lucas y el participante autorizado registran IDs técnicos, SHA, revisión y horarios sin publicar datos privados. Sólo operaciones nuevas posteriores a la apertura.
 
@@ -88,7 +88,7 @@ node --import tsx scripts/repair-whatsapp-operation.mts \
   --scope-file '<mismo-archivo-privado.json>' --apply --approve '<review_fingerprint-del-dry-run>'
 ```
 
-`--approve` sin `--apply` se rechaza. El fingerprint SHA256 corresponde al objeto parseado exacto; no evita revalidar. Campos comunes: `workspaceId` UUID, `wabaId` y `phoneNumberId` numéricos como strings, `revision` entera positiva, `expectedCount:1`, `action`. Ruta sólo `meta`/`paused`, revisión exacta; sentencia3s/candado1s; apply bloquea la ruta. Sólo dos acciones:
+`--approve` sin `--apply` se rechaza. El fingerprint SHA256 corresponde al objeto parseado exacto; no evita revalidar. Campos comunes: `workspaceId` UUID, `wabaId` y `phoneNumberId` numéricos como strings, `revision` entera positiva, `expectedCount:1`, `action`. Ruta sólo `meta`/`paused`, revisión exacta; sentencia 3s/candado 1s; apply bloquea la ruta. Sólo dos acciones:
 
 - `cancel_unattempted_call`: agrega `callId` UUID y `expectedRequestedAt` ISO exacto. Exige ausencia de provider_call_id, lease, eventos posteriores a requested e intención reservada/enviándose/incierta. Cancela con causa auditada; nunca libera un posible intento físico ni llama.
 - `bind_verified_legacy`: agrega `integrationId`, `canonicalThreadId` UUID y `senderId` numérico sin “+”. Exige vínculo/evento inbound Botpress de integración/línea y teléfono exactos; rechaza ambigüedad/colisión. No busca ni fusiona contactos por teléfono.
@@ -97,4 +97,4 @@ La repetición de la misma reparación ya aplicada devuelve replay. No es repara
 
 ## Mensaje listo para Lucas
 
-> Lucas: revisá e integrá en main el SHA definitivo indicado por el coordinador y desplegalo en Sigma conservando brain219/prompt130. Comprobá migraciones01–07 faltantes, permisos runtime, variables privadas, materiales y ejecución efectiva de crons. Conservá webhooks, suscripciones y rutas4375/7602; no hace falta cambiar Xendra ni credenciales por defecto. Abrí sólo el participante4497 y bloques acordados con fecha nueva, sin barrer historia ni restringir al público. Coordiná los recorridos nuevos4497→4375, voz/agenda y Stripe/Central de prueba aislados; registrá SHA, revisión, IDs, entregas y tiempos. Ante duplicación, cruce, llamada no consentida o cobro incorrecto cerrá el bloque afectado, preservá evidencia y volvé al código compatible sin revertir datos/efectos externos. No ejecutes reparaciones históricas sin dry-run revisado y autorización específica. El coordinador completa la verificación integrada antes de entregar el candidato; configuración/programación efectiva de Sigma y prueba real quedan de tu lado.
+> Lucas: revisá e integrá en main el SHA definitivo indicado por el coordinador y desplegalo en Sigma conservando brain 219/prompt 130. Comprobá migraciones 01–07 faltantes, permisos runtime, variables privadas, materiales y ejecución efectiva de crons. Conservá webhooks, suscripciones y rutas4375/7602; no hace falta cambiar Xendra ni credenciales por defecto. Abrí sólo el participante4497 y bloques acordados con fecha nueva, sin barrer historia ni restringir al público. Coordiná los recorridos nuevos4497→4375, voz/agenda y Stripe/Central de prueba aislados; registrá SHA, revisión, IDs, entregas y tiempos. Ante duplicación, cruce, llamada no consentida o cobro incorrecto cerrá el bloque afectado, preservá evidencia y volvé al código compatible sin revertir datos/efectos externos. No ejecutes reparaciones históricas sin dry-run revisado y autorización específica. La verificación local de ingeniería está concluida; configuración/programación efectiva de Sigma y prueba real quedan de tu lado.
