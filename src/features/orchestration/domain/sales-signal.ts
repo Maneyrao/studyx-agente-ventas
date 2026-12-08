@@ -111,6 +111,7 @@ const SHORT_DECLINE_REPLIES = new Set(['no', 'no gracias', 'mejor no', 'no mejor
 const PENDING_CALL_DECLINE_REPLIES = new Set([
   ...SHORT_DECLINE_REPLIES,
   'ahora no',
+  'ahora no puedo',
   'por ahora no',
   'prefiero que no',
 ]);
@@ -120,6 +121,17 @@ function normalizedPhrase(text: string): string {
     .replace(/[¿¡!.,;:]+/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+// Normalize emphasis only for complete, bounded short replies. In a burst,
+// each token may be stretched ("sii daleee"), not just the final one.
+// The original message remains untouched for consent provenance.
+function normalizedShortReply(text: string): string {
+  return normalizedPhrase(text)
+    .split(' ')
+    .map((token) => token.replace(/(.)\1+$/u, '$1'))
+    .join(' ')
+    .replace(/^bueno\s+/u, '');
 }
 
 /**
@@ -142,7 +154,13 @@ export function batchHasImmediateCallRequestV1(texts: readonly string[]): boolea
 /** A bounded refusal whose meaning is call-specific only while the durable
  * conversation is waiting for a call/availability answer. */
 export function isBoundedPendingCallDecline(text: string): boolean {
-  return PENDING_CALL_DECLINE_REPLIES.has(normalizedPhrase(text));
+  // An affirmative followed by a bounded reservation is not availability.
+  // Keep the whole remaining reply exact, rather than accepting substrings.
+  const reply = normalizedShortReply(text);
+  if (PENDING_CALL_DECLINE_REPLIES.has(reply)) return true;
+  const [affirmation, reservation, ...rest] = reply.split(' pero ');
+  return rest.length === 0 && SHORT_ACCEPTANCE_REPLIES.has(affirmation)
+    && PENDING_CALL_DECLINE_REPLIES.has(reservation);
 }
 
 export function classifyDeterministicSalesSignal(
@@ -184,11 +202,7 @@ export function classifyDeterministicSalesSignal(
     return { type: 'call_acceptance' };
   }
 
-  const bareReply = phrase.replace(/^bueno\s+/u, '');
-  // Chat commonly stretches the final letter for emphasis ("sii",
-  // "daleee"). Canonicalize only that terminal repetition and only for the
-  // bounded short-reply check below; longer prose still requires the model.
-  const canonicalShortReply = bareReply.replace(/(.)\1+$/u, '$1');
+  const canonicalShortReply = normalizedShortReply(text);
   if (SHORT_ACCEPTANCE_REPLIES.has(canonicalShortReply)) {
     return { type: 'call_acceptance' };
   }
