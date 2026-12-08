@@ -1,4 +1,5 @@
 
+import { createDirectTurnTimingRecorder } from './whatsapp-direct-observability'
 import { sql } from '@/lib/db/orchestrator'
 
 import { withSerializableTransaction } from '@/lib/db/transaction'
@@ -46,8 +47,15 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
   }));
   const signal = AbortSignal.timeout(Math.max(1, Math.min(40_000,
     (job.deadlineAt ?? Date.now() + 52_000) - Date.now() - 12_000)));
+  const [ingress] = await sql<{latest_received_at:Date|null}[]>`SELECT max(received_at) AS latest_received_at
+    FROM studyx_private.whatsapp_webhook_inbox WHERE workspace_id=${job.scope.workspaceId}::uuid
+      AND business_account_id=${job.scope.wabaId} AND phone_number_id=${job.scope.phoneNumberId}
+      AND direct_batch_id=${owned.batch.id}::uuid AND kind='message'`;
+  const timings:Record<string,number> = ingress?.latest_received_at
+    ? {queue_ms:Math.max(0,Date.now()-new Date(ingress.latest_received_at).getTime())} : {};
+  const recorder=createDirectTurnTimingRecorder(job,timings);
   const step: AgentATurnPorts['step'] = Object.assign(
-    async <T>(_name: string, run: () => Promise<T>): Promise<T> => run(),
+    async <T>(name: string, run: () => Promise<T>): Promise<T> => { signal.throwIfAborted();return recorder.step(name,run); },
     { sleep: async (_name: string, ms: number): Promise<void> => {
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
@@ -58,7 +66,7 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
     } },
   );
   return {
-    owned, state, journal, step, timings: {}, occurredAtMs: Date.parse(owned.context.batch_messages[0]?.occurred_at ?? ''),
+    owned, state, journal, step, timings, occurredAtMs: Date.parse(owned.context.batch_messages[0]?.occurred_at ?? ''),
     input: { trace_id: job.captureId, recovery_feedback: await readDirectRecoveryFeedback(sql,job,owned) },
     configuration: {
       automationEnabled: true, requestTimeoutMs: 8000, agentAAdvisorName: process.env.AGENT_A_ADVISOR_NAME ?? 'Emma',
@@ -70,7 +78,7 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
     signal, client: undefined, workflow: { id: job.token },
     execute: async () => { throw new Error('MANAGED_PROVIDER_NOT_CONFIGURED'); },
     DecisionExit: undefined, ComposerExit: undefined,
-    emitTimings: () => {},
+    emitTimings: () => recorder.emit(),
     commitDecisionUnobserved: {
       async execute({ input }) {
         try {

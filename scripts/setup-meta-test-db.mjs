@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const home = path.join(root, '.local-evidence', 'meta-test-pg'),
   data = path.join(home, 'data');
@@ -127,6 +127,14 @@ if (name === 'studyx_whatsapp_preview') {
   for (const f of ['meta-test-queue', 'meta-test-delivery', 'meta-test-catalog'])
     psql(name, ['-f', 'scripts/sql/' + f + '.sql']);
 }
+const markerFile=path.join(home,`database-marker-${name}`);
+if (!fs.existsSync(markerFile)) fs.writeFileSync(markerFile,randomUUID()+'\n',{flag:'wx',mode:0o600});
+const marker=fs.readFileSync(markerFile,'utf8').trim();
+if (!/^[0-9a-f-]{36}$/i.test(marker)) throw new Error('Invalid local database marker');
+psql(name,[],`CREATE TABLE IF NOT EXISTS meta_test_setup.identity(database_name text PRIMARY KEY,marker uuid NOT NULL,synthetic_credentials boolean NOT NULL CHECK(synthetic_credentials));
+  INSERT INTO meta_test_setup.identity VALUES(current_database(),'${marker}',true) ON CONFLICT(database_name) DO NOTHING;
+  GRANT USAGE ON SCHEMA meta_test_setup TO orchestrator_role;
+  GRANT SELECT ON meta_test_setup.identity TO orchestrator_role;`);
 const appKey = fs.existsSync(runtime)
   ? new URL(fs.readFileSync(runtime, 'utf8').trim()).password
   : randomBytes(32).toString('hex');

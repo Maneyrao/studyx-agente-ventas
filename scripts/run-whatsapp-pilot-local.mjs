@@ -1,6 +1,6 @@
 // Uses a fresh synthetic environment; never loads an application .env file.
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHmac, randomInt, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, createWriteStream } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 import postgres from 'postgres';
+import { inspectPilotDatabaseEndpoint,isolatedDockerPostgres,pilotDatabaseIdentityMatches } from './lib/local-pilot-database.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mode = process.argv[2];
@@ -15,10 +16,18 @@ if (!['--tests', '--next'].includes(mode) || process.argv.length !== 3) throw ne
 for (const name of ['.env', '.env.local', '.env.production', '.env.production.local', '.env.test', '.env.test.local']) {
   if (existsSync(path.join(root, name))) throw new Error('PILOT_REMOVE_LIVE_ENV_FROM_CHECKOUT');
 }
-const database = new URL(process.env.TEST_DATABASE_URL ?? '');
-assert(['postgres:', 'postgresql:'].includes(database.protocol) && database.hostname === '127.0.0.1'
-  && ['54322', '55432', '55433', '55434', '55435'].includes(database.port)
-  && /^\/studyx_pilot_[a-z_]+$/.test(database.pathname), 'PILOT_DISPOSABLE_DATABASE_REQUIRED');
+const endpointProof=inspectPilotDatabaseEndpoint(process.env.TEST_DATABASE_URL);
+assert(endpointProof,'PILOT_DISPOSABLE_DATABASE_REQUIRED');
+const database=new URL(endpointProof.url);
+const marker=process.env.STUDYX_PILOT_DATABASE_MARKER ?? readFileSync(path.join(root,'.local-evidence/meta-test-pg',`database-marker-${endpointProof.databaseName}`),'utf8').trim();
+let dockerIsolated=false;
+if (process.env.STUDYX_PILOT_DOCKER_CONTAINER) {
+  const inspect=(args)=>{const r=spawnSync('docker',args,{encoding:'utf8'});assert(r.status===0,'PILOT_DOCKER_INSPECTION_REQUIRED');return JSON.parse(r.stdout);};
+  const [container]=inspect(['inspect',process.env.STUDYX_PILOT_DOCKER_CONTAINER]);
+  const networks=Object.keys(container.NetworkSettings?.Networks??{}).flatMap(name=>inspect(['network','inspect',name]));
+  dockerIsolated=isolatedDockerPostgres(container,networks,database.port);
+  assert(dockerIsolated,'PILOT_DOCKER_NETWORK_NOT_ISOLATED');
+}
 const db = postgres(database.href, { max: 1, connect_timeout: 3 });
 const evidence = mkdtempSync(path.join(tmpdir(), 'studyx-pilot-local-'));
 const preload = path.join(root, 'scripts/lib/whatsapp-pilot-local-preload.cjs');
@@ -26,8 +35,9 @@ const childEnv = { PATH: process.env.PATH, HOME: process.env.HOME, TZ: 'UTC', NE
   NODE_OPTIONS: `--require=${JSON.stringify(preload)}`, TEST_DATABASE_URL: database.href, DATABASE_URL: database.href };
 let child;
 try {
-  const [identity] = await db`SELECT current_database() AS name, host(inet_server_addr()) AS host`;
-  assert(identity.name === database.pathname.slice(1) && identity.host === '127.0.0.1', 'PILOT_DATABASE_IDENTITY_MISMATCH');
+  const [identity] = await db`SELECT current_database() AS name,current_user AS role,host(inet_server_addr()) AS host,marker::text,synthetic_credentials
+    FROM meta_test_setup.identity WHERE database_name=current_database()`;
+  assert(pilotDatabaseIdentityMatches(endpointProof,identity,marker,dockerIsolated),'PILOT_DATABASE_IDENTITY_MISMATCH');
   await db`SELECT studyx_private.whatsapp_pilot_conversation_allowed(NULL,NULL,NULL,'{}'::jsonb,'turn')`;
   if (mode === '--tests') {
     for (const name of ['whatsapp-pilot-http.test.ts', 'whatsapp-pilot-isolation.test.ts']) {

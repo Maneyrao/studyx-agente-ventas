@@ -30,4 +30,30 @@ describe('direct typing timer',()=>{
       expect(channel.signalTyping).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
   });
+  it('aborts in-flight typing when newer input or lost ownership is observed',async()=>{
+    vi.useFakeTimers();
+    try {
+      let current=true;
+      const channel={signalTyping:vi.fn().mockImplementation(()=>new Promise(()=>{}))} as unknown as WhatsAppMediaChannel;
+      const stop=startWhatsAppTyping(channel,'last',5000,{isCurrent:async()=>current});
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(channel.signalTyping).toHaveBeenCalledTimes(1);
+      const signal=vi.mocked(channel.signalTyping).mock.calls[0][1];
+      current=false;await vi.advanceTimersByTimeAsync(1000);
+      expect(signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(channel.signalTyping).toHaveBeenCalledTimes(1);stop();
+    } finally {vi.useRealTimers();}
+  });
+  it('stops refreshing after a failed signal and never emits for stale input',async()=>{
+    vi.useFakeTimers();
+    try {
+      const channel={signalTyping:vi.fn().mockRejectedValue(new Error('unavailable'))} as unknown as WhatsAppMediaChannel;
+      startWhatsAppTyping(channel,'stale',0,{isCurrent:async()=>false});
+      await vi.advanceTimersByTimeAsync(1000);expect(channel.signalTyping).not.toHaveBeenCalled();
+      startWhatsAppTyping(channel,'current',0,{isCurrent:async()=>true});
+      await vi.advanceTimersByTimeAsync(30000);expect(channel.signalTyping).toHaveBeenCalledTimes(1);
+    } finally {vi.useRealTimers();}
+  });
+
 });

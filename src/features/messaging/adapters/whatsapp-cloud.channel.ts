@@ -138,19 +138,30 @@ export class WhatsAppCloudChannel implements WhatsAppMediaChannel {
 }
 
 /** Only while generating. Abort any in-flight refresh before the first outbound. */
-export function startWhatsAppTyping(channel: WhatsAppMediaChannel, inboundMessageId: string, remainingMs = 0): () => void {
-  const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout>;
-  const signal = () => {
-    if (controller.signal.aborted) return;
-    void channel.signalTyping(inboundMessageId, controller.signal).catch(() => undefined);
-    timer = setTimeout(signal, 20_000);
-    timer.unref?.();
+export function startWhatsAppTyping(channel: WhatsAppMediaChannel,inboundMessageId:string,remainingMs=0,
+  options:{isCurrent?:()=>Promise<boolean>;onSignal?:(outcome:'ok'|'failed'|'cancelled',durationMs:number)=>void;pollEveryMs?:number}={}):()=>void {
+  const controller=new AbortController();
+  let timer:ReturnType<typeof setTimeout>|undefined,watch:ReturnType<typeof setInterval>|undefined,checking=false;
+  const stop=()=>{clearTimeout(timer);clearInterval(watch);controller.abort();};
+  const current=async()=>{
+    if(controller.signal.aborted)return false;
+    try {if(options.isCurrent&&!await options.isCurrent()){options.onSignal?.('cancelled',0);stop();return false;}}
+    catch {options.onSignal?.('failed',0);stop();return false;}
+    return !controller.signal.aborted;
   };
-  // A long burst can hit the batch hard deadline before five seconds of silence.
-  if (remainingMs > 0) {
-    timer = setTimeout(signal, remainingMs);
-    timer.unref?.();
-  } else signal();
-  return () => { clearTimeout(timer); controller.abort(); };
+  const signal=async()=>{
+    const at=performance.now();
+    if(options.isCurrent&&!await current())return;
+    if(controller.signal.aborted)return;
+    try {await channel.signalTyping(inboundMessageId,controller.signal);options.onSignal?.('ok',performance.now()-at);}
+    catch {options.onSignal?.('failed',performance.now()-at);stop();return;}
+    if(controller.signal.aborted)return;
+    timer=setTimeout(()=>{void signal();},20_000);timer.unref?.();
+  };
+  if(options.isCurrent){
+    watch=setInterval(()=>{if(checking||controller.signal.aborted)return;checking=true;void current().finally(()=>{checking=false;});},Math.max(250,options.pollEveryMs??1000));
+    watch.unref?.();
+  }
+  if(remainingMs>0){timer=setTimeout(()=>{void signal();},remainingMs);timer.unref?.();}else void signal();
+  return stop;
 }
