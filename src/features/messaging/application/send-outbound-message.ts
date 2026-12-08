@@ -47,6 +47,8 @@ export const SendOutboundMessageInputSchema = z.object({
 export type SendOutboundMessageInput = z.infer<typeof SendOutboundMessageInputSchema> & {
   /** Trusted internal callers only; redact evidence, never the delivered content or ledger. */
   auditRedactions?: readonly string[];
+  /** Trusted internal veto at the physical send boundary; never accepted from the public schema. */
+  beforeSend?: () => Promise<boolean>;
 };
 
 export interface SendOutboundMessageResult {
@@ -75,6 +77,7 @@ export async function sendOutboundMessage(
   deps: SendOutboundMessageDeps,
 ): Promise<SendOutboundMessageResult> {
   const input = SendOutboundMessageInputSchema.parse(rawInput);
+  const beforeSend = typeof rawInput.beforeSend === 'function' ? rawInput.beforeSend : undefined;
   // This internal option deliberately stays outside the public input schema.
   // Parsing strips it from the provider-facing input; only audit copies use it.
   const auditRedactions = rawInput.auditRedactions?.filter(value => value.length > 0) ?? [];
@@ -255,7 +258,7 @@ export async function sendOutboundMessage(
           : input.authorizedEgress,
         channel: identity.channel, backend_sha: backendReleaseSha(), idempotency_key: input.idempotencyKey }),
     }, db);
-    if (deps.beforeSend && !await deps.beforeSend()) {
+    if ((deps.beforeSend && !await deps.beforeSend()) || (beforeSend && !await beforeSend())) {
       await db`UPDATE outbound_deliveries SET state='cancelled', lease_until=NULL, leased_by=NULL,
         last_error_code='OUTBOUND_SUPERSEDED' WHERE id=${deliveryId}::uuid AND state='leased'`;
       return { outcome: 'rejected_by_policy', channel: identity.channel, providerMessageId: null,

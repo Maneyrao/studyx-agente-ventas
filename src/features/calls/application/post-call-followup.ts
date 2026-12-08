@@ -241,6 +241,11 @@ export async function runPostCallFollowup(
         continue;
       }
 
+      // The sender performs additional awaited policy/lease work. Recheck
+      // again after that work, immediately before the physical provider send.
+      // An accepted idempotent replay returns before this hook and can still
+      // recover its completion marker after the chat resumes.
+      const sendBoundary: { verdict?: { do_not_contact: boolean; conversation_resumed?: boolean } } = {};
       const delivery = await deps.sendOutbound({
         workspaceId: call.workspace_id,
         contactId: call.contact_id,
@@ -250,9 +255,23 @@ export async function runPostCallFollowup(
         idempotencyKey: `post-call:${call.call_id}`,
         preferredChannel: call.channel,
         purpose: 'conversational',
+        beforeSend: async () => {
+          sendBoundary.verdict = await deps.store.revalidateFollowup?.({ call_id: call.call_id, trace_id: input.trace_id });
+          return !sendBoundary.verdict?.do_not_contact && !sendBoundary.verdict?.conversation_resumed;
+        },
       });
 
       if (delivery.outcome !== 'sent') {
+        if (sendBoundary.verdict?.do_not_contact) {
+          findings.push({ call_id: call.call_id, action: 'revoke_contact', reason: 'DO_NOT_CONTACT' });
+          revoked += 1;
+          continue;
+        }
+        if (sendBoundary.verdict?.conversation_resumed) {
+          findings.push({ call_id: call.call_id, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
+          skipped += 1;
+          continue;
+        }
         failed += 1;
         findings.push({
           call_id: call.call_id,

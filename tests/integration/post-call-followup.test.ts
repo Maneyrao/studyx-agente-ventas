@@ -602,6 +602,43 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       .toMatchObject({ do_not_contact: false, conversation_resumed: true });
   });
 
+  it('cancels a stale post-call send when a commercial reply arrives inside the sender after the application check', async () => {
+    const fixture = await seedTerminalCall({ status: 'failed', result: null, analysis_status: 'pending' });
+    let providerSends = 0;
+    const channel: MessageChannel = { ...postCallChannel, async sendText(value) {
+      providerSends += 1;
+      return postCallChannel.sendText(value);
+    } };
+    const result = await runPostCallFollowup({ trace_id: randomUUID(), call_id: fixture.callId, grace_seconds: 0 }, {
+      store,
+      composeFollowup: async () => 'Podemos reintentar la llamada o seguir por aquí.',
+      sendOutbound: input => sendOutboundMessage(input, {
+        identities: new PostgresChannelIdentityStore(sql), channels: { whatsapp: channel }, preferenceOrder: ['whatsapp'],
+        contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
+        sideEffectAuthorizer: { authorize: async () => {
+          const text = 'Seguimos con tu consulta por aquí.';
+          expect(await sendOutboundMessage({
+            workspaceId: fixture.workspaceId, contactId: fixture.contactId, conversationId: fixture.conversationId,
+            text, authorizedEgress: buildPostCallNarrativeEgress(text, null),
+            idempotencyKey: `agent-a-resumed:${fixture.callId}`, preferredChannel: 'whatsapp', purpose: 'conversational',
+          }, {
+            identities: new PostgresChannelIdentityStore(sql), channels: { whatsapp: postCallChannel }, preferenceOrder: ['whatsapp'],
+            contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
+            sideEffectAuthorizer: { authorize: async () => ({ allowed: true as const, reason: null }) }, db: sql,
+          })).toMatchObject({ outcome: 'sent' });
+          return { allowed: true as const, reason: null };
+        } }, db: sql,
+      }),
+    });
+    expect(result).toMatchObject({ sent: 0, skipped: 1, failed: 0 });
+    expect(result.findings).toContainEqual({ call_id: fixture.callId, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
+    expect(providerSends).toBe(0);
+    const [delivery] = await sql<Array<{ state: string; last_error_code: string }>>`
+      SELECT state,last_error_code FROM outbound_deliveries WHERE idempotency_key=${`post-call:${fixture.callId}`}`;
+    expect(delivery).toMatchObject({ state: 'cancelled', last_error_code: 'OUTBOUND_SUPERSEDED' });
+    expect(await systemCallResultEventCount(fixture.callId)).toBe(0);
+  });
+
   it('FR-3: result = no_contactar emits no message and revokes the contact', async () => {
     const { callId, contactId, conversationId } = await seedTerminalCall({
       status: 'completed',

@@ -355,6 +355,26 @@ describe('post-call followup delivery boundary', () => {
     expect(result).toMatchObject({ revoked: 1, skipped: 0, sent: 0, failed: 0 });
   });
 
+  it('honors a DNC committed during sender work at its final provider boundary', async () => {
+    const store = storeFor({});
+    let checks = 0;
+    let providerAttempts = 0;
+    store.revalidateFollowup = async () => ({ do_not_contact: ++checks >= 3 });
+    const result = await runPostCallFollowup({ trace_id: 'trace-provider-boundary-dnc' }, {
+      store, composeFollowup,
+      sendOutbound: async input => {
+        if (await input.beforeSend?.() === false) return {
+          outcome: 'rejected_by_policy', channel: 'telegram', providerMessageId: null, deliveryId: '1', reason: 'OUTBOUND_SUPERSEDED',
+        };
+        providerAttempts += 1;
+        throw new Error('DNC_PROVIDER_SEND');
+      },
+    });
+    expect(checks).toBe(3);
+    expect(result).toMatchObject({ revoked: 1, skipped: 0, sent: 0, failed: 0 });
+    expect(providerAttempts).toBe(0);
+  });
+
   it.each([false, true])('authorizes the same canonical offering fact for a fresh or cached Agent A narrative (cached=%s)', async (cached) => {
     const store = storeFor({ status: 'failed', result: null });
     const text = 'El curso de Python está disponible. Podemos seguir por aquí.';

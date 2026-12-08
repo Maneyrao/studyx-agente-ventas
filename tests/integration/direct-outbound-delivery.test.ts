@@ -212,6 +212,45 @@ run('direct outbound delivery', () => {
     expect(audit[0].payload.authorized_egress).toEqual({ content_hash: input.authorizedEgress.content_hash });
   });
 
+  it('combines a trusted per-message boundary check with the sender factory check after leasing', async () => {
+    const fixture = await seedContact({ telegram: true });
+    const telegram = recordingChannel('telegram');
+    const checks: string[] = [];
+    let leasedAtCheck = false;
+    const input = request(fixture, { beforeSend: async () => {
+      checks.push('message');
+      const [delivery] = await db!<Array<{ state: string }>>`SELECT state FROM outbound_deliveries WHERE idempotency_key=${input.idempotencyKey}`;
+      leasedAtCheck = delivery.state === 'leased';
+      return false;
+    } });
+    const result = await sendOutboundMessage(input, { ...deps({ telegram }), beforeSend: async () => { checks.push('factory'); return true; } });
+    expect(result).toMatchObject({ outcome: 'rejected_by_policy', reason: 'OUTBOUND_SUPERSEDED' });
+    expect(checks).toEqual(['factory', 'message']);
+    expect(leasedAtCheck).toBe(true);
+    expect(telegram.sends).toEqual([]);
+  });
+
+  it('never lets a per-message boundary callback override a veto from the sender factory', async () => {
+    const fixture = await seedContact({ telegram: true });
+    const telegram = recordingChannel('telegram');
+    let messageChecks = 0;
+    const input = request(fixture, { beforeSend: async () => { messageChecks += 1; return true; } });
+    const result = await sendOutboundMessage(input, { ...deps({ telegram }), beforeSend: async () => false });
+    expect(result).toMatchObject({ outcome: 'rejected_by_policy', reason: 'OUTBOUND_SUPERSEDED' });
+    expect(messageChecks).toBe(0);
+    expect(telegram.sends).toEqual([]);
+  });
+
+  it('replays an accepted delivery without rerunning a stale per-message boundary check', async () => {
+    const fixture = await seedContact({ telegram: true });
+    const telegram = recordingChannel('telegram');
+    const input = request(fixture);
+    expect(await sendOutboundMessage(input, deps({ telegram }))).toMatchObject({ outcome: 'sent' });
+    const replay = await sendOutboundMessage({ ...input, beforeSend: async () => { throw new Error('REPLAY_BOUNDARY_MUST_NOT_RUN'); } }, deps({ telegram }));
+    expect(replay).toMatchObject({ outcome: 'sent' });
+    expect(telegram.sends).toHaveLength(1);
+  });
+
   it('retains complete sender evidence when no audit redactions are requested', async () => {
     const fixture = await seedContact({ telegram: true });
     const input = request(fixture);
