@@ -13,7 +13,7 @@ import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsap
 import { APPOINTMENT_TEMPLATE_TEXT } from '@/features/calls/domain/call-appointments';
 import { ingestDirectWhatsAppCapture,processInboundMessage } from '@/lib/services/ingestion.service';
 import { commitAgentDecision } from '@/lib/services/decision.service';
-import { sendAuthorizedWhatsAppParts,reconcileDirectWhatsAppReceipt } from '@/features/messaging/adapters/whatsapp-direct-delivery';
+import { sendAuthorizedWhatsAppParts,reconcileDirectWhatsAppReceipt,recoverAcceptedWhatsAppEvidence } from '@/features/messaging/adapters/whatsapp-direct-delivery';
 import { AmbiguousChannelError,ConfirmedChannelError,type WhatsAppMediaChannel } from '@/features/messaging/ports/message-channel';
 const run=process.env.TEST_DATABASE_URL?describe:describe.skip;
 run('direct authorized WhatsApp delivery',()=>{
@@ -307,6 +307,75 @@ run('direct authorized WhatsApp delivery',()=>{
     const [m]=await db`SELECT content,metadata,contact_id FROM messages WHERE id=${f.input.parts[0].id}::uuid`;
     return {...f,asyncInput:{workspaceId,contactId:m.contact_id,conversationId:f.turn.conversationId,text:m.content,authorizedEgress:m.metadata.authorized_egress,idempotencyKey:randomUUID(),purpose:'transactional' as const}};
   }
+  it('reconciles an async early read before the direct attempt exists',async()=>{
+    const f=await ownedAsyncFixture();
+    const request=vi.fn<typeof fetch>().mockImplementationOnce(async()=>{
+      await receipt(f,'read');return Response.json({messages:[{id:f.wamid}]});
+    });vi.stubGlobal('fetch',request);
+    try{
+      const sent=await createManagedOutboundSender(db)(f.asyncInput);expect(sent.outcome).toBe('sent');
+      expect((await db`SELECT state FROM outbound_deliveries WHERE id=${sent.deliveryId}::uuid`)[0].state).toBe('delivered');
+      expect(request).toHaveBeenCalledTimes(1);
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('reconciles stored async results after a crash between result and receipt application',async()=>{
+    const f=await ownedAsyncFixture();
+    const request=vi.fn<typeof fetch>().mockResolvedValue(Response.json({messages:[{id:f.wamid}]}));vi.stubGlobal('fetch',request);
+    try{
+      const send=createManagedOutboundSender(db),sent=await send(f.asyncInput);
+      await db`DELETE FROM studyx_private.whatsapp_direct_attempts WHERE provider_message_id=${f.wamid}`;
+      await receipt(f,'read');
+      expect((await db`SELECT state FROM outbound_deliveries WHERE id=${sent.deliveryId}::uuid`)[0].state).toBe('submitted');
+      await send(f.asyncInput);
+      expect((await db`SELECT state FROM outbound_deliveries WHERE id=${sent.deliveryId}::uuid`)[0].state).toBe('delivered');
+      expect(request).toHaveBeenCalledTimes(1);
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('applies async rejection to its origin, then read prevails without another provider request',async()=>{
+    const f=await ownedAsyncFixture();
+    stubWhatsAppPilotFixture(f.input.scope,'+'+f.sender,['turn','message','media','projection','followup']);
+    const [followup]=await db`INSERT INTO agent_a_chat_followups(workspace_id,contact_id,conversation_id,thread_id,state,scheduled_at,topic,accepted_at)
+      SELECT ${workspaceId}::uuid,c.contact_id,c.id,c.channel_thread_id,'scheduled',now(),'Continuar',now()
+      FROM conversations c WHERE c.id=${f.turn.conversationId}::uuid RETURNING id`;
+    f.asyncInput.idempotencyKey='agent-a-chat-followup:'+followup.id;
+    const request=vi.fn<typeof fetch>().mockResolvedValue(Response.json({messages:[{id:f.wamid}]}));vi.stubGlobal('fetch',request);
+    try{
+      const send=createManagedOutboundSender(db),sent=await send(f.asyncInput);
+      expect(sent).toMatchObject({outcome:'sent',reason:null});
+      await db`UPDATE agent_a_chat_followups SET state='sent',delivery_id=${sent.deliveryId}::uuid WHERE id=${followup.id}::uuid`;
+      await receipt(f,'failed');
+      expect((await send(f.asyncInput))).toMatchObject({outcome:'permanent',reason:'WHATSAPP_RECEIPT_FAILED'});
+      expect((await db`SELECT state,result_reason FROM agent_a_chat_followups WHERE id=${followup.id}::uuid`)[0]).toMatchObject({state:'blocked',result_reason:'WHATSAPP_RECEIPT_FAILED'});
+      await receipt(f,'read');
+      expect((await send(f.asyncInput)).outcome).toBe('sent');
+      expect((await db`SELECT state,result_reason FROM agent_a_chat_followups WHERE id=${followup.id}::uuid`)[0]).toMatchObject({state:'sent',result_reason:null});
+      // Replaying the older failed capture cannot overwrite stronger evidence.
+      const [failed]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${f.wamid} AND status='failed'`;
+      await reconcileDirectWhatsAppReceipt(f.input.scope,failed.id,{db});
+      expect((await db`SELECT state FROM agent_a_chat_followups WHERE id=${followup.id}::uuid`)[0].state).toBe('sent');
+      expect((await db`SELECT state FROM outbound_deliveries WHERE id=${sent.deliveryId}::uuid`)[0].state).toBe('delivered');
+      expect(request).toHaveBeenCalledTimes(1);
+    }finally{vi.unstubAllGlobals();}
+  });
+  it('replays a confirmed failed report after a persistence crash without a second send',async()=>{
+    const f=await prepare();f.sendText.mockRejectedValueOnce(new ConfirmedChannelError('permanent','WHATSAPP_131026'));
+    const report=vi.fn().mockRejectedValueOnce(new Error('report persistence unavailable'));
+    await expect(sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel,recordReport:report})).rejects.toThrow('report persistence unavailable');
+    expect((await sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel}))[0].outcome).toBe('failed');
+    expect((await db`SELECT state,physical_send_completed_at FROM outbound_deliveries WHERE message_id=${f.input.parts[0].id}::uuid`)[0]).toMatchObject({state:'dead_letter',physical_send_completed_at:expect.any(Date)});
+    expect((await sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel}))[0].outcome).toBe('failed');
+    expect(f.sendText).toHaveBeenCalledTimes(1);
+  });
+  it('recovers accepted report persistence and its receipt without invoking any channel',async()=>{
+    const f=await prepare();
+    f.sendText.mockImplementationOnce(async()=>{await receipt(f,'read');return {providerMessageId:f.wamid,acceptedAt:new Date().toISOString()};});
+    await expect(sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel,recordReport:vi.fn().mockRejectedValue(new Error('report crash'))})).rejects.toThrow('report crash');
+    expect(await recoverAcceptedWhatsAppEvidence(f.input.scope,{db},1)).toEqual({reconciled:1});
+    expect((await db`SELECT state FROM outbound_deliveries WHERE message_id=${f.input.parts[0].id}::uuid`)[0].state).toBe('delivered');
+    expect((await db`SELECT receipt_applied_status FROM studyx_private.whatsapp_direct_attempts WHERE outbound_id=${f.input.parts[0].id}::uuid`)[0].receipt_applied_status).toBe('read');
+    expect(await recoverAcceptedWhatsAppEvidence(f.input.scope,{db},1)).toEqual({reconciled:0});
+    expect(f.sendText).toHaveBeenCalledTimes(1);
+  });
   it('fix2 retries only durable confirmed Graph429 after backoff, but never an ambiguous timeout',async()=>{
     for(const confirmed of [true,false]) {
       const f=await ownedAsyncFixture();
