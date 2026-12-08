@@ -52,7 +52,7 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
       AND business_account_id=${job.scope.wabaId} AND phone_number_id=${job.scope.phoneNumberId}
       AND direct_batch_id=${owned.batch.id}::uuid AND kind='message'`;
   const timings:Record<string,number> = ingress?.latest_received_at
-    ? {queue_ms:Math.max(0,Date.now()-new Date(ingress.latest_received_at).getTime())} : {};
+    ? {ingress_to_turn_ms:Math.max(0,Date.now()-new Date(ingress.latest_received_at).getTime())} : {};
   const recorder=createDirectTurnTimingRecorder(job,timings);
   const step: AgentATurnPorts['step'] = Object.assign(
     async <T>(name: string, run: () => Promise<T>): Promise<T> => { signal.throwIfAborted();return recorder.step(name,run); },

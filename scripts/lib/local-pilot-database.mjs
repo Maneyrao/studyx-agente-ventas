@@ -17,7 +17,7 @@ export function isolatedDockerPostgres(container,networks,port) {
     && networks.some(n=>n.Name===attached[0] && n.Internal===true);
 }
 export function pilotDatabaseIdentityMatches(endpoint,identity,marker,dockerIsolated=false) {
-  return !!endpoint && /^[0-9a-f-]{36}$/i.test(marker??'') && identity?.name===endpoint.databaseName
+  return !!endpoint && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(marker??'') && identity?.name===endpoint.databaseName
     && identity?.role==='orchestrator_role' && identity?.marker===marker && identity?.synthetic_credentials===true
     && (identity?.host==='127.0.0.1' || identity?.host==='::1' || dockerIsolated);
 }

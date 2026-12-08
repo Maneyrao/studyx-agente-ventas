@@ -139,7 +139,7 @@ export class WhatsAppCloudChannel implements WhatsAppMediaChannel {
 
 /** Only while generating. Abort any in-flight refresh before the first outbound. */
 export function startWhatsAppTyping(channel: WhatsAppMediaChannel,inboundMessageId:string,remainingMs=0,
-  options:{isCurrent?:()=>Promise<boolean>;onSignal?:(outcome:'ok'|'failed'|'cancelled',durationMs:number)=>void;pollEveryMs?:number}={}):()=>void {
+  options:{isCurrent?:()=>Promise<boolean>;onRequest?:()=>void;onSignal?:(outcome:'ok'|'failed'|'cancelled',durationMs:number)=>void;pollEveryMs?:number}={}):()=>void {
   const controller=new AbortController();
   let timer:ReturnType<typeof setTimeout>|undefined,watch:ReturnType<typeof setInterval>|undefined,checking=false;
   const stop=()=>{clearTimeout(timer);clearInterval(watch);controller.abort();};
@@ -153,7 +153,7 @@ export function startWhatsAppTyping(channel: WhatsAppMediaChannel,inboundMessage
     const at=performance.now();
     if(options.isCurrent&&!await current())return;
     if(controller.signal.aborted)return;
-    try {await channel.signalTyping(inboundMessageId,controller.signal);options.onSignal?.('ok',performance.now()-at);}
+    try {options.onRequest?.();await channel.signalTyping(inboundMessageId,controller.signal);options.onSignal?.('ok',performance.now()-at);}
     catch {options.onSignal?.('failed',performance.now()-at);stop();return;}
     if(controller.signal.aborted)return;
     timer=setTimeout(()=>{void signal();},20_000);timer.unref?.();

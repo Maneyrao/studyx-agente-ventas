@@ -138,6 +138,9 @@ psql(name,[],`CREATE TABLE IF NOT EXISTS meta_test_setup.identity(database_name 
 const appKey = fs.existsSync(runtime)
   ? new URL(fs.readFileSync(runtime, 'utf8').trim()).password
   : randomBytes(32).toString('hex');
+if (!/^[a-f0-9]{64}$/i.test(appKey)) throw new Error('Local synthetic application credential required');
+if (psql(name,['-c',`SELECT marker='${marker}'::uuid FROM meta_test_setup.identity WHERE database_name=current_database()`]).trim()!=='t')
+  throw new Error('Local database marker mismatch');
 psql(name, [], `ALTER ROLE orchestrator_role LOGIN PASSWORD '${appKey}';`);
 fs.writeFileSync(runtime, `postgresql://orchestrator_role:${appKey}@127.0.0.1:${port}/${name}\n`, { mode: 0o600 });
 console.log('Base local preparada para el número de prueba. No se conectó a Meta.');

@@ -56,4 +56,12 @@ describe('direct typing timer',()=>{
     } finally {vi.useRealTimers();}
   });
 
+  it('distinguishes signal request from provider acknowledgement',async()=>{
+    const requested=vi.fn(),acknowledged=vi.fn();let accept:()=>void=()=>{};
+    const channel={signalTyping:vi.fn().mockImplementation(()=>new Promise<void>(resolve=>{accept=resolve;}))} as unknown as WhatsAppMediaChannel;
+    const stop=startWhatsAppTyping(channel,'latest',0,{onRequest:requested,onSignal:acknowledged});
+    expect(requested).toHaveBeenCalledOnce();expect(acknowledged).not.toHaveBeenCalled();
+    accept();await Promise.resolve();expect(acknowledged).toHaveBeenCalledWith('ok',expect.any(Number));stop();
+  });
+
 });

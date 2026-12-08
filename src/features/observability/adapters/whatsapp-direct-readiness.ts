@@ -11,15 +11,36 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
  let owner:string|null=null,revision:number|null=null;
  const add=(name:string,ready:boolean,reason:string)=>checks.push({name,required:true,ready,configured:ready,reason:ready?null:reason} satisfies WhatsAppCapabilityCheck);
  try {
-  const query=db<{schema_ready:boolean;role_ready:boolean}[]>`SELECT
-    (to_regclass('studyx_private.whatsapp_inbox_jobs') IS NOT NULL AND to_regclass('studyx_private.whatsapp_direct_attempts') IS NOT NULL
-      AND to_regprocedure('studyx_private.whatsapp_capture_ingestible(uuid,uuid,text,text)') IS NOT NULL) AS schema_ready,
-    (current_user IN ('orchestrator_role','service_role') AND has_schema_privilege(current_user,'studyx_private','USAGE')
-      AND has_table_privilege(current_user,'studyx_private.whatsapp_webhook_inbox','SELECT')
-      AND has_table_privilege(current_user,'studyx_private.whatsapp_webhook_inbox','INSERT')) AS role_ready`;
+  const query=db<{schema_ready:boolean;role_ready:boolean;application_role:boolean}[]>`
+    WITH functions(signature) AS (VALUES
+      ('studyx_private.whatsapp_capture_ingestible(uuid,uuid,text,text)'),
+      ('studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)'),
+      ('studyx_private.whatsapp_reopen_batch_jobs(uuid)'),
+      ('public.assert_direct_bonus_acceptance_turn(uuid,uuid)')),
+    columns(schema_name,table_name,column_name) AS (VALUES
+      ('public','inbound_batches','direct_recovery_feedback'),
+      ('public','outbound_deliveries','physical_send_completed_at'),
+      ('studyx_private','whatsapp_direct_attempts','receipt_applied_status'),
+      ('studyx_private','whatsapp_inbox_jobs','failure_count'),
+      ('studyx_private','whatsapp_inbox_jobs','settlement_kind'),
+      ('public','promotion_offers','pending_acceptance_turn_id'),
+      ('public','promotion_offers','pending_acceptance_offer_version'),
+      ('public','promotion_offers','pending_acceptance_scope'),
+      ('public','promotion_offers','pending_acceptance_created_at'))
+    SELECT (to_regclass('studyx_private.whatsapp_inbox_jobs') IS NOT NULL
+      AND to_regclass('studyx_private.whatsapp_direct_attempts') IS NOT NULL
+      AND NOT EXISTS(SELECT 1 FROM functions WHERE to_regprocedure(signature) IS NULL)
+      AND NOT EXISTS(SELECT 1 FROM columns expected WHERE NOT EXISTS(SELECT 1 FROM information_schema.columns actual
+        WHERE actual.table_schema=expected.schema_name AND actual.table_name=expected.table_name AND actual.column_name=expected.column_name))) AS schema_ready,
+    (current_user IN ('orchestrator_role','service_role')) AS application_role,
+    (coalesce(has_schema_privilege(current_user,to_regnamespace('studyx_private'),'USAGE'),false)
+      AND coalesce(has_table_privilege(current_user,to_regclass('studyx_private.whatsapp_webhook_inbox'),'SELECT'),false)
+      AND coalesce(has_table_privilege(current_user,to_regclass('studyx_private.whatsapp_webhook_inbox'),'INSERT'),false)
+      AND NOT EXISTS(SELECT 1 FROM functions WHERE NOT coalesce(has_function_privilege(current_user,to_regprocedure(signature),'EXECUTE'),false))) AS role_ready`;
   const [proof]=await bounded(query);
   add('direct_schema',proof?.schema_ready===true,'DIRECT_MIGRATIONS_MISSING');
   add('direct_database_permissions',proof?.role_ready===true,'DIRECT_DATABASE_PERMISSIONS_MISSING');
+  checks.push({name:'application_database_role',required:false,ready:proof?.application_role===true,configured:true,reason:proof?.application_role?null:'DATABASE_ROLE_NOT_APPLICATION'});
   const scope=configuration.scope;
   if(scope){
    const [route]=await bounded(db<{owner:string;revision:number|string}[]>`SELECT owner,revision FROM studyx_private.whatsapp_routes

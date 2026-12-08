@@ -1,6 +1,6 @@
 import type postgres from 'postgres';
 import {z} from 'zod';
-import {stabilizationOperationAllowed} from '@/features/messaging/domain/whatsapp-stabilization-policy';
+import {loadWhatsAppStabilizationScope} from '@/features/messaging/domain/whatsapp-stabilization-policy';
 const schema=z.object({workspaceId:z.string().uuid(),wabaId:z.string().regex(/^\d+$/u),phoneNumberId:z.string().regex(/^\d+$/u),
  revision:z.number().int().positive(),from:z.string().datetime({offset:true}),until:z.string().datetime({offset:true}),
  captureId:z.string().uuid().optional(),decisionId:z.string().uuid().optional(),expectedCount:z.number().int().min(0).max(100).optional()}).strict();
@@ -14,9 +14,9 @@ export function parseWhatsAppInspectionInput(raw:unknown):WhatsAppInspectionInpu
 }
 /** One read-only snapshot. Scope, revision, date range and timeouts are mandatory; output contains counts/codes/technical IDs only. */
 export async function inspectWhatsAppScope(db:postgres.Sql,raw:WhatsAppInspectionInput,env=process.env) {
- const p=parseWhatsAppInspectionInput(raw);
+ const p=parseWhatsAppInspectionInput(raw),opening=loadWhatsAppStabilizationScope(env);
  return db.begin(async tx=>{
-  await tx`SET TRANSACTION READ ONLY`;
+  await tx`SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY`;
   await tx`SET LOCAL statement_timeout='3000ms'`;
   await tx`SET LOCAL lock_timeout='1000ms'`;
   const [route]=await tx<{owner:string;revision:string|number;uncertain:boolean}[]>`SELECT owner,revision,reservation_uncertain AS uncertain
@@ -34,7 +34,8 @@ export async function inspectWhatsAppScope(db:postgres.Sql,raw:WhatsAppInspectio
     FROM captures GROUP BY kind`;
   const jobs=await tx`WITH captures AS (${captures}) SELECT j.state,j.settlement_kind,
     CASE WHEN j.last_reason_code~'^[A-Z][A-Z0-9_:]{0,119}$' THEN j.last_reason_code ELSE NULL END AS reason,
-    count(*)::int AS count,max(j.failure_count)::int AS max_failures
+    count(*)::int AS count,max(j.failure_count)::int AS max_failures,
+    count(*) FILTER(WHERE j.state<>'completed' AND j.last_reason_code IS NULL)::int AS without_reason
     FROM captures i JOIN studyx_private.whatsapp_inbox_jobs j ON j.capture_id=i.id GROUP BY 1,2,3`;
   const turns=await tx`WITH captures AS (${captures}) SELECT count(DISTINCT d.id)::int AS decisions,
     count(DISTINCT b.id) FILTER(WHERE b.state='abandoned')::int AS replaced_batches,
@@ -45,7 +46,15 @@ export async function inspectWhatsAppScope(db:postgres.Sql,raw:WhatsAppInspectio
     count(*) FILTER(WHERE od.state='submitted')::int AS accepted_awaiting_receipt
     FROM outbound_deliveries od JOIN messages m ON m.id=od.message_id JOIN chats c ON c.id=m.conversation_id AND c.contact_id=m.contact_id
     WHERE m.created_at>=${p.from}::timestamptz AND m.created_at<${p.until}::timestamptz GROUP BY 1,2`;
+  const partialDelivery=await tx`WITH chats AS (${conversations}),parts AS (
+    SELECT d.id,count(*) AS total,count(*) FILTER(WHERE od.state='delivered') AS delivered
+    FROM agent_decisions d JOIN messages m ON m.id=d.turn_id JOIN chats c ON c.id=m.conversation_id AND c.contact_id=m.contact_id
+    JOIN agent_decision_outbound_parts p ON p.decision_id=d.id LEFT JOIN outbound_deliveries od ON od.message_id=p.message_id
+    WHERE d.created_at>=${p.from}::timestamptz AND d.created_at<${p.until}::timestamptz GROUP BY d.id)
+    SELECT count(*) FILTER(WHERE delivered>0 AND delivered<total)::int AS partial_decisions,
+      count(*) FILTER(WHERE delivered=0)::int AS decisions_without_delivery FROM parts`;
   const calls=await tx`WITH chats AS (${conversations}) SELECT cs.status,count(*)::int AS count,
+    count(*) FILTER(WHERE cs.requested_at<${opening?.enabledAt??p.until}::timestamptz)::int AS predates_stabilization,
     count(*) FILTER(WHERE cs.status='requested' AND cs.requested_at<clock_timestamp()-interval '3 minutes'
       AND cs.provider_call_id IS NULL AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_send_intents i
         WHERE i.logical_key='call:'||cs.id AND i.phase IN ('reserved','sending','uncertain')))::int AS expired_unattempted
@@ -95,9 +104,13 @@ export async function inspectWhatsAppScope(db:postgres.Sql,raw:WhatsAppInspectio
   if(p.expectedCount!==undefined&&candidates.length!==p.expectedCount)throw new Error('DIAGNOSTIC_EXPECTED_COUNT_MISMATCH');
   return {mode:'read_only',scope:{workspaceId:p.workspaceId,wabaId:p.wabaId,phoneNumberId:p.phoneNumberId,revision:p.revision},
     from:p.from,until:p.until,route:{owner:route.owner,revision:Number(route.revision),uncertain:route.uncertain},
-    inbox,jobs,turns,delivery,calls,materials,identities,crm,memory,
+    inbox,jobs,turns,delivery,partialDelivery,calls,materials,identities,crm,memory,
+    stabilization_opened_at:opening?.enabledAt??null,
     recovery_dry_run:candidates.map(row=>({decision_id:row.decision_id,capture_id:row.capture_id,accepted:row.accepted,
-      new_continuation_allowed:stabilizationOperationAllowed({scope:p,participantPhoneE164:row.phone,block:'receipts',operationCreatedAt:row.created_at},env),
+      within_new_participant_scope:!!opening&&opening.workspaceId===p.workspaceId&&opening.wabaId===p.wabaId
+        &&opening.phoneNumberId===p.phoneNumberId&&opening.participantPhoneE164===row.phone
+        &&new Date(row.created_at).getTime()>=Date.parse(opening.enabledAt)&&new Date(row.created_at).getTime()<=Date.now(),
+      effect_capabilities_not_evaluated:true,
       action:'review_exact_identity_no_execution'}))};
  });
 }
