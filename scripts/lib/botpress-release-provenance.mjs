@@ -3,14 +3,14 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 
-// Last reviewed application commit: Meta transport ownership, durable ingress,
-// shared Agent A engine, post-sale and voice/followup adapters (brain v218,
-// prompt v127, direct silence follow-up). Local-only verification; this pin is not a release.
+// Last reviewed application commit: natural sales brain v219 / prompt v129,
+// bounded call consent and post-call send fencing, preserving Meta and typing 9e15bfc.
+// Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = '7ab77c4a97b2a1357a172e0400de82fa8c54aabd';
-export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v218';
-export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v127';
+export const BOT_RELEASE_BASE_SHA = '967241a44007c8d749f548735afe174656426d60';
+export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v219';
+export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v129';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
 export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
   'botpress-agent/src/lib/observability/persist-turn-evidence.ts',

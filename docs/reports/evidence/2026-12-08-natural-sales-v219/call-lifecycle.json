@@ -1,0 +1,86 @@
+{
+  "status": "ok",
+  "call_session": {
+    "call_id": "381ea139-1831-4b01-b4c2-519d0ccae145",
+    "provider": "retell",
+    "status": "completed",
+    "analysis_status": "completed",
+    "result": "no_es_buen_momento",
+    "error_code": null,
+    "requested_at": "2026-12-08T14:58:37.590Z",
+    "provider_accepted_at": "2026-12-08T14:58:44.067Z",
+    "started_at": "2026-12-08T14:58:50.584Z",
+    "completed_at": "2026-12-08T15:04:23.687Z",
+    "created_at": "2026-12-08T14:58:36.395Z",
+    "updated_at": "2026-12-08T15:04:23.864Z",
+    "disconnection_reason": "user_hangup",
+    "provider_disconnection_reason": "user_hangup"
+  },
+  "call_events": [
+    {
+      "event_type": "requested",
+      "sequence": 0,
+      "occurred_at": "2026-12-08T14:58:37.590Z",
+      "recorded_at": "2026-12-08T14:58:36.395Z",
+      "disconnection_reason": null,
+      "provider_disconnection_reason": null,
+      "analysis_result": null
+    },
+    {
+      "event_type": "started",
+      "sequence": 1,
+      "occurred_at": "2026-12-08T14:58:48.752Z",
+      "recorded_at": "2026-12-08T14:58:50.584Z",
+      "disconnection_reason": null,
+      "provider_disconnection_reason": null,
+      "analysis_result": null
+    },
+    {
+      "event_type": "analyzed",
+      "sequence": 3,
+      "occurred_at": "2026-12-08T15:03:52.803Z",
+      "recorded_at": "2026-12-08T15:03:52.824Z",
+      "disconnection_reason": null,
+      "provider_disconnection_reason": null,
+      "analysis_result": "no_es_buen_momento"
+    },
+    {
+      "event_type": "ended",
+      "sequence": 2,
+      "occurred_at": "2026-12-08T15:04:16.732Z",
+      "recorded_at": "2026-12-08T15:04:23.687Z",
+      "disconnection_reason": "user_hangup",
+      "provider_disconnection_reason": "user_hangup",
+      "analysis_result": null
+    }
+  ],
+  "system_call_result_marker": null,
+  "post_call_delivery": null,
+  "eligibility_audit": {
+    "observed_at": "2026-12-08T15:22:03.391Z",
+    "read_only": true,
+    "followup_selection": {
+      "workspace_resolved": true,
+      "workspace_active": true,
+      "active_workspace_member": true,
+      "pilot_quarantined": false,
+      "terminal_age_seconds": 1059,
+      "grace_period_passed": true,
+      "terminal_status": true,
+      "retell_followup_gate_passed": true,
+      "provider_terminal_event_exists": true,
+      "do_not_contact": false,
+      "system_call_result_marker_exists": false,
+      "subsequent_visible_outbound_count": 4,
+      "latest_subsequent_visible_outbound_at": "2026-12-08T15:07:29.815Z",
+      "stored_route_owner": "meta",
+      "current_route_owner": "meta",
+      "route_snapshot_current": true,
+      "workspace_or_dnc_gate_passed": true,
+      "marker_absent_gate_passed": true,
+      "conversation_not_resumed_gate_passed": false,
+      "post_call_delivery_rows": 0,
+      "post_call_delivery_state": null
+    }
+  }
+}

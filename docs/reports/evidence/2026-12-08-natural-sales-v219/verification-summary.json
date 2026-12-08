@@ -1,0 +1,257 @@
+{
+  "application_pin": "967241a44007c8d749f548735afe174656426d60",
+  "base": "9e15bfc5dd1ee5a5689574f276c952b8269d2eb7",
+  "brain": "studyx-agent-a-brain-v219",
+  "prompt": "studyx-agent-a-canonical-v129",
+  "prompt_sha256": "1719b27bf8b58ac085c0f3c70cdb926301beb9c2dbe8ba2d7aeba93a7570f477",
+  "tests": {
+    "unit": {
+      "passed": 954,
+      "failed": 0,
+      "skipped": 10,
+      "files": [
+        {
+          "path": "tests/unit/calls/agent-a-post-call-narrative.test.ts",
+          "passed": 33,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/calls/call-consent.test.ts",
+          "passed": 17,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/calls/dispatch-route-followup.test.ts",
+          "passed": 11,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/calls/post-call-cron-config.test.ts",
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/calls/post-call-followup.test.ts",
+          "passed": 42,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/calls/request-call-context.test.ts",
+          "passed": 15,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/botpress/agent-a-brain-model-copy.test.ts",
+          "passed": 5,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/botpress/agent-a-brain-prompt.test.ts",
+          "passed": 80,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/botpress/agent-a-brain.test.ts",
+          "passed": 168,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/botpress/agent-a-canonical-prompt.test.ts",
+          "passed": 15,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/botpress/agent-a-context.test.ts",
+          "passed": 148,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/botpress/agent-a-meta-sales-brain.test.ts",
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/conversation/prepare-agent-turn-v2.test.ts",
+          "passed": 127,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/messaging/whatsapp-direct-job.test.ts",
+          "passed": 12,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/messaging/whatsapp-direct-media.test.ts",
+          "passed": 7,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/messaging/whatsapp-direct-normalizer.test.ts",
+          "passed": 4,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/messaging/whatsapp-direct-typing.test.ts",
+          "passed": 2,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/messaging/whatsapp-portable-import.test.ts",
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/orchestration/batch-window.test.ts",
+          "passed": 16,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/orchestration/call-offer-policy.test.ts",
+          "passed": 17,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/orchestration/claim-batch.test.ts",
+          "passed": 128,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/orchestration/sales-signal.test.ts",
+          "passed": 91,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/prompts/canonical-prompt-v2.test.ts",
+          "passed": 3,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/unit/scripts/release-manifest-agent-loop.test.ts",
+          "passed": 9,
+          "failed": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    "integration": {
+      "passed": 201,
+      "failed": 0,
+      "skipped": 0,
+      "files": [
+        {
+          "path": "tests/integration/agent-a-call-handoff.test.ts",
+          "passed": 40,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/direct-outbound-delivery.test.ts",
+          "passed": 23,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/incident-b-checkout-revision-replay.test.ts",
+          "passed": 1,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/post-call-followup.test.ts",
+          "passed": 23,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/post-link-negotiation.test.ts",
+          "passed": 44,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/silence-call-offers.test.ts",
+          "passed": 10,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/whatsapp-direct-delivery.test.ts",
+          "passed": 26,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/whatsapp-direct-drain-e2e.test.ts",
+          "passed": 10,
+          "failed": 0,
+          "skipped": 0
+        },
+        {
+          "path": "tests/integration/whatsapp-direct-followups.test.ts",
+          "passed": 24,
+          "failed": 0,
+          "skipped": 0
+        }
+      ]
+    },
+    "provenance": {
+      "passed": 16,
+      "failed": 0,
+      "skipped": 0,
+      "files": [
+        {
+          "path": "tests/unit/scripts/botpress-release-provenance.test.ts",
+          "passed": 16,
+          "failed": 0,
+          "skipped": 0
+        }
+      ]
+    }
+  },
+  "typecheck": {
+    "application": "passed",
+    "replay_harness": "passed"
+  },
+  "lint": {
+    "scoped_changed_files": "passed",
+    "explicit_botpress_no_ignore": "0 errors; 6 pre-existing unused-variable warnings"
+  },
+  "model": {
+    "live_requests": 8,
+    "baseline_prompt": "v127",
+    "candidate_prompt": "v128",
+    "final_v129_live_tested": false,
+    "golden_suites_run": false
+  },
+  "production_modified": false,
+  "real_calls_executed": 0,
+  "replay_dry_run": {
+    "prompt": "v129",
+    "stubbed_requests": 8,
+    "external_requests": 0,
+    "failed": 0
+  }
+}
