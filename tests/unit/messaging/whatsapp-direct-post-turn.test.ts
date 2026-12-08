@@ -8,6 +8,7 @@ const turn={decisionId:'a00748c1-798f-4bee-b452-b790a23d9a6d',traceId:'b00748c1-
 afterEach(()=>vi.unstubAllEnvs());
 function fixture(){
   const now=new Date(),enabledAt=new Date(now.getTime()-1000).toISOString();
+  vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
   vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON',JSON.stringify({...scope,participantPhoneE164:'+1512555555555',enabledAt,blocks:['post_turn']}));
   const db=vi.fn().mockResolvedValue([{contact_id:'d00748c1-798f-4bee-b452-b790a23d9a6d',batch_id:'f00748c1-798f-4bee-b452-b790a23d9a6d',sender_id:'1512555555555',received_at:now,created_at:now}]);
   const tasks:Array<()=>Promise<void>>=[];
@@ -45,10 +46,11 @@ describe('scoped direct post-turn maintenance',()=>{
     const f=fixture();vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
     await scheduleDirectPostTurnMaintenance(job,turn,f.deps);expect(f.db).not.toHaveBeenCalled();expect(f.schedule).not.toHaveBeenCalled();
   });
-  it.each(['pause','revoke'] as const)('revalidates %s before a deferred callback can execute maintenance',async(change)=>{
+  it.each(['pause','revoke','disable'] as const)('revalidates %s before a deferred callback can execute maintenance',async(change)=>{
     const f=fixture();await scheduleDirectPostTurnMaintenance(job,turn,f.deps);
     if(change==='pause')f.db.mockResolvedValue([]);
-    else vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
+    else if(change==='revoke')vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
+    else vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false');
     await f.tasks[0]();
     expect(f.flush).not.toHaveBeenCalled();expect(f.project).not.toHaveBeenCalled();expect(f.embed).not.toHaveBeenCalled();
   });

@@ -13,6 +13,7 @@ export async function scheduleDirectPostTurnMaintenance(job:WhatsAppInboxJob,tur
   if(!config?.blocks.includes('post_turn'))return;
   const db=deps.db??sql,s=job.scope;
   const loadSource=async()=>{
+    if(process.env.STUDYX_WHATSAPP_DIRECT_ENABLED!=='true')return null;
     const [source]=await db<{contact_id:string;batch_id:string;sender_id:string;received_at:Date;created_at:Date}[]>`
     SELECT message.contact_id,message.batch_id,identity.sender_id,capture.received_at,decision.created_at
     FROM agent_decisions decision JOIN messages message ON message.id=decision.turn_id AND message.direction='inbound'

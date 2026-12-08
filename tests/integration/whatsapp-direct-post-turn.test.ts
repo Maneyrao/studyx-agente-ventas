@@ -82,7 +82,7 @@ run('direct post-turn scoped maintenance and attribution',()=>{
     await tasks[0]();expect(embed).toHaveBeenCalledOnce();
     } finally {scheduled.mockRestore();}
   });
-  it.each(['pause','revoke'] as const)('revalidates %s after the real processor schedules deferred work',async(change)=>{
+  it.each(['pause','revoke','disable'] as const)('revalidates %s after the real processor schedules deferred work',async(change)=>{
     const f=await fixture(),tasks:Array<()=>Promise<void>>=[];
     const flush=vi.fn(),project=vi.fn(),embed=vi.fn();
     const original=scheduleDirectPostTurnMaintenance;
@@ -95,7 +95,8 @@ run('direct post-turn scoped maintenance and attribution',()=>{
     try{
       await processCapture(f.job);expect(tasks).toHaveLength(1);
       if(change==='pause')await new PostgresWhatsAppRouteStore(db!).changeOwner(f.scope,1,'paused');
-      else vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
+      else if(change==='revoke')vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
+      else vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false');
       await tasks[0]();
       expect(flush).not.toHaveBeenCalled();expect(project).not.toHaveBeenCalled();expect(embed).not.toHaveBeenCalled();
     }finally{scheduled.mockRestore();}
