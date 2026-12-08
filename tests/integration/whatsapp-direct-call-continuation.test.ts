@@ -91,7 +91,7 @@ run('direct call continuation through the receipt handler', () => {
     expect(reserved).toMatchObject({status:'requested',source_turn_id:confirmation.turnId,consent_source_message_id:confirmation.turnId});
     expect(voice.placeCall).not.toHaveBeenCalled();
   });
-  it.each(['allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken'] as const)('resumes exact acknowledged reservation: %s', async mode => {
+  it.each(['allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken','no_ack_sent','no_ack_failed','historical_no_ack','uncertain_no_ack'] as const)('resumes exact acknowledged reservation: %s', async mode => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
@@ -110,7 +110,7 @@ run('direct call continuation through the receipt handler', () => {
         'telegram_sandbox',${'voice-call:' + callId},'requested',${origin.turnId}::uuid,${db.json(context)},decode(${hashCallContext(context)},'hex'),'agent-b-v1',
         ${workspaceId}::uuid,null,null)`;
     vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope, participantPhoneE164: '+'+sender,
-      enabledAt: new Date(Date.now()-(mode === 'expired' ? 600000 : 60000)).toISOString(), blocks: ['calls','receipts'] }));
+      enabledAt: new Date(Date.now()-(['expired','no_ack_sent','no_ack_failed','uncertain_no_ack'].includes(mode) ? 600000 : 60000)).toISOString(), blocks: ['calls','receipts'] }));
     const traceId = randomUUID();
     const committed = await commitAgentDecision({ turn_id: origin.turnId, trace_id: traceId, supports_multi_outbound: true,
       supports_send_fencing: true, transport_ownership: { scope, revision: 1 },
@@ -129,8 +129,8 @@ run('direct call continuation through the receipt handler', () => {
     await sendAuthorizedWhatsAppParts({ scope, revision: 1, traceId,
       parts: (committed.outbounds ?? []).map(part => ({ id: part.id, attempt: part.delivery_attempt })) }, { db, channel });
     await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'status',
-      message_id: outboundProviderId, status: mode === 'read' ? 'read' : 'delivered', occurred_at: new Date().toISOString(), payload: { id: outboundProviderId, status: mode === 'read' ? 'read' : 'delivered', recipient_id: sender } }], db);
-    const [receipt] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${outboundProviderId} AND status=${mode === 'read' ? 'read' : 'delivered'}`;
+      message_id: outboundProviderId, status: mode.includes('no_ack') ? (mode === 'no_ack_failed' ? 'failed' : 'sent') : mode === 'read' ? 'read' : 'delivered', occurred_at: new Date().toISOString(), payload: { id: outboundProviderId, status: mode.includes('no_ack') ? (mode === 'no_ack_failed' ? 'failed' : 'sent') : mode === 'read' ? 'read' : 'delivered', recipient_id: sender } }], db);
+    const [receipt] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${outboundProviderId} AND status=${mode.includes('no_ack') ? (mode === 'no_ack_failed' ? 'failed' : 'sent') : mode === 'read' ? 'read' : 'delivered'}`;
     voice.placeCall.mockReset().mockResolvedValue({ providerCallId: 'fixture-call:'+callId, acceptedAt: new Date().toISOString() });
     voice.findCallByInternalId.mockReset().mockResolvedValue({ providerCallId: 'fixture-call:'+callId });
     const originalAttach = PostgresCallStore.prototype.attachProviderCall;
@@ -142,7 +142,7 @@ run('direct call continuation through the receipt handler', () => {
     if (mode === 'revision') await db`UPDATE studyx_private.whatsapp_direct_attempts SET revision=2 WHERE outbound_id=${committed.outbound!.id}::uuid`;
     if (mode === 'destination') await db`UPDATE studyx_private.whatsapp_direct_attempts SET destination='+15125550198' WHERE outbound_id=${committed.outbound!.id}::uuid`;
     if (mode === 'revoked') await db`UPDATE contact_channel_permissions SET consent_status='revoked' WHERE contact_id=${contact.contact_id}::uuid`;
-    if (mode === 'expired') await db`UPDATE call_sessions SET requested_at=now()-interval '4 minutes' WHERE id=${callId}::uuid`;
+    if (mode === 'expired' || mode.includes('no_ack')) await db`UPDATE call_sessions SET requested_at=now()-interval '4 minutes' WHERE id=${callId}::uuid`;
     if (mode === 'historical') vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope,
       participantPhoneE164: '+'+sender, enabledAt: new Date(Date.now()+60000).toISOString(), blocks: ['calls','receipts'] }));
     if (['oki_pending','oki_classified','negative','destination_change'].includes(mode)) {
@@ -164,6 +164,12 @@ run('direct call continuation through the receipt handler', () => {
             business_action: null, memory_candidates: [], missing_information: [], next_state: 'waiting_user', reason_code: 'INFORMATION', confidence: 1, retrieval_used: null },
           model: { provider: 'deepseek-direct', model: 'fixture', prompt_version: 'fixture' } });
       }
+    }
+    if (mode === 'uncertain_no_ack') {
+      const routes=new PostgresWhatsAppRouteStore(db);
+      const held=await routes.reserveIntent(scope,'meta',1,{logicalKey:'call:'+callId,contactId:contact.contact_id,traceId});
+      expect(held).toBeTruthy();
+      expect(await routes.markSending(scope,held!.token)).toBe(true);
     }
     const originalClaim = PostgresCallStore.prototype.claimDispatch;
     const barrier = vi.spyOn(PostgresCallStore.prototype, 'claimDispatch').mockImplementation(async function (this: PostgresCallStore, id, worker) {
@@ -211,6 +217,14 @@ run('direct call continuation through the receipt handler', () => {
       expect(failed).toMatchObject({ status: 'failed', error_code: 'SYNTHETIC_PROVIDER_REJECTED' });
       const pending = await new PostgresPostCallFollowupStore(db).listPendingFollowups({ grace_seconds: 0, call_id: callId, limit: 10 });
       expect(pending.some(call => call.call_id === callId)).toBe(true);
+    }
+    if (mode.includes('no_ack')) {
+      const [unacknowledged]=await db`SELECT status,error_code FROM call_sessions WHERE id=${callId}::uuid`;
+      expect(unacknowledged.status).toBe(['no_ack_sent','no_ack_failed'].includes(mode) ? 'cancelled' : 'requested');
+      if (mode === 'uncertain_no_ack') {
+        const [held]=await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE logical_key=${'call:'+callId}`;
+        expect(held.phase).toBe('sending');
+      }
     }
     if (mode === 'expired') expect((await db`SELECT status,error_code FROM call_sessions WHERE id=${callId}::uuid`)[0])
       .toMatchObject({ status: 'cancelled', error_code: 'IMMEDIATE_CALL_REQUEST_EXPIRED' });

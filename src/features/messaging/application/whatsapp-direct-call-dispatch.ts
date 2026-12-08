@@ -15,7 +15,7 @@ import type { DispatchableCall } from '@/features/calls/ports/call-store';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
 import type { VoiceProvider } from '@/features/calls/ports/voice-provider';
 import { stabilizationOperationAllowed } from '../domain/whatsapp-stabilization-policy';
-import { immediateCallRequestIsCurrent } from '@/shared/conversation/call-availability';
+import { immediateCallRequestIsCurrent, IMMEDIATE_CALL_REQUEST_LIFETIME_MS } from '@/shared/conversation/call-availability';
 import { inspectDirectCallConsent, directCallAcknowledgementDelivered } from '../adapters/whatsapp-direct-call-consent';
 import { ownsWhatsAppTurnRoute } from '../adapters/whatsapp-turn-ownership';
 import { PostgresWhatsAppRouteStore, isWhatsAppNumberBusyForOtherContact } from '../adapters/postgres-whatsapp-route-store';
@@ -184,12 +184,56 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
   }
 }
 
+/** Expiry is independent of acknowledgement: an undelivered promise cannot block the next call forever. */
+export async function expireScopedUnattemptedDirectCalls(ownership: Ownership,
+  identity: { captureId?: string; decisionId?: string }, deps: { db?: postgres.Sql } = {}): Promise<number> {
+  if (!!identity.captureId === !!identity.decisionId) throw new Error('CALL_CONTINUATION_IDENTITY_REQUIRED');
+  const db = deps.db ?? sql;
+  const { scope: s } = ownership;
+  return db.begin(async tx => {
+    if (!await ownsWhatsAppTurnRoute(tx, { workspaceId:s.workspaceId,phoneNumberId:s.phoneNumberId,
+      integrationId:`${s.wabaId}:${s.phoneNumberId}`,provider:'whatsapp_cloud',expected:ownership })) return 0;
+    const candidates = await tx<{ id:string;phone:string;requested_at:Date }[]>`
+      SELECT cs.id,contact.phone,cs.requested_at FROM call_sessions cs
+      JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id AND (cs.decision_id IS NULL OR cs.decision_id=ad.id)
+      JOIN contacts contact ON contact.id=cs.contact_id AND contact.deleted_at IS NULL
+      JOIN conversations c ON c.id=cs.conversation_id AND c.contact_id=cs.contact_id
+      JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
+        AND si.contact_id=c.contact_id AND si.workspace_id=${s.workspaceId}::uuid
+        AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
+      WHERE cs.status='requested' AND cs.provider_call_id IS NULL AND cs.dispatch_lease_owner IS NULL AND cs.dispatch_lease_until IS NULL
+        AND cs.requested_at<clock_timestamp()-make_interval(secs=>${IMMEDIATE_CALL_REQUEST_LIFETIME_MS/1000})
+        AND (ad.id=${identity.decisionId ?? null}::uuid OR EXISTS(
+          SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
+          JOIN studyx_private.whatsapp_direct_attempts a ON a.provider_message_id=e.message_id
+            AND a.workspace_id=e.workspace_id AND a.waba_id=e.business_account_id AND a.phone_number_id=e.phone_number_id
+          JOIN agent_decision_outbound_parts p ON p.message_id=a.outbound_id AND p.decision_id=ad.id
+          WHERE e.id=${identity.captureId ?? null}::uuid AND e.kind='status'
+            AND e.workspace_id=si.workspace_id AND e.business_account_id=si.waba_id AND e.phone_number_id=si.phone_number_id
+            AND a.revision=${ownership.revision} AND a.trace_id=ad.trace_id
+            AND regexp_replace(a.destination,'^\\+','')=si.sender_id AND e.payload->>'recipient_id'=si.sender_id))
+        AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_send_intents i
+          WHERE i.logical_key='call:'||cs.id AND i.phase IN ('reserved','sending','uncertain'))
+        AND NOT EXISTS(SELECT 1 FROM call_events ce WHERE ce.call_id=cs.id AND ce.event_type<>'requested')
+      ORDER BY cs.requested_at,cs.id LIMIT 8 FOR UPDATE OF cs SKIP LOCKED`;
+    let expired=0;
+    for (const call of candidates) {
+      if (!stabilizationOperationAllowed({scope:s,participantPhoneE164:call.phone,block:'calls',operationCreatedAt:call.requested_at})) continue;
+      const changed=await tx`UPDATE call_sessions SET status='cancelled',completed_at=clock_timestamp(),error_code='IMMEDIATE_CALL_REQUEST_EXPIRED'
+        WHERE id=${call.id}::uuid AND status='requested' AND provider_call_id IS NULL RETURNING id`;
+      expired+=changed.length;
+    }
+    return expired;
+  });
+}
+
 /** A receipt is durable work until acknowledged calls are sent or safely reconciled. */
 export async function resumeAcknowledgedDirectCalls(ownership: Ownership, deps: { captureId?: string; decisionId?: string; db?: postgres.Sql;
   dispatch?: (callId: string, traceId: string, ownership: Ownership) => Promise<DirectCallDispatchResult> }) {
   if (!!deps.captureId === !!deps.decisionId) throw new Error('CALL_CONTINUATION_IDENTITY_REQUIRED');
   const db = deps.db ?? sql;
   const s = ownership.scope;
+  await expireScopedUnattemptedDirectCalls(ownership, deps, { db });
   const pending = await db<Array<{ call_id: string; trace_id: string; requested_at: Date; phone: string }>>`SELECT cs.id AS call_id,ad.trace_id,cs.requested_at,contact.phone
     FROM call_sessions cs JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id
     JOIN contacts contact ON contact.id=cs.contact_id AND contact.deleted_at IS NULL
