@@ -56,14 +56,18 @@ export async function drainWhatsAppInbox(options: Options = {}) {
         const scheduledJob = { ...job, deadlineAt: deadline };
         const result = await (job.kind === 'message' ? processors.processCapture(scheduledJob) : processors.processStatus(scheduledJob));
         if (result.outcome !== 'waiting') worked++;
-        const changed = result.outcome === 'done' ? await jobs.finish(job)
-          : await jobs.retry(job, result.retryAfterMs ?? (result.outcome === 'waiting' ? 1000 : 0), result.outcome === 'held');
+        const settledJob = { ...job, decisionId: result.decisionId ?? job.decisionId,
+          resultReason: result.reason, resultKind: result.classification };
+        const changed = result.outcome === 'done' ? await jobs.finish(settledJob)
+          : await jobs.retry(settledJob, result.retryAfterMs ?? (result.outcome === 'waiting' ? 1000 : 0), result.outcome === 'held');
         if (!changed) counts.stale++; else if (result.outcome === 'done') counts.completed++;
-      } catch {
+      } catch (error) {
         worked++;
         counts.failed++;
-        await jobs.retry(job);
-        logger.warn({ event: 'whatsapp.inbox.job_failed', exhausted: job.attempts >= 8 });
+        const code = error instanceof Error && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(error.message)
+          ? error.message : 'WHATSAPP_PROCESSING_FAILED';
+        await jobs.retry({ ...job, resultReason: code });
+        logger.warn({ event: 'whatsapp.inbox.job_failed', capture_id: job.captureId, reason: code });
       }
     }
     return counts;

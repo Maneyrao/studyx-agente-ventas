@@ -13,8 +13,11 @@ const sock = path.join(
   os.tmpdir().length > 45 ? '/tmp' : os.tmpdir(),
   'sx-meta-' + createHash('sha256').update(root).digest('hex').slice(0, 10),
 );
-const port = '55583',
-  name = 'studyx_whatsapp_preview';
+const port = process.env.META_TEST_PG_PORT || '55583',
+  name = process.env.META_TEST_DB_NAME || 'studyx_whatsapp_preview';
+if (!['55583', '55432', '55433', '55434', '55435'].includes(port)
+  || !/^(studyx_whatsapp_preview|studyx_pilot_[a-z_]+)$/.test(name))
+  throw new Error('Explicit disposable local database and approved loopback port required');
 const bin =
   process.env.META_TEST_PG_BIN ||
   (fs.existsSync('/opt/homebrew/opt/postgresql@17/bin/initdb') ? '/opt/homebrew/opt/postgresql@17/bin' : '');
@@ -120,8 +123,10 @@ for (const file of files) {
   );
   psql(name, ['-c', `INSERT INTO meta_test_setup.applied VALUES ('${file}')`]);
 }
-for (const f of ['meta-test-queue', 'meta-test-delivery', 'meta-test-catalog'])
-  psql(name, ['-f', 'scripts/sql/' + f + '.sql']);
+if (name === 'studyx_whatsapp_preview') {
+  for (const f of ['meta-test-queue', 'meta-test-delivery', 'meta-test-catalog'])
+    psql(name, ['-f', 'scripts/sql/' + f + '.sql']);
+}
 const appKey = fs.existsSync(runtime)
   ? new URL(fs.readFileSync(runtime, 'utf8').trim()).password
   : randomBytes(32).toString('hex');

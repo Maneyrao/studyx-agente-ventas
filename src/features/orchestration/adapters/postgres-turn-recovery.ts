@@ -97,7 +97,10 @@ export async function repairExhaustedInboundBatch(input: {
     // The batch marker itself is the idempotency receipt. Unlike audit_log it
     // is readable by orchestrator_role, and the current authorization and
     // freshness checks above still run on every replayed request.
-    if (alreadyReopened) return { outcome: 'reopened', replayed: true };
+    if (alreadyReopened) {
+      await db`SELECT studyx_private.whatsapp_reopen_batch_jobs(${input.batchId}::uuid)`;
+      return { outcome: 'reopened', replayed: true };
+    }
 
     await db`UPDATE inbound_batches SET
       state = 'waiting',
@@ -112,6 +115,7 @@ export async function repairExhaustedInboundBatch(input: {
       version = version + 1,
       updated_at = now()
       WHERE id = ${input.batchId}::uuid`;
+    await db`SELECT studyx_private.whatsapp_reopen_batch_jobs(${input.batchId}::uuid)`;
     const eventKey = `inbound-batch-repair:${input.batchId}`;
     await auditLog({
       action: 'inbound_batch.reopened_after_recovery_exhaustion',
