@@ -56,8 +56,10 @@ export async function drainWhatsAppInbox(options: Options = {}) {
         const scheduledJob = { ...job, deadlineAt: deadline };
         const result = await (job.kind === 'message' ? processors.processCapture(scheduledJob) : processors.processStatus(scheduledJob));
         if (result.outcome !== 'waiting') worked++;
+        const reason = result.reason && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(result.reason) ? result.reason
+          : result.outcome==='done'?'PROCESSING_COMPLETED':result.outcome==='waiting'?'PROCESSING_PENDING':'OWNER_OR_SCOPE_HELD';
         const settledJob = { ...job, decisionId: result.decisionId ?? job.decisionId,
-          resultReason: result.reason, resultKind: result.classification };
+          resultReason: reason, resultKind: result.classification };
         const changed = result.outcome === 'done' ? await jobs.finish(settledJob)
           : await jobs.retry(settledJob, result.retryAfterMs ?? (result.outcome === 'waiting' ? 1000 : 0), result.outcome === 'held');
         if (!changed) counts.stale++; else if (result.outcome === 'done') counts.completed++;

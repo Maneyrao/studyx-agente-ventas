@@ -156,6 +156,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
         WHERE current_capture.id=${job.captureId}::uuid AND current_capture.workspace_id=${s.workspaceId}::uuid
           AND current_capture.business_account_id=${s.wabaId} AND current_capture.phone_number_id=${s.phoneNumberId}
           AND sibling.kind='message' AND sibling.pilot_quarantined_at IS NULL AND sibling.pilot_eligible_at IS NOT NULL AND sibling.direct_batch_id IS NULL
+          AND studyx_private.whatsapp_capture_ingestible(sibling.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})
         ORDER BY sibling.occurred_at,sibling.received_at,sibling.id LIMIT 100`;
       let current: { batchId: string } | undefined;
       for (const capture of captures) {
@@ -193,24 +194,48 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       const results = await delivery.sendAuthorizedWhatsAppParts({ scope: job.scope, revision: job.expectedRevision,
         traceId: turn.traceId, parts: turn.parts, deadlineAt: job.deadlineAt });
       if (results.some(result => result.reason === 'SEND_DEADLINE_PENDING' || result.reason === 'WHATSAPP_NUMBER_BUSY')) {
-        return { outcome: 'waiting', retryAfterMs: 1000, decisionId: turn.decisionId };
+        return { outcome: 'waiting', retryAfterMs: 1000, decisionId: turn.decisionId,reason:'SEND_TEMPORARILY_PENDING' };
       }
       if (results.some(result => result.outcome === 'held' || result.outcome === 'uncertain')) {
-        return { outcome: 'held', decisionId: turn.decisionId };
+        const reason=results.find(result=>result.outcome==='held'||result.outcome==='uncertain')?.reason??'SEND_HELD';
+        return { outcome: 'held', decisionId: turn.decisionId,reason,
+          classification:reason==='NEWER_INBOUND'?'superseded':reason==='PILOT_SCOPE_DENIED'?'quarantined':'held' };
       }
-      if (results.some(result => result.outcome === 'failed')) return { outcome: 'held', decisionId: turn.decisionId };
+      if (results.some(result => result.outcome === 'failed')) return { outcome: 'held', decisionId: turn.decisionId,
+        reason:results.find(result=>result.outcome==='failed')?.reason??'SEND_FAILED',classification:'failed_final' };
       if (turn.callId && turn.parts.length > 0 && results.length === turn.parts.length
         && results.every(result => result.outcome === 'delivered' || result.outcome === 'read')) {
-        const { dispatchAcknowledgedDirectCall } = await import('./whatsapp-direct-turn-ports');
-        const call = await dispatchAcknowledgedDirectCall(turn.callId, turn.traceId, { scope: job.scope, revision: job.expectedRevision });
+        const { continueAcknowledgedWhatsAppEffects } = await import('./continue-whatsapp-direct-effects');
+        const call = await continueAcknowledgedWhatsAppEffects({ scope: job.scope, revision: job.expectedRevision }, { decisionId: turn.decisionId });
         if (call.retryAfterMs) return { outcome: 'waiting', retryAfterMs: call.retryAfterMs, decisionId: turn.decisionId };
+        // Preserve the existing immediate path for the rest of the public line.
+        // This exact decision was just sent here; it is never a history sweep.
+        const [{ stabilizationOperationAllowed }, { dispatchAcknowledgedDirectCall }] = await Promise.all([
+          import('../domain/whatsapp-stabilization-policy'), import('./whatsapp-direct-call-dispatch'),
+        ]);
+        const [request] = await sql<Array<{requested_at:Date;phone:string}>>`SELECT cs.requested_at,c.phone FROM call_sessions cs
+          JOIN contacts c ON c.id=cs.contact_id JOIN agent_decisions d ON d.turn_id=cs.source_turn_id
+          WHERE cs.id=${turn.callId}::uuid AND d.id=${turn.decisionId}::uuid`;
+        if(request && new Date(request.requested_at).getTime()>=Date.now()-3*60_000
+          && !stabilizationOperationAllowed({scope:job.scope,participantPhoneE164:request.phone,block:'calls',operationCreatedAt:request.requested_at})) {
+          const immediate=await dispatchAcknowledgedDirectCall(turn.callId,turn.traceId,{scope:job.scope,revision:job.expectedRevision});
+          if(immediate.retryAfterMs)return {outcome:'waiting',retryAfterMs:immediate.retryAfterMs,decisionId:turn.decisionId};
+        }
       }
       return { outcome: 'done', decisionId: turn.decisionId };
     },
     async receipt(job) {
       await delivery.reconcileDirectWhatsAppReceipt(job.scope, job.captureId);
-      return { outcome: 'done' };
-
+      const { continueAcknowledgedWhatsAppEffects } = await import('./continue-whatsapp-direct-effects');
+      const result=await continueAcknowledgedWhatsAppEffects({ scope: job.scope, revision: job.expectedRevision }, { captureId: job.captureId });
+      const [decision]=await sql<Array<{decision_id:string}>>`SELECT DISTINCT p.decision_id
+        FROM studyx_private.whatsapp_webhook_inbox e JOIN studyx_private.whatsapp_direct_attempts a
+          ON a.workspace_id=e.workspace_id AND a.waba_id=e.business_account_id AND a.phone_number_id=e.phone_number_id
+          AND a.provider_message_id=e.message_id AND regexp_replace(a.destination,'^\\+','')=e.payload->>'recipient_id'
+        JOIN agent_decision_outbound_parts p ON p.message_id=a.outbound_id
+        WHERE e.id=${job.captureId}::uuid AND e.workspace_id=${job.scope.workspaceId}::uuid
+          AND e.business_account_id=${job.scope.wabaId} AND e.phone_number_id=${job.scope.phoneNumberId} AND e.kind='status' LIMIT 1`;
+      return {...result,...(decision?{decisionId:decision.decision_id}:{}),reason:result.outcome==='waiting'?'CALL_CONTINUATION_PENDING':'RECEIPT_RECONCILED'};
     },
   };
 }

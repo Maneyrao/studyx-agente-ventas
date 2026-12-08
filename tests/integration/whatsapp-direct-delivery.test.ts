@@ -2,6 +2,9 @@ import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { spawnSync } from 'node:child_process';
 import { existsSync,rmSync } from 'node:fs';
 import { randomInt,randomUUID } from 'node:crypto';
+import { NextRequest } from 'next/server';
+import { GET as recoverCron } from '@/app/api/cron/whatsapp-recovery/route';
+import * as inboxDrain from '@/features/messaging/application/drain-whatsapp-inbox';
 import { afterAll,beforeAll,describe,it,expect,vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { processCapture } from '@/features/messaging/application/run-whatsapp-direct-job';
@@ -13,7 +16,7 @@ import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsap
 import { APPOINTMENT_TEMPLATE_TEXT } from '@/features/calls/domain/call-appointments';
 import { ingestDirectWhatsAppCapture,processInboundMessage } from '@/lib/services/ingestion.service';
 import { commitAgentDecision } from '@/lib/services/decision.service';
-import { sendAuthorizedWhatsAppParts,reconcileDirectWhatsAppReceipt,recoverAcceptedWhatsAppEvidence } from '@/features/messaging/adapters/whatsapp-direct-delivery';
+import { sendAuthorizedWhatsAppParts,reconcileDirectWhatsAppReceipt } from '@/features/messaging/adapters/whatsapp-direct-delivery';
 import { AmbiguousChannelError,ConfirmedChannelError,type WhatsAppMediaChannel } from '@/features/messaging/ports/message-channel';
 const run=process.env.TEST_DATABASE_URL?describe:describe.skip;
 run('direct authorized WhatsApp delivery',()=>{
@@ -305,7 +308,7 @@ run('direct authorized WhatsApp delivery',()=>{
     const f=await prepare(text?[text]:undefined);vi.stubEnv('BOTPRESS_MANAGED_EGRESS_TOKEN','');vi.stubEnv('WHATSAPP_CLOUD_ACCESS_TOKEN','fake');
     vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID',f.input.scope.phoneNumberId);vi.stubEnv('WHATSAPP_CLOUD_GRAPH_API_VERSION','v23.0');
     const [m]=await db`SELECT content,metadata,contact_id FROM messages WHERE id=${f.input.parts[0].id}::uuid`;
-    return {...f,asyncInput:{workspaceId,contactId:m.contact_id,conversationId:f.turn.conversationId,text:m.content,authorizedEgress:m.metadata.authorized_egress,idempotencyKey:randomUUID(),purpose:'transactional' as const}};
+    return {...f,asyncInput:{workspaceId,contactId:m.contact_id,conversationId:f.turn.conversationId,text:m.content,authorizedEgress:m.metadata.authorized_egress,idempotencyKey:String(randomUUID()),purpose:'transactional' as const}};
   }
   it('reconciles an async early read before the direct attempt exists',async()=>{
     const f=await ownedAsyncFixture();
@@ -370,11 +373,19 @@ run('direct authorized WhatsApp delivery',()=>{
     const f=await prepare();
     f.sendText.mockImplementationOnce(async()=>{await receipt(f,'read');return {providerMessageId:f.wamid,acceptedAt:new Date().toISOString()};});
     await expect(sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel,recordReport:vi.fn().mockRejectedValue(new Error('report crash'))})).rejects.toThrow('report crash');
-    expect(await recoverAcceptedWhatsAppEvidence(f.input.scope,{db},1)).toEqual({reconciled:1});
+    vi.stubEnv('CRON_SECRET','synthetic-recovery');
+    const drain=vi.spyOn(inboxDrain,'drainWhatsAppInbox').mockResolvedValue({claimed:0,completed:0,failed:0,stale:0,waits:0});
+    const invoke=()=>recoverCron(new NextRequest('http://localhost/api/cron/whatsapp-recovery',{headers:{authorization:'Bearer synthetic-recovery'}}));
+    try {
+    const first=await invoke();
+    expect(first.status).toBe(200);
+    expect((await first.json()).recovered).toMatchObject({reconciled:1});
     expect((await db`SELECT state FROM outbound_deliveries WHERE message_id=${f.input.parts[0].id}::uuid`)[0].state).toBe('delivered');
     expect((await db`SELECT receipt_applied_status FROM studyx_private.whatsapp_direct_attempts WHERE outbound_id=${f.input.parts[0].id}::uuid`)[0].receipt_applied_status).toBe('read');
-    expect(await recoverAcceptedWhatsAppEvidence(f.input.scope,{db},1)).toEqual({reconciled:0});
+    const second=await invoke();
+    expect((await second.json()).recovered).toMatchObject({reconciled:0});
     expect(f.sendText).toHaveBeenCalledTimes(1);
+    } finally { drain.mockRestore(); }
   });
   it('fix2 retries only durable confirmed Graph429 after backoff, but never an ambiguous timeout',async()=>{
     for(const confirmed of [true,false]) {
