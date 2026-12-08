@@ -75,7 +75,7 @@ describe('verified media normalization handoff',()=>{
       const fetchImpl=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({id:'789',mime_type:'audio/ogg',file_size:10,sha256:'invalid',url:'https://lookaside.fbsbx.com/x'}));
       expect((await normalizeDirectWhatsAppMediaCapture(scope,'bad',1,{db,fetchImpl}))?.text).toBe('[audio_no_transcrito]');
       const nextPayload={message:{id:'wamid.next',type:'text',from:'1512555555555',text:{body:'No me llames'},context:{id:'wamid.previous'}}};
-      vi.mocked(db).mockResolvedValue([{sender:'1512555555555',payload:nextPayload,message_id:'wamid.next'}]);
+      (db as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([{sender:'1512555555555',payload:nextPayload,message_id:'wamid.next'}]);
       expect(await normalizeDirectWhatsAppMediaCapture(scope,'next',1,{db,fetchImpl})).toBeNull();
       const {normalizeCapturedWhatsAppText}=await import('@/features/messaging/domain/whatsapp-preview-input');
       expect(normalizeCapturedWhatsAppText(nextPayload)).toMatchObject({text:'No me llames',replyToId:'wamid.previous'});
