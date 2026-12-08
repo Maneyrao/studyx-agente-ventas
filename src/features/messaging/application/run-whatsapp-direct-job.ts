@@ -1,3 +1,4 @@
+import { DEFAULT_BATCH_WINDOW_POLICY } from '@/features/orchestration/domain/batch-window';
 import { isPilotCaptureAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
 import type { WhatsAppInboxJob, WhatsAppInboxProcessors, WhatsAppInboxProcessResult } from '../ports/whatsapp-inbox-jobs';
 import type { ClaimedTurn } from '../../../../botpress-agent/src/schemas/contracts';
@@ -8,11 +9,11 @@ export interface DirectJobPorts {
   owns(job: WhatsAppInboxJob): Promise<boolean>;
   coalesce(job: WhatsAppInboxJob): Promise<{ batchId: string }>;
   confirmed(job: WhatsAppInboxJob, batchId: string): Promise<DirectConfirmedTurn | null>;
-  claim(job: WhatsAppInboxJob, batchId: string): Promise<{ outcome: string; retry_after_ms?: number } | ClaimedTurn>;
+  claim(job: WhatsAppInboxJob, batchId: string, onClaimed: () => Promise<void>): Promise<{ outcome: string; retry_after_ms?: number } | ClaimedTurn>;
   run(job: WhatsAppInboxJob, claimed: ClaimedTurn): Promise<DirectConfirmedTurn | null>;
   deliver(job: WhatsAppInboxJob, confirmed: DirectConfirmedTurn): Promise<WhatsAppInboxProcessResult>;
   receipt(job: WhatsAppInboxJob): Promise<void | WhatsAppInboxProcessResult>;
-  typing?(job: WhatsAppInboxJob): Promise<() => void>;
+  typing?(job: WhatsAppInboxJob, batchId: string): Promise<() => void>;
 }
 
 /** Persisted decisions precede every generation, including a crash before job acknowledgement. */
@@ -22,12 +23,14 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
       let stopTyping: (() => void) | undefined;
       try {
         if (!await ports.owns(job)) return { outcome: 'held' };
-        stopTyping = await ports.typing?.(job);
         const { batchId } = await ports.coalesce(job);
         const existing = await ports.confirmed(job, batchId);
         if (existing) return await ports.deliver(job, existing);
         if (!await ports.owns(job)) return { outcome: 'held' };
-        const claimed = await ports.claim(job, batchId);
+        const claimed = await ports.claim(job, batchId, async () => {
+          try { stopTyping = await ports.typing?.(job, batchId); }
+          catch { /* A typing failure must never cancel a claimed turn. */ }
+        });
         if (claimed.outcome !== 'claimed') {
           // A concurrent owner may have committed between the read and claim.
           const committed = await ports.confirmed(job, batchId);
@@ -38,6 +41,8 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         }
         if (!await ports.owns(job)) return { outcome: 'held' };
         const committed = await ports.run(job, claimed as ClaimedTurn);
+        stopTyping?.();
+        stopTyping = undefined;
         return committed ? await ports.deliver(job, committed) : { outcome: 'waiting', retryAfterMs: 2000 };
       } catch (error) {
         if (error instanceof Error && error.message === 'WHATSAPP_DIRECT_CONFIGURATION_PENDING') return { outcome: 'waiting', retryAfterMs: 30_000 };
@@ -104,7 +109,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
   };
   return {
     owns, confirmed,
-    async typing(job) {
+    async typing(job, batchId) {
       if(!await isPilotCaptureAllowed(sql,job.scope,job.captureId,'media')) return ()=>{};
       const [{ loadMessagingChannelsConfig }, { WhatsAppCloudChannel, startWhatsAppTyping }] = await Promise.all([
         import('@/lib/config'), import('../adapters/whatsapp-cloud.channel'),
@@ -112,13 +117,29 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       const config = loadMessagingChannelsConfig().whatsapp;
       if (!config || config.phoneNumberId !== job.scope.phoneNumberId) return () => {};
       const s = job.scope;
-      const [capture] = await sql<Array<{ message_id: string }>>`SELECT message_id FROM studyx_private.whatsapp_webhook_inbox
-        WHERE id=${job.captureId}::uuid AND kind='message' AND workspace_id=${s.workspaceId}::uuid
-          AND business_account_id=${s.wabaId} AND phone_number_id=${s.phoneNumberId}`;
+      // The job can belong to the first fragment. Only signal the last
+      // eligible inbound in this chat, never a newer turn or a replay.
+      const [capture] = await sql<Array<{ message_id: string; remaining_ms: number }>>`
+        SELECT latest.message_id,
+          greatest(0, ${DEFAULT_BATCH_WINDOW_POLICY.windowMs}::integer -
+            floor(extract(epoch from (now()-latest.received_at))*1000))::integer AS remaining_ms
+        FROM studyx_private.whatsapp_webhook_inbox origin
+        CROSS JOIN LATERAL (
+          SELECT i.message_id,i.direct_batch_id,i.received_at
+          FROM studyx_private.whatsapp_webhook_inbox i
+          WHERE i.workspace_id=origin.workspace_id AND i.business_account_id=origin.business_account_id
+            AND i.phone_number_id=origin.phone_number_id AND i.kind='message'
+            AND i.payload#>>'{message,from}'=origin.payload#>>'{message,from}'
+            AND i.pilot_eligible_at IS NOT NULL AND i.pilot_quarantined_at IS NULL
+          ORDER BY i.received_at DESC,i.occurred_at DESC,i.id DESC LIMIT 1
+        ) latest
+        WHERE origin.id=${job.captureId}::uuid AND origin.workspace_id=${s.workspaceId}::uuid
+          AND origin.business_account_id=${s.wabaId} AND origin.phone_number_id=${s.phoneNumberId}
+          AND latest.direct_batch_id=${batchId}::uuid`;
       if (!capture) return () => {};
       const channel = new WhatsAppCloudChannel({ ...config, integrationId: `${s.wabaId}:${s.phoneNumberId}`,
         timeoutMs: Math.max(1, Math.min(config.requestTimeoutMs, (job.deadlineAt ?? Date.now() + config.requestTimeoutMs) - Date.now())) });
-      return startWhatsAppTyping(channel, capture.message_id);
+      return startWhatsAppTyping(channel, capture.message_id, capture.remaining_ms);
     },
     async coalesce(job) {
       const { ingestDirectWhatsAppCapture, recoverDirectWhatsAppCaptureProjection } = await import('@/lib/services/ingestion.service');
@@ -153,9 +174,9 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       await recoverDirectWhatsAppCaptureProjection(job.captureId, s, job.expectedRevision);
       return { batchId: persisted.batch_id };
     },
-    async claim(job, batchId) {
+    async claim(job, batchId, onClaimed) {
       const { claimConfiguredBatch } = await import('@/features/orchestration/application/claim-configured-batch');
-      return claimConfiguredBatch({ batch_id: batchId, trace_id: job.captureId, claimed_by: `whatsapp-direct:${job.token}` });
+      return claimConfiguredBatch({ batch_id: batchId, trace_id: job.captureId, claimed_by: `whatsapp-direct:${job.token}` }, onClaimed);
     },
     async run(job, owned) {
       const { createConfiguredDirectTurnPorts } = await import('./whatsapp-direct-turn-ports');

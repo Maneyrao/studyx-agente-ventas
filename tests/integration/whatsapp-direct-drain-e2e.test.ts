@@ -18,7 +18,7 @@ import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgr
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const draft = 'Qué te gustaría lograr con lo que aprendas?';
 
-type Transport = { requests: number; sends: number; instructions: string[]; failSends?: boolean };
+type Transport = { typing?: { id: string; at: number; sends: number }[]; requests: number; sends: number; instructions: string[]; failSends?: boolean };
 function stubTransport(state: Transport) {
   vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
     const target = new URL(request instanceof Request ? request.url : String(request));
@@ -33,7 +33,10 @@ function stubTransport(state: Transport) {
     }
     if (target.hostname === 'graph.facebook.com' && target.pathname.endsWith('/messages')) {
       const body = JSON.parse(String(init?.body));
-      if (body.typing_indicator) return Response.json({ success: true });
+      if (body.typing_indicator) {
+        (state.typing ??= []).push({ id: body.message_id, at: Date.now(), sends: state.sends });
+        return Response.json({ success: true });
+      }
       state.sends++;
       // Uncertain acknowledgement: the request may have reached Meta but no answer came back.
       if (state.failSends) throw new TypeError('fetch failed: socket hang up');
@@ -51,12 +54,12 @@ run('direct WhatsApp end to end through the drain', () => {
   const jobs = () => new PostgresWhatsAppInboxJobs(db, { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId });
   const drain = (workerId: string) => drainWhatsAppInbox({ enabled: true, jobs: jobs(), workerId, deadlineMs: 45_000, processCapture, processStatus });
 
-  async function capture(sender: string, text: string) {
+  async function capture(sender: string, text: string, occurredAt = new Date().toISOString()) {
     if (process.env.STUDYX_WHATSAPP_PUBLIC_ENABLED !== 'true')
-    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection','media']);
     const messageId = `wamid.${randomUUID()}`;
     await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
-      occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'text', text: { body: text } } } }], db);
+      occurred_at: occurredAt, payload: { message: { id: messageId, from: sender, type: 'text', text: { body: text } } } }], db);
     const [row] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
     return row.id as string;
   }
@@ -98,12 +101,22 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(await jobStates([id])).toEqual(['completed']);
   }, 60_000);
 
-  it('turns three rapid messages into one turn and one reply', async () => {
+  it.each([false, true])('turns three rapid messages into one turn and one reply (out of order: %s)', async (reversed) => {
     const transport: Transport = { requests: 0, sends: 0, instructions: [] };
     stubTransport(transport);
     const sender = `1512${randomInt(10000000, 99999999)}`;
-    const ids = [await capture(sender, 'Hola'), await capture(sender, 'Me interesa inglés'), await capture(sender, 'Quiero aprender para mi trabajo')];
-    await drain('burst');
+    const ids = [await capture(sender, 'Hola')];
+    const running = drain('burst');
+    await new Promise(resolve => setTimeout(resolve, 1700));
+    ids.push(await capture(sender, 'Me interesa inglés'));
+    await new Promise(resolve => setTimeout(resolve, 600));
+    ids.push(await capture(sender, 'Quiero aprender para mi trabajo', new Date(Date.now() - (reversed ? 1000 : 0)).toISOString()));
+    await running;
+    const [latest] = await db`SELECT message_id,received_at FROM studyx_private.whatsapp_webhook_inbox WHERE id=${ids[2]}::uuid`;
+    expect(transport.typing).toEqual([{ id: latest.message_id, at: expect.any(Number), sends: 0 }]);
+    const delay = transport.typing![0].at - latest.received_at.getTime();
+    expect(delay).toBeGreaterThanOrEqual(5000);
+    expect(delay).toBeLessThan(7500);
     expect(transport).toMatchObject({ requests: 1, sends: 1 });
     expect(transport.instructions[0]).toContain('Quiero aprender para mi trabajo');
     const batches = await db`SELECT DISTINCT direct_batch_id FROM studyx_private.whatsapp_webhook_inbox WHERE id = ANY(${ids}::uuid[])`;

@@ -345,6 +345,7 @@ type DirectPreviewEnvelope = Omit<InboundEnvelope, 'source' | 'channel'> & {
 };
 
 async function persistInbound(envelope: InboundEnvelope | DirectPreviewEnvelope, preview?: {
+  directCaptureAgeMs?: number;
   db: DbClient; contact: Contact; thread_id: string; conversation_id: string;
 }): Promise<InboundCore> {
   const receivedAt = new Date().toISOString();
@@ -739,7 +740,9 @@ async function persistInbound(envelope: InboundEnvelope | DirectPreviewEnvelope,
       conversation_id: conversationId,
       contact_id: contact.id,
       message_id: inbound.id,
-      window_ms: DEFAULT_BATCH_WINDOW_POLICY.windowMs,
+      // Meta may already have waited in the inbox behind a sibling. Count that
+      // time once, using the same transaction clock as open_or_join_inbound_batch.
+      window_ms: Math.max(1, DEFAULT_BATCH_WINDOW_POLICY.windowMs - Math.max(0, preview?.directCaptureAgeMs ?? 0)),
       hard_deadline_ms: DEFAULT_BATCH_WINDOW_POLICY.hardDeadlineMs,
     });
 
@@ -879,7 +882,7 @@ export async function ingestDirectWhatsAppCapture(captureId: string, scope: What
       phone_e164: target.contact.phone, trace_id: captureId, identity_owner: 'agent_a_v1',
       message: { type: normalizedMedia?.kind ?? 'text', text: normalized.text, occurred_at: capture.occurred_at.toISOString(),
         reply_to_external_message_id: normalized.replyToId, metadata: { ...normalized.attribution, bot_phone_number_id: scope.phoneNumberId } },
-    }, { db, ...target });
+    }, { db, ...target, directCaptureAgeMs: capture.capture_age_ms });
     await db`UPDATE studyx_private.whatsapp_webhook_inbox SET direct_batch_id=${result.batch.batch_id}::uuid WHERE id=${captureId}::uuid`;
     return { result, phone: target.contact.phone };
   }, { traceId: captureId });

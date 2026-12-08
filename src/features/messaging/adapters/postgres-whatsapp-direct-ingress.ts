@@ -15,8 +15,17 @@ export async function resolveDirectWhatsAppTarget(db: DbClient, scope: WhatsAppS
   const { workspaceSlug } = loadBusinessWorkspaceConfig();
   const [route] = await db<Array<{ owner: string; revision: number }>>`SELECT owner,revision FROM studyx_private.whatsapp_route_ingress_lock(${scope.workspaceId}::uuid,${scope.phoneNumberId}) WHERE waba_id=${scope.wabaId}`;
   if (route?.owner !== 'meta' || Number(route.revision) !== expectedRevision) throw new WhatsAppDirectHold('DIRECT_ROUTE_CHANGED');
-  const [capture] = await db<Array<{ message_id: string; occurred_at: Date; payload: unknown; direct_batch_id: string | null }>>`
-    SELECT e.message_id,e.occurred_at,e.payload,e.direct_batch_id FROM studyx_private.whatsapp_webhook_inbox e
+  // Preserve provider order for content, but use the newest receipt for the quiet window.
+  const [capture] = await db<Array<{ message_id: string; capture_age_ms: number; occurred_at: Date; payload: unknown; direct_batch_id: string | null }>>`
+    SELECT e.message_id,e.occurred_at,e.payload,e.direct_batch_id,
+      floor(extract(epoch from (now()-(
+        SELECT max(i.received_at) FROM studyx_private.whatsapp_webhook_inbox i
+        WHERE i.workspace_id=e.workspace_id AND i.business_account_id=e.business_account_id
+          AND i.phone_number_id=e.phone_number_id AND i.kind='message'
+          AND i.payload#>>'{message,from}'=e.payload#>>'{message,from}'
+          AND i.received_at>=e.received_at AND i.pilot_eligible_at IS NOT NULL AND i.pilot_quarantined_at IS NULL
+      )))*1000)::float8 AS capture_age_ms
+    FROM studyx_private.whatsapp_webhook_inbox e
     JOIN public.workspaces w ON w.id=e.workspace_id WHERE e.id=${captureId}::uuid
     AND e.workspace_id=${scope.workspaceId}::uuid AND e.business_account_id=${scope.wabaId}
     AND e.phone_number_id=${scope.phoneNumberId} AND e.kind='message' AND w.status='active' AND w.slug=${workspaceSlug} FOR UPDATE OF e`;

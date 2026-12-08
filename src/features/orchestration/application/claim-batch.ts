@@ -80,6 +80,7 @@ import type { CourseBonusCapabilityV1 } from '@/features/promotions/application/
  */
 
 export interface ClaimBatchDependencies {
+  readonly onClaimed?: () => Promise<void>;
   readonly negotiationFacts?: (input: { source_turn_id: string; contact_id: string; conversation_id: string;
     selected_offering_code: string | null }) => Promise<RecordedNegotiationFactsV1 | null>;
   readonly salesProfile?: (input: { source_turn_id: string; contact_id: string; conversation_id: string }) => Promise<SalesProfileMemoriesV1 | null>;
@@ -605,6 +606,9 @@ export async function claimBatch(
       retry_after_ms: claim.retry_after_ms,
     };
   }
+
+  // Only the lease winner can indicate activity, before context loading.
+  await deps.onClaimed?.();
 
   // One inward port call projects facts, current messages and call state from
   // one database snapshot. Claim/decision locks remain untouched; only the

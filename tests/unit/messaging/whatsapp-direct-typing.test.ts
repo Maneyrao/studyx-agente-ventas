@@ -11,4 +11,23 @@ describe('direct typing timer',()=>{
       stop();await vi.advanceTimersByTimeAsync(30_000);expect(channel.signalTyping).toHaveBeenCalledTimes(2);
     } finally {vi.useRealTimers();}
   });
+  it('respects the remaining quiet time and cancels pending and in-flight signals', async () => {
+    vi.useFakeTimers();
+    try {
+      const channel = { signalTyping: vi.fn().mockResolvedValue(undefined) } as unknown as WhatsAppMediaChannel;
+      const cancel = startWhatsAppTyping(channel, 'wamid.old', 1000);
+      cancel();
+      const stop = startWhatsAppTyping(channel, 'wamid.latest', 3000);
+      await vi.advanceTimersByTimeAsync(2999);
+      expect(channel.signalTyping).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(channel.signalTyping).toHaveBeenCalledTimes(1);
+      const [id, signal] = vi.mocked(channel.signalTyping).mock.calls[0];
+      expect(id).toBe('wamid.latest');
+      stop();
+      expect(signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(30000);
+      expect(channel.signalTyping).toHaveBeenCalledTimes(1);
+    } finally { vi.useRealTimers(); }
+  });
 });
