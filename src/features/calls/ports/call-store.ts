@@ -20,6 +20,8 @@ export type DispatchClaim =
 
 export interface CallStore {
   claimDispatch(callId: string, workerId: string): Promise<DispatchClaim>;
+  /** Release only this live dispatch lease after a final guard proves no provider invocation. */
+  releaseUnsentDispatch?(callId: string, workerId: string, input: { cancel: boolean; errorCode: string }): Promise<boolean>;
   attachProviderCall(callId: string, providerCallId: string, acceptedAt: string): Promise<void>;
   markDispatchAmbiguous(callId: string, errorCode: string): Promise<void>;
   markDispatchFailed(callId: string, errorCode: string): Promise<void>;

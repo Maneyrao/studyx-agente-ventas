@@ -1,4 +1,4 @@
-import type { CallStore } from '../ports/call-store';
+import type { CallStore, DispatchableCall } from '../ports/call-store';
 import {
   AmbiguousVoiceProviderError,
   ConfirmedVoiceProviderError,
@@ -13,6 +13,7 @@ export type DispatchCallResult = {
 export async function dispatchCall(
   input: { callId: string; workerId: string },
   dependencies: { store: CallStore; provider: VoiceProvider; now?: () => Date;
+    beforePlaceCall?: (call: DispatchableCall) => Promise<{ allowed: true } | { allowed: false; cancel: boolean; errorCode: string }>;
     loadWhatsAppAppointmentDeadline?: (callId: string) => Promise<string | null> },
 ): Promise<DispatchCallResult> {
   const claim = await dependencies.store.claimDispatch(input.callId, input.workerId);
@@ -45,6 +46,15 @@ export async function dispatchCall(
   }
 
   const deadline = await dependencies.loadWhatsAppAppointmentDeadline?.(claim.call.id).catch(() => null);
+  const guard = await dependencies.beforePlaceCall?.(claim.call);
+  if (guard && !guard.allowed) {
+    const released = await dependencies.store.releaseUnsentDispatch?.(claim.call.id, input.workerId, guard);
+    if (!released) {
+      // Losing the dispatch lease is uncertainty; it never permits another physical attempt.
+      return { status: 'dispatch_ambiguous', providerCallId: null };
+    }
+    return { status: 'busy', providerCallId: null };
+  }
   try {
     const accepted = await dependencies.provider.placeCall({
       callId: claim.call.id,

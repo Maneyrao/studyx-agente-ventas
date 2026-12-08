@@ -1,3 +1,4 @@
+import { confirmsCurrentCallAvailability } from '@/shared/conversation/call-availability';
 import { classifyBatchSalesSignalWithIndex } from '@/features/orchestration/domain/sales-signal';
 
 /**
@@ -105,7 +106,11 @@ export function selectAuthorizedVoiceConsentSourceIndex(input: {
   const matches = (input.mode === 'direct_request'
       && (signal.type === 'direct_call_request' || signal.type === 'call_acceptance'))
     || (input.mode === 'accepted_offer' && signal.type === 'call_acceptance');
-  return matches && index !== null ? index : input.texts.length - 1;
+  if (matches && index !== null) return index;
+  if (confirmsCurrentCallAvailability(input.texts, true)) {
+    return input.texts.findIndex(text => /^(?:así|asi)\s+es[.!\s]*$/iu.test(text.trim()));
+  }
+  return input.texts.length - 1;
 }
 
 export function evaluateVoiceConsent(facts: VoiceConsentFacts): VoiceConsentVerdict {

@@ -190,6 +190,16 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     });
   }
 
+  async releaseUnsentDispatch(callId: string, workerId: string, input: { cancel: boolean; errorCode: string }): Promise<boolean> {
+    const rows = await this.db`UPDATE call_sessions
+      SET status=${input.cancel ? 'cancelled' : 'requested'},error_code=${input.errorCode},
+        completed_at=CASE WHEN ${input.cancel} THEN now() ELSE NULL END,
+        dispatch_lease_owner=NULL,dispatch_lease_until=NULL
+      WHERE id=${callId}::uuid AND status='dispatching' AND provider_call_id IS NULL
+        AND dispatch_lease_owner=${workerId} AND dispatch_lease_until>now() RETURNING id`;
+    return rows.length === 1;
+  }
+
   async attachProviderCall(callId: string, providerCallId: string, acceptedAt: string): Promise<void> {
     const updated = await this.db<Array<{ id: string }>>`
       UPDATE call_sessions
