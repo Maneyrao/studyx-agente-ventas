@@ -12,7 +12,8 @@ export async function scheduleDirectPostTurnMaintenance(job:WhatsAppInboxJob,tur
   const config=loadWhatsAppStabilizationScope();
   if(!config?.blocks.includes('post_turn'))return;
   const db=deps.db??sql,s=job.scope;
-  const [source]=await db<{contact_id:string;batch_id:string;sender_id:string;received_at:Date;created_at:Date}[]>`
+  const loadSource=async()=>{
+    const [source]=await db<{contact_id:string;batch_id:string;sender_id:string;received_at:Date;created_at:Date}[]>`
     SELECT message.contact_id,message.batch_id,identity.sender_id,capture.received_at,decision.created_at
     FROM agent_decisions decision JOIN messages message ON message.id=decision.turn_id AND message.direction='inbound'
     JOIN conversations conversation ON conversation.id=message.conversation_id AND conversation.contact_id=message.contact_id
@@ -25,10 +26,16 @@ export async function scheduleDirectPostTurnMaintenance(job:WhatsAppInboxJob,tur
       AND capture.direct_batch_id=message.batch_id AND capture.payload#>>'{message,from}'=identity.sender_id
       AND capture.pilot_eligible_at IS NOT NULL AND capture.pilot_quarantined_at IS NULL
     WHERE decision.id=${turn.decisionId}::uuid AND decision.trace_id=${turn.traceId}::uuid`;
-  if(!source||!stabilizationOperationAllowed({scope:s,participantPhoneE164:'+'+source.sender_id,block:'post_turn',operationCreatedAt:source.received_at})
-    ||new Date(source.created_at).getTime()<Date.parse(config.enabledAt))return;
+    const opening=loadWhatsAppStabilizationScope();
+    return source&&opening&&stabilizationOperationAllowed({scope:s,participantPhoneE164:'+'+source.sender_id,block:'post_turn',operationCreatedAt:source.received_at})
+      &&new Date(source.created_at).getTime()>=Date.parse(opening.enabledAt)?source:null;
+  };
+  const source=await loadSource();if(!source)return;
   const scope:PostTurnMaintenanceScope={workspace_id:s.workspaceId,contact_id:source.contact_id,batch_id:source.batch_id,decision_id:turn.decisionId,created_after:new Date(source.received_at).toISOString()};
   const work=async()=>{
+    // after() can run after ownership or configuration changed. Authorization at
+    // scheduling time does not authorize a later external projection/embedding.
+    if(!await loadSource())return;
     const results=await Promise.allSettled([
       (async()=>{
         const flush=deps.flush??(await import('@/lib/services/projection.service')).flushSheetProjections;

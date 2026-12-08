@@ -82,6 +82,24 @@ run('direct post-turn scoped maintenance and attribution',()=>{
     await tasks[0]();expect(embed).toHaveBeenCalledOnce();
     } finally {scheduled.mockRestore();}
   });
+  it.each(['pause','revoke'] as const)('revalidates %s after the real processor schedules deferred work',async(change)=>{
+    const f=await fixture(),tasks:Array<()=>Promise<void>>=[];
+    const flush=vi.fn(),project=vi.fn(),embed=vi.fn();
+    const original=scheduleDirectPostTurnMaintenance;
+    const scheduled=vi.spyOn(postTurn,'scheduleDirectPostTurnMaintenance').mockImplementation((job,turn)=>original(job,turn,
+      {db:db!,schedule:task=>tasks.push(task),flush,project,embed}));
+    for(const [key,value]of Object.entries({AGENT_A_BRAIN_V1_ENABLED:'true',AGENT_A_BRAIN_V1_SHADOW:'false',
+      AGENT_A_PLANNERLESS_V2:'true',DEEPSEEK_API_KEY:'fixture',WHATSAPP_CLOUD_ACCESS_TOKEN:'fixture',
+      WHATSAPP_CLOUD_PHONE_NUMBER_ID:f.scope.phoneNumberId,WHATSAPP_CLOUD_GRAPH_API_VERSION:'v26.0'}))vi.stubEnv(key,value);
+    vi.stubGlobal('fetch',vi.fn<typeof fetch>(async()=>Response.json({error:{code:131026}},{status:400})));
+    try{
+      await processCapture(f.job);expect(tasks).toHaveLength(1);
+      if(change==='pause')await new PostgresWhatsAppRouteStore(db!).changeOwner(f.scope,1,'paused');
+      else vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
+      await tasks[0]();
+      expect(flush).not.toHaveBeenCalled();expect(project).not.toHaveBeenCalled();expect(embed).not.toHaveBeenCalled();
+    }finally{scheduled.mockRestore();}
+  });
   it('embeds only new memories from this exact source batch and never mutates an older exhausted job',async()=>{
     const f=await fixture();
     const [old]=await db!`INSERT INTO selected_memories(contact_id,conversation_id,source_message_id,status,memory_type,memory_key,value_normalized,source_quote,confidence,dedupe_hash,embedding_state,embedding_attempts,embedding_max_attempts,created_at)

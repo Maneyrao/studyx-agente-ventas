@@ -45,4 +45,11 @@ describe('scoped direct post-turn maintenance',()=>{
     const f=fixture();vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
     await scheduleDirectPostTurnMaintenance(job,turn,f.deps);expect(f.db).not.toHaveBeenCalled();expect(f.schedule).not.toHaveBeenCalled();
   });
+  it.each(['pause','revoke'] as const)('revalidates %s before a deferred callback can execute maintenance',async(change)=>{
+    const f=fixture();await scheduleDirectPostTurnMaintenance(job,turn,f.deps);
+    if(change==='pause')f.db.mockResolvedValue([]);
+    else vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON','');
+    await f.tasks[0]();
+    expect(f.flush).not.toHaveBeenCalled();expect(f.project).not.toHaveBeenCalled();expect(f.embed).not.toHaveBeenCalled();
+  });
 });
