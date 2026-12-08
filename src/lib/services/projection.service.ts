@@ -1,3 +1,4 @@
+import type { PostTurnMaintenanceScope } from './post-turn-maintenance-scope';
 import { isPilotProjectionEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
@@ -743,6 +744,7 @@ export async function upsertVerifiedPaymentProjection(
 }
 
 export interface FlushSheetProjectionsInput {
+  scope?: PostTurnMaintenanceScope;
   worker_id: string;
   limit?: number;
   lease_seconds?: number;
@@ -872,8 +874,10 @@ export async function flushSheetProjections(
   // Upgrade legacy rows lazily through the existing durable worker. No Sheet
   // append, new row or database migration is needed, so deployments remain
   // reversible and existing leads retain their exact row identity.
-  await requeueLegacyLeadRows(sql, limit);
-  await quarantinePilotEffectQueue(sql,'projection');
+  if(!input.scope){
+    await requeueLegacyLeadRows(sql, limit);
+    await quarantinePilotEffectQueue(sql,'projection');
+  }
 
   let claimed = 0;
   let completed = 0;
@@ -890,7 +894,9 @@ export async function flushSheetProjections(
 
     let rows: ClaimedRow[];
     try {
-      rows = await runDeadlineQuery(deadline, 'claim-sheet-projection', () => sql<ClaimedRow[]>`
+      rows = await runDeadlineQuery(deadline, 'claim-sheet-projection', () => input.scope ? sql<ClaimedRow[]>`
+        SELECT id,workspace_id,projection_key,spreadsheet_id,tab_name,row_number,payload,attempt_count,max_attempts
+        FROM claim_sheet_projection_rows(${input.worker_id},1,${leaseSeconds},${jsonbParam(sql,input.scope)})` : sql<ClaimedRow[]>`
         SELECT id, workspace_id, projection_key, spreadsheet_id, tab_name, row_number, payload, attempt_count, max_attempts
         FROM claim_sheet_projection_rows(${input.worker_id}, 1, ${leaseSeconds})
       `);
@@ -910,7 +916,7 @@ export async function flushSheetProjections(
       if(!pilotEligible)continue;
       const contactId=contactIdFromLeadProjectionKey(row.projection_key);
       if(!contactId || !await isPilotProjectionEffectAllowed(sql,{projectionRowId:row.id,workspaceId:row.workspace_id,contactId,spreadsheetId:row.spreadsheet_id,tabName:row.tab_name,rowNumber:row.row_number})) {
-        await quarantinePilotEffectQueue(sql,'projection');
+        if(!input.scope)await quarantinePilotEffectQueue(sql,'projection');
         continue;
       }
       // Network call strictly outside any transaction.

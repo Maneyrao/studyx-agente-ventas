@@ -1,3 +1,4 @@
+import { dispatchScopedWhatsAppFollowups } from '@/features/promotions/application/dispatch-scoped-whatsapp-followups';
 import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { dispatchDueCommercialFollowupsV1 } from '@/features/promotions/application/commercial-followup-service';
@@ -12,7 +13,7 @@ export async function GET(request: NextRequest) {
   }
   const traceId = request.headers.get('x-trace-id') ?? randomUUID();
   try {
-    const result = await dispatchDueCommercialFollowupsV1();
+    const result = process.env.STUDYX_WHATSAPP_DIRECT_ENABLED==='true' ? await dispatchScopedWhatsAppFollowups() : await dispatchDueCommercialFollowupsV1();
     logger.info({ event: 'cron.course_bonus_followups.completed', trace_id: traceId, ...result });
     return NextResponse.json(result);
   } catch (error) {

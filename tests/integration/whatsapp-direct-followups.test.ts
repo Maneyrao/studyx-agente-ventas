@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { GET as dispatchBonusCron } from '@/app/api/cron/course-bonus-followups/route';
+import { GET as dispatchBonusCron } from '@/app/api/cron/whatsapp-commercial-followups/route';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomInt, randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -147,8 +147,12 @@ run('owned direct WhatsApp scheduled followups',()=>{
     // These two synthetic overdue jobs are first even in a reused disposable DB.
     await db`UPDATE course_bonus_followups SET due_at=now()-interval '1 day' WHERE id IN (${mainId}::uuid,${foreignId}::uuid)`;
     vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', mainPolicy);
+    vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON',JSON.stringify({...main.scope,participantPhoneE164:'+'+main.sender,enabledAt:new Date(Date.now()-60000).toISOString(),blocks:['post_turn']}));
     vi.stubEnv('WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID', main.scope.wabaId);
     vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID', main.scope.phoneNumberId);
+    const [historical]=await db`INSERT INTO course_bonus_followups(offer_id,kind,due_at,status,idempotency_key,created_at,whatsapp_route)
+      SELECT offer_id,'price_objection_checkin',now()-interval '1 day','pending',${'historical-'+randomUUID()},now()-interval '1 day',whatsapp_route FROM course_bonus_followups WHERE id=${mainId}::uuid RETURNING id`;
+    fixtureFollowupIds.push(String(historical.id));
     const [before] = await db`SELECT to_jsonb(f) AS snapshot FROM course_bonus_followups f WHERE id=${foreignId}::uuid`;
     expect(before.snapshot).toMatchObject({status:'pending',attempt_count:0,schedule_attempt_count:0,claim_token:null,lease_until:null,provider_event_id:null,whatsapp_route:{owner:'botpress',revision:2}});
     const [due] = await db`SELECT count(*)::int AS count FROM course_bonus_followups WHERE id IN (${mainId}::uuid,${foreignId}::uuid) AND due_at<=now()`;
@@ -176,6 +180,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
       expect(response.status).toBe(200);
       const [after]=await db`SELECT to_jsonb(f) AS snapshot FROM course_bonus_followups f WHERE id=${foreignId}::uuid`;
       expect(after.snapshot).toEqual(before.snapshot);
+      expect((await db`SELECT status,attempt_count,schedule_attempt_count FROM course_bonus_followups WHERE id=${historical.id}::uuid`)[0]).toMatchObject({status:'pending',attempt_count:0,schedule_attempt_count:0});
       const [sent]=await db`SELECT status FROM course_bonus_followups WHERE id=${mainId}::uuid`;
       expect(sent.status).toBe('sent');
       expect(graphSends).toBe(1);

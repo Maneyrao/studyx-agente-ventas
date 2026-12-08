@@ -45,5 +45,17 @@ export function normalizeCapturedWhatsAppText(payload: unknown): {
     const value = referral?.[key];
     if (typeof value === 'string' && value.trim()) attribution[`meta_${key}`] = value.trim().slice(0, 512);
   }
+  const sourceUrl=referral?.source_url;
+  if(typeof sourceUrl==='string'&&sourceUrl.length<=8192){
+    try{
+      const url=new URL(sourceUrl);
+      if(['https:','http:'].includes(url.protocol)){
+        for(const key of ['utm_campaign','utm_content']){
+          const value=url.searchParams.get(key)?.trim();
+          if(value)attribution[`meta_${key}`]=value.slice(0,512);
+        }
+      }
+    }catch{/* Invalid campaign URLs do not invent attribution. */}
+  }
   return { phone: `+${from}`, text, replyToId, attribution };
 }

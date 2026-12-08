@@ -1,3 +1,4 @@
+import type { PostTurnMaintenanceScope } from './post-turn-maintenance-scope';
 import {
   EMBEDDING_EPOCH,
   generateDocumentEmbedding,
@@ -37,7 +38,7 @@ function backoffSeconds(attempt: number): number {
 }
 
 export async function runSelectedMemoryEmbeddingWorker(
-  input: { worker_id: string; limit?: number; lease_seconds?: number; deadline_ms?: number },
+  input: { worker_id: string; limit?: number; lease_seconds?: number; deadline_ms?: number;scope?:PostTurnMaintenanceScope },
   deps: Partial<SelectedMemoryEmbeddingWorkerDeps> = {},
 ): Promise<EmbeddingWorkerResult> {
   const sql = deps.sql ?? orchestratorSql;
@@ -61,7 +62,8 @@ export async function runSelectedMemoryEmbeddingWorker(
     }
     let rows: ClaimedMemory[];
     try {
-      rows = await runDeadlineQuery(deadline, 'claim-selected-memory', () => sql<ClaimedMemory[]>`
+      rows = await runDeadlineQuery(deadline, 'claim-selected-memory', () => input.scope ? sql<ClaimedMemory[]>`
+        SELECT memory_id,contact_id,value_text,attempts,max_attempts FROM claim_memory_embeddings(${input.worker_id},1,${leaseSeconds},${sql.json({...input.scope})})` : sql<ClaimedMemory[]>`
         SELECT memory_id, contact_id, value_text, attempts, max_attempts
         FROM claim_memory_embeddings(${input.worker_id}, 1, ${leaseSeconds})
       `);
