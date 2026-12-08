@@ -110,7 +110,7 @@ run('direct call continuation through the receipt handler', () => {
         'telegram_sandbox',${'voice-call:' + callId},'requested',${origin.turnId}::uuid,${db.json(context)},decode(${hashCallContext(context)},'hex'),'agent-b-v1',
         ${workspaceId}::uuid,null,null)`;
     vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope, participantPhoneE164: '+'+sender,
-      enabledAt: new Date(Date.now()-(['expired','no_ack_sent','no_ack_failed','uncertain_no_ack'].includes(mode) ? 600000 : 60000)).toISOString(), blocks: ['calls','receipts'] }));
+      enabledAt: new Date(Date.now()-(['expired','no_ack_sent','no_ack_failed','uncertain_no_ack'].includes(mode) ? 600000 : 60000)).toISOString(), blocks: ['calls'] }));
     const traceId = randomUUID();
     const committed = await commitAgentDecision({ turn_id: origin.turnId, trace_id: traceId, supports_multi_outbound: true,
       supports_send_fencing: true, transport_ownership: { scope, revision: 1 },
@@ -144,7 +144,7 @@ run('direct call continuation through the receipt handler', () => {
     if (mode === 'revoked') await db`UPDATE contact_channel_permissions SET consent_status='revoked' WHERE contact_id=${contact.contact_id}::uuid`;
     if (mode === 'expired' || mode.includes('no_ack')) await db`UPDATE call_sessions SET requested_at=now()-interval '4 minutes' WHERE id=${callId}::uuid`;
     if (mode === 'historical') vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope,
-      participantPhoneE164: '+'+sender, enabledAt: new Date(Date.now()+60000).toISOString(), blocks: ['calls','receipts'] }));
+      participantPhoneE164: '+'+sender, enabledAt: new Date(Date.now()+60000).toISOString(), blocks: ['calls'] }));
     if (['oki_pending','oki_classified','negative','destination_change'].includes(mode)) {
       await db`UPDATE inbound_batches SET state='completed',completed_at=now() WHERE id=(SELECT batch_id FROM messages WHERE id=${origin.turnId}::uuid)`;
       const laterId = 'wamid.'+randomUUID();

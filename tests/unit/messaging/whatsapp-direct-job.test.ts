@@ -13,6 +13,24 @@ function fixture() {
   return { ports, processors: createDirectWhatsAppProcessors(ports) };
 }
 describe('direct inbox orchestration boundary', () => {
+  it('starts capture typing before slow normalization and stops before replaying any outbound', async () => {
+    const { ports, processors }=fixture(),stop=vi.fn();
+    ports.typingCapture=vi.fn().mockResolvedValue(stop);
+    ports.typing=vi.fn();
+    vi.mocked(ports.confirmed).mockResolvedValue(confirmed);
+    await processors.processCapture(job);
+    expect(vi.mocked(ports.typingCapture).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.coalesce).mock.invocationCallOrder[0]!);
+    expect(stop.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.deliver).mock.invocationCallOrder[0]!);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(ports.typing).not.toHaveBeenCalled();
+  });
+  it('cancels capture typing when normalization fails without starting a model', async () => {
+    const {ports,processors}=fixture(),stop=vi.fn();
+    ports.typingCapture=vi.fn().mockResolvedValue(stop);
+    vi.mocked(ports.coalesce).mockRejectedValue(new Error('SYNTHETIC_NORMALIZATION_FAILURE'));
+    await expect(processors.processCapture(job)).rejects.toThrow('SYNTHETIC_NORMALIZATION_FAILURE');
+    expect(stop).toHaveBeenCalledTimes(1);expect(ports.run).not.toHaveBeenCalled();
+  });
   it('recovers a committed decision before claim or generation after a crash', async () => {
     const { ports, processors } = fixture(); vi.mocked(ports.confirmed).mockResolvedValue(confirmed);
     expect(await processors.processCapture(job)).toEqual({ outcome: 'done', decisionId: 'persisted' });

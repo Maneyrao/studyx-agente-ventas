@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
 
-export const stabilizationBlocks = ['calls', 'receipts', 'commerce', 'post_turn'] as const;
+export const stabilizationBlocks = ['calls', 'commerce', 'post_turn', 'media_recovery'] as const;
 export type StabilizationBlock = typeof stabilizationBlocks[number];
 const schema = z.object({
   workspaceId: z.string().uuid(),

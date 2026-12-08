@@ -10,12 +10,12 @@ import { commitAgentDecision } from '@/lib/services/decision.service';
 import { flushSheetProjections,enqueueLeadProjection,leadProjectionKey } from '@/lib/services/projection.service';
 import { runSelectedMemoryEmbeddingWorker } from '@/lib/services/selected-memory-embedding-worker.service';
 import { scheduleDirectPostTurnMaintenance } from '@/features/messaging/application/whatsapp-direct-post-turn';
-import { ConfirmedChannelError } from '@/features/messaging/ports/message-channel';
-import { sendAuthorizedWhatsAppParts } from '@/features/messaging/adapters/whatsapp-direct-delivery';
+import * as postTurn from '@/features/messaging/application/whatsapp-direct-post-turn';
+import { processCapture } from '@/features/messaging/application/run-whatsapp-direct-job';
 import type { PostTurnMaintenanceScope } from '@/lib/services/post-turn-maintenance-scope';
 const run=process.env.TEST_DATABASE_URL?describe:describe.skip;
 const db=process.env.TEST_DATABASE_URL?openLocalTestDatabase():null;
-afterAll(async()=>{await db?.end();await sql.end();});afterEach(()=>vi.unstubAllEnvs());
+afterAll(async()=>{await db?.end();await sql.end();});afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
 async function fixture(){
   const slug='post-turn-'+randomUUID(),sender='1512'+randomInt(100000000,999999999),enabledAt=new Date(Date.now()-1000).toISOString();
   const [workspace]=await db!`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Post-turn fixture') RETURNING id`;
@@ -64,16 +64,23 @@ run('direct post-turn scoped maintenance and attribution',()=>{
     const embed=vi.fn().mockResolvedValue(Array.from({length:768},(_,i)=>i===0?1:0));
     const flush=vi.fn().mockRejectedValue(new Error('simulated Sheets outage'));
     const deps={db:db!,schedule:(task:()=>Promise<void>)=>tasks.push(task),flush,embed:(input:Parameters<typeof runSelectedMemoryEmbeddingWorker>[0])=>runSelectedMemoryEmbeddingWorker(input,{sql:db!,embed})};
-    await scheduleDirectPostTurnMaintenance(f.job,{decisionId:f.committed.decision_id,traceId:f.traceId},deps);
+    const original=scheduleDirectPostTurnMaintenance;
+    const scheduled=vi.spyOn(postTurn,'scheduleDirectPostTurnMaintenance').mockImplementation((job,turn)=>original(job,turn,deps));
+    for(const [key,value]of Object.entries({AGENT_A_BRAIN_V1_ENABLED:'true',AGENT_A_BRAIN_V1_SHADOW:'false',
+      AGENT_A_PLANNERLESS_V2:'true',DEEPSEEK_API_KEY:'fixture',WHATSAPP_CLOUD_ACCESS_TOKEN:'fixture',
+      WHATSAPP_CLOUD_PHONE_NUMBER_ID:f.scope.phoneNumberId,WHATSAPP_CLOUD_GRAPH_API_VERSION:'v26.0'}))vi.stubEnv(key,value);
+    const transport=vi.fn<typeof fetch>(async()=>Response.json({error:{code:131026}},{status:400}));
+    vi.stubGlobal('fetch',transport);
+    try {
+    expect(await processCapture(f.job)).toMatchObject({outcome:'held',classification:'failed_final'});
+    expect(scheduled).toHaveBeenCalledOnce();
     expect(tasks).toHaveLength(1);expect(embed).not.toHaveBeenCalled();
-    const channel={provider:'whatsapp_cloud' as const,channel:'whatsapp' as const,integrationId:f.scope.wabaId+':'+f.scope.phoneNumberId,maxTextLength:4096,
-      sendText:vi.fn().mockRejectedValue(new ConfirmedChannelError('permanent','WHATSAPP_131026')),sendImage:vi.fn(),sendDocument:vi.fn()};
-    const delivery=(await sendAuthorizedWhatsAppParts({scope:f.scope,revision:1,traceId:f.traceId,parts:f.committed.outbounds.map(part=>({id:part.id,attempt:part.delivery_attempt}))},{db:db!,channel}))[0];
-    expect(delivery.reason).toBe('WHATSAPP_131026');expect(delivery.outcome).toBe('failed');
+    expect(transport).toHaveBeenCalledOnce();
     await tasks[0]();
     expect(flush).toHaveBeenCalledOnce();expect(embed).toHaveBeenCalledOnce();
     expect((await db!`SELECT embedding_state FROM selected_memories WHERE decision_id=${f.committed.decision_id}::uuid`)[0].embedding_state).toBe('ready');
     await tasks[0]();expect(embed).toHaveBeenCalledOnce();
+    } finally {scheduled.mockRestore();}
   });
   it('embeds only new memories from this exact source batch and never mutates an older exhausted job',async()=>{
     const f=await fixture();

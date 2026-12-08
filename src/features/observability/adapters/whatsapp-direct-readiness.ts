@@ -16,13 +16,18 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
       ('studyx_private.whatsapp_capture_ingestible(uuid,uuid,text,text)'),
       ('studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)'),
       ('studyx_private.whatsapp_reopen_batch_jobs(uuid)'),
-      ('public.assert_direct_bonus_acceptance_turn(uuid,uuid)')),
+      ('public.assert_direct_bonus_acceptance_turn(uuid,uuid)'),
+      ('public.claim_sheet_projection_rows(text,integer,integer,jsonb)'),
+      ('public.claim_memory_embeddings(text,integer,integer,jsonb)'),
+      ('studyx_private.whatsapp_defer_transient_media(uuid,text,text,bigint,jsonb)'),
+      ('studyx_private.whatsapp_deferred_media_current(uuid,uuid,text,text,bigint,jsonb)')),
     columns(schema_name,table_name,column_name) AS (VALUES
       ('public','inbound_batches','direct_recovery_feedback'),
       ('public','outbound_deliveries','physical_send_completed_at'),
       ('studyx_private','whatsapp_direct_attempts','receipt_applied_status'),
       ('studyx_private','whatsapp_inbox_jobs','failure_count'),
       ('studyx_private','whatsapp_inbox_jobs','settlement_kind'),
+      ('studyx_private','whatsapp_inbox_jobs','media_deferred_proof'),
       ('public','promotion_offers','pending_acceptance_turn_id'),
       ('public','promotion_offers','pending_acceptance_offer_version'),
       ('public','promotion_offers','pending_acceptance_scope'),
@@ -30,8 +35,11 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
     SELECT (to_regclass('studyx_private.whatsapp_inbox_jobs') IS NOT NULL
       AND to_regclass('studyx_private.whatsapp_direct_attempts') IS NOT NULL
       AND NOT EXISTS(SELECT 1 FROM functions WHERE to_regprocedure(signature) IS NULL)
-      AND NOT EXISTS(SELECT 1 FROM columns expected WHERE NOT EXISTS(SELECT 1 FROM information_schema.columns actual
-        WHERE actual.table_schema=expected.schema_name AND actual.table_name=expected.table_name AND actual.column_name=expected.column_name))) AS schema_ready,
+      AND NOT EXISTS(SELECT 1 FROM columns expected WHERE NOT EXISTS(SELECT 1 FROM pg_catalog.pg_attribute actual
+        JOIN pg_catalog.pg_class relation ON relation.oid=actual.attrelid
+        JOIN pg_catalog.pg_namespace namespace ON namespace.oid=relation.relnamespace
+        WHERE namespace.nspname=expected.schema_name AND relation.relname=expected.table_name
+          AND actual.attname=expected.column_name AND actual.attnum>0 AND NOT actual.attisdropped))) AS schema_ready,
     (current_user IN ('orchestrator_role','service_role')) AS application_role,
     (coalesce(has_schema_privilege(current_user,to_regnamespace('studyx_private'),'USAGE'),false)
       AND coalesce(has_table_privilege(current_user,to_regclass('studyx_private.whatsapp_webhook_inbox'),'SELECT'),false)

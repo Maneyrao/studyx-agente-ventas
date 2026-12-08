@@ -42,6 +42,8 @@ run('scoped direct operations without provider traffic',()=>{
   expect(report.checks.filter(c=>c.required&&!c.ready)).toEqual([]);expect(report.ready).toBe(true);expect(report).toMatchObject({owner:'meta',revision:1});
   expect(report.checks.find(c=>c.name==='direct_database_permissions')).toMatchObject({ready:true});
   const application=await db!.begin(async tx=>{await tx`SET LOCAL ROLE orchestrator_role`;return inspectWhatsAppDirectReadiness(tx);});
+  expect(application.ready).toBe(true);
+  expect(application.checks.find(c=>c.name==='direct_schema')).toMatchObject({ready:true});
   expect(application.checks.find(c=>c.name==='direct_database_permissions')).toMatchObject({ready:true});
   expect(application.checks.find(c=>c.name==='application_database_role')).toMatchObject({ready:true});
   expect(JSON.stringify(report)).not.toContain('synthetic-secret');
