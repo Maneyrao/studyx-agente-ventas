@@ -30,3 +30,18 @@ describe('WhatsApp preview input', () => {
       .toEqual({ held: 'MESSAGE_NOT_TEXT' });
   });
 });
+
+describe('signed interactive input',()=>{
+  it.each([
+    {type:'button',button:{text:'Quiero seguir por chat',payload:'call_now'}},
+    {type:'interactive',interactive:{type:'button_reply',button_reply:{title:'Quiero seguir por chat',id:'call_now'}}},
+    {type:'interactive',interactive:{type:'list_reply',list_reply:{title:'Quiero seguir por chat',id:'call_now',description:'Llámame ahora'}}},
+  ])('normalizes only the selected visible response with its quote',message=>{
+    expect(normalizeCapturedWhatsAppText({message:{...message,from:'12025550101',context:{id:'wamid.previous'}}})).toEqual({
+      phone:'+12025550101',text:'Quiero seguir por chat',replyToId:'wamid.previous',attribution:{},
+    });
+  });
+  it.each(['reaction','sticker','video','document','location'])('keeps %s isolated instead of reading its text-like metadata',type=>{
+    expect(normalizeCapturedWhatsAppText({message:{type,from:'12025550101',text:{body:'sí'},reaction:{emoji:'👍'},document:{filename:'Llámame ahora'}}})).toEqual({held:'MESSAGE_NOT_TEXT'});
+  });
+});

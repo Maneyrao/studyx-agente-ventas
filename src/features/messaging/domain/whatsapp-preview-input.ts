@@ -20,14 +20,20 @@ export function normalizeCapturedWhatsAppText(payload: unknown): {
   phone: string; text: string; replyToId: string | null; attribution: Record<string, string>;
 } | { held: 'MESSAGE_NOT_TEXT' | 'SENDER_PHONE_NOT_VERIFIED' | 'INVALID_TEXT' } {
   const message = record(record(payload)?.message);
-  if (message?.type !== 'text') return { held: 'MESSAGE_NOT_TEXT' };
+  if (!message || !['text', 'button', 'interactive'].includes(String(message.type))) return { held: 'MESSAGE_NOT_TEXT' };
   // This slice uses the sender proof, not a profile or a declared phone.
   // BSUID-only events remain in the inbox until there is a verified alias.
   const from = message.from;
   if (typeof from !== 'string' || !/^[1-9][0-9]{7,14}$/u.test(from) || from.startsWith('999')) {
     return { held: 'SENDER_PHONE_NOT_VERIFIED' };
   }
-  const text = record(message.text)?.body;
+  // Only the selected label is customer text. IDs, descriptions, headers and reactions never grant consent.
+  const interactive = record(message.interactive);
+  const text = message.type === 'text' ? record(message.text)?.body
+    : message.type === 'button' ? record(message.button)?.text
+    : interactive?.type === 'button_reply' ? record(interactive.button_reply)?.title
+    : interactive?.type === 'list_reply' ? record(interactive.list_reply)?.title
+    : undefined;
   if (typeof text !== 'string' || !text.trim() || text.length > 4096) return { held: 'INVALID_TEXT' };
   const contextId = record(message.context)?.id;
   const replyToId = typeof contextId === 'string' && contextId.length <= 512 && contextId.startsWith('wamid.')
