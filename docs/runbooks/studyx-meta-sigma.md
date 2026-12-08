@@ -48,13 +48,15 @@ Con un `payment_id` explícito el probe de Central valida el vínculo a la conve
   "phoneNumberId": "<identificador exacto del 4375>",
   "participantPhoneE164": "<E164 verificado del participante>",
   "enabledAt": "<instante ISO de apertura>",
-  "blocks": ["calls", "commerce", "post_turn"]
+  "blocks": ["calls", "commerce", "post_turn", "media_recovery"]
 }
 ```
 
 Los marcadores del ejemplo deben sustituirse por datos reales mediante el operador. Una operación anterior a `enabledAt` o posterior al reloj actual queda fuera. Registrar evidencia histórica sigue permitido; un recibo no es autorización genérica. Cada consumidor revalida su bloque, participante y operación exacta. No existe un bloque `receipts`: la evidencia siempre se registra y la autorización pertenece al efecto que quiera continuarla. La apertura no ejecuta el historial. `STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION`, opcional, permite detectar una revisión distinta de la esperada por el despliegue.
 
 En llamadas, la petición inmediata dura tres minutos antes del intento. El límite posterior a aceptación por el proveedor es otro estado. Una reserva nueva vencida, sin intento ni incertidumbre, puede cerrarse con motivo sin marcar. Las antiguas quedan fuera. `Así es` vale ante la pregunta vigente de disponibilidad; `oki` sólo conserva un acuerdo ya autorizado tras interpretación. Entrada nueva pendiente, negativa, aplazamiento o destino distinto impiden el despacho previo.
+
+El bloque `media_recovery` sólo atiende capturas nuevas posteriores a su apertura. Si un audio o imagen tuvo un fallo transitorio, sigue sin lote y no tiene lease, un texto/etiqueta seleccionada posterior válido del mismo remitente y línea puede crear una prueba durable exacta. El mismo trabajo queda listo una sola vez: al reanudar incorpora la marca de medio no interpretado y el caption original sin descargar ni interpretar el archivo. Una prueba existente no reinicia el backoff en cada barrido. El archivo y ambos ingresos se conservan; una caída entre sus incorporaciones se retoma de forma idempotente. Un caption STOP se atiende antes de cualquier medio. La apertura no revive audios anteriores ni convierte títulos, reacciones o IDs de botones en texto válido.
 
 ## Diagnóstico acotado y simulación de recuperación
 

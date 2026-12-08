@@ -1,3 +1,4 @@
+import { prepareTransientWhatsAppMediaRecovery } from './whatsapp-transient-media-recovery';
 import { loadWhatsAppPilotScope, matchesWhatsAppChannel } from '../domain/whatsapp-pilot-policy';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
@@ -38,6 +39,7 @@ export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs {
   }
   async claim(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | null> {
     const scope = await this.resolveScope();
+    await prepareTransientWhatsAppMediaRecovery(this.db,scope);
     const selector = this.selector(scope);
     type Claim = { capture_id: string; workspace_id: string; waba_id: string;
       phone_number_id: string; revision: number; kind: 'message' | 'status'; token: string; attempts: number; decision_id: string | null };

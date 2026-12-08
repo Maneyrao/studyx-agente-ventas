@@ -59,4 +59,25 @@ run('persisted signed media normalization into direct ingress',()=>{
     expect(next.normalized).toMatchObject({text:'No me llames, prefiero chat',replyToId:'wamid.previous'});
     expect(next.identity.contactId).toBe(failed.identity.contactId);expect(fetchImpl).toHaveBeenCalledTimes(1);
   }));
+  it.each(['audio','image'] as const)('keeps overlong %s unavailable instead of truncating away later instructions',kind=>fixture(async(db,scope,capture)=>{
+    const caption=kind==='image'?'No quiero llamadas. '+ 'x'.repeat(980):undefined;
+    const mime=kind==='image'?'image/png':'audio/ogg';
+    const bytes=kind==='image'?Buffer.concat([Buffer.from([137,80,78,71,13,10,26,10]),Buffer.from('image fixture')]):Buffer.from('OggS audio fixture');
+    const sha=createHash('sha256').update(bytes).digest('hex');
+    const id=await capture({type:kind,[kind]:{id:'789',mime_type:mime,sha256:sha,...(caption?{caption}:{})}});
+    const start='Sí, llamame ahora. ',end=' No, mejor no.',length=kind==='image'?4096:5000;
+    const interpreted=start+'y'.repeat(length-start.length-end.length)+end;
+    const fetchImpl=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({id:'789',mime_type:mime,file_size:bytes.length,sha256:sha,url:'https://lookaside.fbsbx.com/media'}))
+      .mockResolvedValueOnce(new Response(bytes,{headers:{'content-type':mime}}));
+    const proof=await normalizeDirectWhatsAppMediaCapture(scope,id,1,{db,fetchImpl,ports:{
+      verifyMediaIdentity:async()=>({id:'789',mime,sha256:sha}),analyzeImage:async()=>interpreted,transcribeAudio:async()=>interpreted,
+    }});
+    const expected=kind==='image'?caption+'\n[imagen_no_interpretada]':'[audio_no_transcrito]';
+    expect(proof?.text).toBe(expected);expect(proof!.text.length).toBeLessThanOrEqual(4096);
+    expect((await resolveDirectWhatsAppTarget(db,scope,id,1,proof!)).normalized.text).toBe(expected);
+    const next=await capture({type:'text',text:{body:'Mejor continuemos por escrito'}});
+    expect((await resolveDirectWhatsAppTarget(db,scope,next,1)).normalized.text).toBe('Mejor continuemos por escrito');
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+  }));
+
 });

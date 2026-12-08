@@ -1,3 +1,4 @@
+import { hasCurrentDeferredMediaProof } from './whatsapp-transient-media-recovery';
 import { isExplicitOptOut } from '@/lib/heuristics/opt-out';
 import { isPilotCaptureAllowed } from './postgres-whatsapp-pilot-policy';
 import { createHash } from 'node:crypto';
@@ -44,6 +45,12 @@ export async function normalizeDirectWhatsAppMediaCapture(scope:WhatsAppScope,ca
     const result=Object.freeze({captureId,scope:Object.freeze({...scope}),payloadHash:hash(capture.payload),text:withCaption(text),kind:'unsupported' as const});
     verified.add(result);return result;
   }
+  if(await hasCurrentDeferredMediaProof(db,scope,captureId,revision)) {
+    const kind=message.type as 'audio'|'image';
+    const unavailable=kind==='audio'?'[audio_no_transcrito]':'[imagen_no_interpretada]';
+    const result=Object.freeze({captureId,scope:Object.freeze({...scope}),payloadHash:hash(capture.payload),text:withCaption(unavailable),kind});
+    verified.add(result);return result;
+  }
   if(!await isPilotCaptureAllowed(db,scope,captureId,'media'))throw new Error('WHATSAPP_MEDIA_NOT_AUTHORIZED');
   const kind=message.type as 'audio'|'image', media=message[kind];
   const unavailable = kind === 'audio' ? '[audio_no_transcrito]' : '[imagen_no_interpretada]';
@@ -60,5 +67,9 @@ export async function normalizeDirectWhatsAppMediaCapture(scope:WhatsAppScope,ca
     text=unavailable;
   }
   remaining();
-  const result=Object.freeze({captureId,scope:Object.freeze({...scope}),payloadHash:hash(capture.payload),text:withCaption(text),kind});verified.add(result);return result;
+  // Never truncate a transcript: losing a trailing refusal can reverse its meaning.
+  // Keep the signed caption and an unavailable marker when the total cannot enter the canonical text contract.
+  const rendered=withCaption(text);
+  const result=Object.freeze({captureId,scope:Object.freeze({...scope}),payloadHash:hash(capture.payload),
+    text:rendered.length<=4096?rendered:withCaption(unavailable),kind});verified.add(result);return result;
 }
