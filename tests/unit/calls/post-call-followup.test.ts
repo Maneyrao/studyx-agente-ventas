@@ -170,6 +170,11 @@ describe('post-call followup verdicts (spec 007)', () => {
       .toMatchObject({ action: 'send', brief: { scenario: 'voicemail' }, reason: 'VOICEMAIL_OUTCOME' });
   });
 
+  it('keeps completed voicemail analysis authoritative when the terminal event says user_hangup', () => {
+    expect(decidePostCallFollowup({ status: 'completed', result: 'buzon_de_voz', endReason: 'user_hangup', ...base }))
+      .toMatchObject({ action: 'send', brief: { scenario: 'voicemail' }, reason: 'VOICEMAIL_OUTCOME' });
+  });
+
   it('offers retry or chat when the person ended the call without claiming a sale or payment', () => {
     expect(decidePostCallFollowup({ status: 'completed', result: 'corto_la_llamada', ...base })).toMatchObject({
       action: 'send',
@@ -318,6 +323,56 @@ describe('post-call followup delivery boundary', () => {
     });
     expect(result.revoked).toBe(1);
     expect(attempts).toBe(0);
+  });
+
+  it('skips a post-call draft when Agent A resumes the chat during composition', async () => {
+    const store = storeFor({});
+    let resumed = false;
+    let attempts = 0;
+    store.revalidateFollowup = async () => ({ do_not_contact: false, conversation_resumed: resumed });
+    const result = await runPostCallFollowup({ trace_id: 'trace-chat-resumed' }, {
+      store,
+      composeFollowup: async () => { resumed = true; return composeFollowup(); },
+      sendOutbound: async () => { attempts += 1; throw new Error('STALE_FOLLOWUP_SEND'); },
+    });
+    expect(result).toMatchObject({ skipped: 1, sent: 0, failed: 0 });
+    expect(result.findings).toContainEqual({
+      call_id: '00000000-0000-4000-8000-000000000001', action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED',
+    });
+    expect(attempts).toBe(0);
+    expect(store.completed).toEqual([]);
+  });
+
+  it('keeps DNC ahead of a resumed conversation at the final boundary', async () => {
+    const store = storeFor({});
+    let checks = 0;
+    store.revalidateFollowup = async () => ({ do_not_contact: ++checks === 2, conversation_resumed: checks === 2 });
+    const result = await runPostCallFollowup({ trace_id: 'trace-resumed-dnc' }, {
+      store,
+      composeFollowup,
+      sendOutbound: async () => { throw new Error('DNC_SEND'); },
+    });
+    expect(result).toMatchObject({ revoked: 1, skipped: 0, sent: 0, failed: 0 });
+  });
+
+  it('honors a DNC committed during sender work at its final provider boundary', async () => {
+    const store = storeFor({});
+    let checks = 0;
+    let providerAttempts = 0;
+    store.revalidateFollowup = async () => ({ do_not_contact: ++checks >= 3 });
+    const result = await runPostCallFollowup({ trace_id: 'trace-provider-boundary-dnc' }, {
+      store, composeFollowup,
+      sendOutbound: async input => {
+        if (await input.beforeSend?.() === false) return {
+          outcome: 'rejected_by_policy', channel: 'telegram', providerMessageId: null, deliveryId: '1', reason: 'OUTBOUND_SUPERSEDED',
+        };
+        providerAttempts += 1;
+        throw new Error('DNC_PROVIDER_SEND');
+      },
+    });
+    expect(checks).toBe(3);
+    expect(result).toMatchObject({ revoked: 1, skipped: 0, sent: 0, failed: 0 });
+    expect(providerAttempts).toBe(0);
   });
 
   it.each([false, true])('authorizes the same canonical offering fact for a fresh or cached Agent A narrative (cached=%s)', async (cached) => {

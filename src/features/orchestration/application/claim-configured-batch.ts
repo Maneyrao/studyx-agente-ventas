@@ -44,7 +44,7 @@ function businessContextLoader(workspaceSlug: string) {
 }
 
 /** The HTTP and direct transports claim with the identical configured business context. */
-export async function claimConfiguredBatch(input: { batch_id: string; trace_id: string; claimed_by: string }) {
+export async function claimConfiguredBatch(input: { batch_id: string; trace_id: string; claimed_by: string }, onClaimed?: () => Promise<void>) {
   const { batch_id } = input;
   const workspaceSlug = loadAgentACommercialConfig().workspaceSlug;
     const brainConfig = loadAgentABrainConfig();
@@ -61,6 +61,7 @@ export async function claimConfiguredBatch(input: { batch_id: string; trace_id: 
       { batch_id, claimed_by: input.claimed_by, trace_id: input.trace_id },
       {
         store: orchestrationStore,
+        onClaimed,
         contactProfileContext: loadContactProfileContextV1,
         ...(chatFollowupsEnabled() ? { chatFollowup: async (turn) => {
           const [{ loadChatFollowupCapability }, { sql }] = await Promise.all([

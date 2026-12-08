@@ -1,0 +1,491 @@
+{
+  "schema_version": 1,
+  "source_commit": "15b79f31b12dbf3c3e9c40825c2a599c4e851237",
+  "prompt_version": "studyx-agent-a-canonical-v128",
+  "brain_version": "studyx-agent-a-brain-v219",
+  "model": "deepseek-v4-flash",
+  "mode": "live",
+  "maximum_provider_requests": 8,
+  "planner_enabled": false,
+  "resolver_effects": "not_executed",
+  "provider_url_allowlist": [
+    "https://api.deepseek.com/responses"
+  ],
+  "raw_evidence_file": "personality-replay-live.json.gz",
+  "raw_evidence_sha256": "77fd1ce6f339e2082bc29e978a5b5db526bc5c82350f6ea419a582760cf2839c",
+  "results": [
+    {
+      "id": "baseline-discovery-work-usa",
+      "version": "baseline-v218-v127",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "browse_catalog",
+          "secondary_moves": [],
+          "vetoes": [],
+          "confidence": 0.62
+        },
+        "response": {
+          "messages": [
+            "Hola, soy Emma, asesora de Studyx. Qué bueno que quieres trabajar por tu cuenta, y empezar en USA recién llegando tiene mucho mérito.",
+            "Para orientarte bien: qué te gustaría aprender a hacer, algo más de oficios o reparaciones, de diseño, o más de redes y ventas?"
+          ],
+          "call_offer": null
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "study_goal",
+            "key": "work_independently",
+            "value": "quiere trabajar por su cuenta",
+            "source_quote": "trabajar por mi cuenta",
+            "confidence": 0.9
+          },
+          {
+            "type": "study_context",
+            "key": "recently_moved_usa",
+            "value": "se mudó hace poco a USA",
+            "source_quote": "me mudé hace poco a USA",
+            "confidence": 0.9
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "descubrimiento inicial",
+          "customer_now": "cuenta que quiere trabajar por su cuenta y que se mudó hace poco a USA, sin decir aún qué área le interesa",
+          "already_said": "primer contacto, no hay historial previo",
+          "customer_goal": "trabajar por su cuenta en USA",
+          "next_step": "discover"
+        }
+      },
+      "local_rejection_codes": [],
+      "model_requests": 1,
+      "dry_run_stub": false
+    },
+    {
+      "id": "baseline-recommendation-indecision",
+      "version": "baseline-v218-v127",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "browse_catalog",
+          "secondary_moves": [],
+          "vetoes": [],
+          "confidence": 0.72
+        },
+        "response": {
+          "messages": [
+            "Tranquilo, eso pasa cuando hay varias opciones. Si tu idea es trabajar por tu cuenta, yo empezaría por Publicidad en Redes Sociales: es de lo que más se pide hoy en negocios que necesitan vender por Instagram y Facebook, y te da una base directa para manejar campañas de otros negocios."
+          ],
+          "call_offer": "Te gustaría que te llame para ver con calma cuál de las áreas encaja mejor con lo que quieres lograr?"
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [
+          {
+            "offering_code": "publicidad-en-redes-sociales",
+            "role": "alternative"
+          }
+        ],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [
+          "offering:publicidad-en-redes-sociales:name:v1",
+          "area:marketing:name:v1"
+        ],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "study_goal",
+            "key": "business_goal",
+            "value": "trabajar por mi cuenta",
+            "source_quote": "trabajar por mi cuenta",
+            "confidence": 0.9
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "exploración con indecisión",
+          "customer_now": "No sabe qué área elegir y pide una recomendación.",
+          "already_said": "Se presentó el objetivo de trabajar por su cuenta; pregunté qué área le llama la atención y quedó sin responder.",
+          "customer_goal": "Aprender algo que le permita trabajar por su cuenta.",
+          "next_step": "value"
+        }
+      },
+      "local_rejection_codes": [],
+      "model_requests": 1,
+      "dry_run_stub": false
+    },
+    {
+      "id": "candidate-discovery-work-usa",
+      "version": "candidate-v219",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "unknown",
+          "secondary_moves": [],
+          "vetoes": [],
+          "confidence": 0.55
+        },
+        "response": {
+          "messages": [
+            "Hola, soy Emma, asesora de Studyx. Trabajar por tu cuenta y recién instalado en USA es una buena combinación para formarte en algo con salida rápida.",
+            "Para orientarte bien, qué te gustaría aprender o en qué área te ves trabajando: algo de diseño, de marketing digital o un oficio como electricidad?"
+          ],
+          "call_offer": null
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "study_goal",
+            "key": "work_independently",
+            "value": "quiere trabajar por su cuenta",
+            "source_quote": "trabajar por mi cuenta",
+            "confidence": 0.85
+          },
+          {
+            "type": "study_context",
+            "key": "recently_moved_to_usa",
+            "value": "se mudó hace poco a USA",
+            "source_quote": "me mudé hace poco a USA",
+            "confidence": 0.9
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "descubrimiento inicial",
+          "customer_now": "Cuenta que quiere trabajar por su cuenta y que se mudó hace poco a USA; aún no dice qué área le interesa.",
+          "already_said": "Primer contacto; no hay intervenciones previas mías ni preguntas pendientes.",
+          "customer_goal": "Formarse para trabajar de forma independiente en USA.",
+          "next_step": "discover"
+        }
+      },
+      "local_rejection_codes": [],
+      "model_requests": 1,
+      "dry_run_stub": false
+    },
+    {
+      "id": "candidate-recommendation-indecision",
+      "version": "candidate-v219",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "browse_catalog",
+          "secondary_moves": [],
+          "vetoes": [],
+          "confidence": 0.82
+        },
+        "response": {
+          "messages": [
+            "Si tu idea es trabajar por tu cuenta, yo empezaría por Publicidad en Redes Sociales: es de lo que más se pide hoy en negocios que necesitan vender por Instagram y Facebook, y te da una base directa para manejar campañas de otros negocios.",
+            "Con eso podrías ofrecer un servicio concreto a emprendedores y locales que quieren vender más por redes. Te suena ese camino?"
+          ],
+          "call_offer": null
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [
+          {
+            "offering_code": "publicidad-en-redes-sociales",
+            "role": "alternative"
+          }
+        ],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [
+          "offering:publicidad-en-redes-sociales:name:v1"
+        ],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "study_goal",
+            "key": "work_for_self",
+            "value": "trabajar por mi cuenta",
+            "source_quote": "Me interesa aprender algo para trabajar por mi cuenta.",
+            "confidence": 0.9
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "exploración con recomendación",
+          "customer_now": "No sabe qué curso elegir y pide una recomendación.",
+          "already_said": "Se preguntó qué área le llama la atención; quedó sin responder y el cliente pide recomendación.",
+          "customer_goal": "Aprender algo para trabajar por su cuenta.",
+          "next_step": "value"
+        }
+      },
+      "local_rejection_codes": [],
+      "model_requests": 1,
+      "dry_run_stub": false
+    },
+    {
+      "id": "candidate-selected-course",
+      "version": "candidate-v219",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "select_course",
+          "secondary_moves": [
+            "ask_payment_options"
+          ],
+          "vetoes": [],
+          "course_reference": "publicidad-en-redes-sociales",
+          "confidence": 0.95
+        },
+        "response": {
+          "messages": [
+            "Publicidad en Redes Sociales cuesta USD 360 en total, y lo puedes pagar de tres formas: 12 cuotas de USD 30, 6 cuotas de USD 60 o un pago único de USD 360.",
+            "Te sirve para aprender a armar campañas que atraigan clientes a tu emprendimiento en Instagram y Facebook. Te queda cómodo empezar con la cuota de USD 30 al mes?"
+          ],
+          "call_offer": null
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [
+          {
+            "offering_code": "publicidad-en-redes-sociales",
+            "role": "paid"
+          }
+        ],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [
+          "offering:publicidad-en-redes-sociales:name:v1",
+          "payment:publicidad-en-redes-sociales:monthly_12:label:v1",
+          "payment:publicidad-en-redes-sociales:monthly_6:label:v1",
+          "payment:publicidad-en-redes-sociales:one_time:label:v1"
+        ],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "study_goal",
+            "key": "conseguir_clientes_emprendimiento",
+            "value": "conseguir clientes para su emprendimiento",
+            "source_quote": "Quiero aprender a conseguir clientes para mi emprendimiento.",
+            "confidence": 0.9
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "curso elegido, precio presentado",
+          "customer_now": "confirma que quiere Publicidad en Redes Sociales y pregunta el precio",
+          "already_said": "ya se recomendó el curso; el precio y los planes no se habían presentado",
+          "customer_goal": "conseguir clientes para su emprendimiento",
+          "next_step": "value"
+        }
+      },
+      "local_rejection_codes": [],
+      "model_requests": 1,
+      "dry_run_stub": false
+    },
+    {
+      "id": "candidate-proactive-opening",
+      "version": "candidate-v219",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "browse_catalog",
+          "secondary_moves": [],
+          "vetoes": [],
+          "area_reference": "diseno",
+          "confidence": 0.82
+        },
+        "response": {
+          "messages": [
+            "Diseño Gráfico es el que mejor encaja con eso: aprendes a manejar las herramientas y el criterio visual para crear piezas que después puedes ofrecer como servicio a negocios o marcas.",
+            "Te sirve para ofrecerlo por tu cuenta o prefieres apuntar a trabajar dentro de una empresa o agencia?"
+          ],
+          "call_offer": null
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [
+          {
+            "offering_code": "diseno-grafico",
+            "role": "alternative"
+          }
+        ],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [
+          "offering:diseno-grafico:name:v1",
+          "area:diseno:name:v1"
+        ],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "study_goal",
+            "key": "goal",
+            "value": "aprender diseño para ofrecerlo por su cuenta",
+            "source_quote": "Quiero aprender diseño para ofrecerlo por mi cuenta.",
+            "confidence": 0.9
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "exploración de área",
+          "customer_now": "quiere aprender diseño para trabajar por su cuenta",
+          "already_said": "ya me presenté y pregunté qué quería aprender; ahora respondió con el área y su objetivo",
+          "customer_goal": "ofrecer servicios de diseño de forma independiente",
+          "next_step": "value"
+        }
+      },
+      "local_rejection_codes": [
+        "FACT_VALUE_MISMATCH:course_logistics",
+        "FACT_VALUE_MISMATCH:course_logistics.live_classes",
+        "FACT_VALUE_MISMATCH:course_logistics.self_paced"
+      ],
+      "model_requests": 1,
+      "dry_run_stub": false
+    },
+    {
+      "id": "candidate-persistent-doubt",
+      "version": "candidate-v219",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "defer_payment",
+          "secondary_moves": [],
+          "vetoes": [],
+          "confidence": 0.72
+        },
+        "response": {
+          "messages": [
+            "Es normal que dé desconfianza pagar online, sobre todo la primera vez. El pago se procesa con Stripe, una pasarela segura que usan miles de negocios, y tus datos de tarjeta no pasan por nosotros.",
+            "Si te sirve, podemos hablar unos minutos y te explico con calma cómo funciona el pago y cómo encaja el curso con tu emprendimiento, sin compromiso."
+          ],
+          "call_offer": "Te parece si te llamo brevemente y lo vemos juntas?"
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [
+          {
+            "offering_code": "publicidad-en-redes-sociales",
+            "role": "paid"
+          }
+        ],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [
+          "offering:publicidad-en-redes-sociales:name:v1"
+        ],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "objection",
+            "key": "payment_trust_doubt",
+            "value": "duda con pagar online",
+            "source_quote": "me da dudas pagar online",
+            "confidence": 0.85
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "objeción de confianza en el pago",
+          "customer_now": "Le genera desconfianza pagar online y aún no está segura de inscribirse.",
+          "already_said": "Ya se explicó que el pago se procesa con Stripe; el curso Publicidad en Redes Sociales está identificado y su objetivo es su emprendimiento.",
+          "customer_goal": "Aprender publicidad para su emprendimiento.",
+          "next_step": "objection"
+        }
+      },
+      "local_rejection_codes": [],
+      "model_requests": 1,
+      "dry_run_stub": false
+    },
+    {
+      "id": "candidate-postcall-chat-checkout",
+      "version": "candidate-v219",
+      "effective_proposal": {
+        "schema_version": 1,
+        "move": {
+          "schema_version": 1,
+          "move": "ask_payment_options",
+          "secondary_moves": [
+            "continue_by_chat"
+          ],
+          "vetoes": [],
+          "confidence": 0.9
+        },
+        "response": {
+          "messages": [
+            "Perfecto, seguimos por aquí. Para Publicidad en Redes Sociales el total es USD 360 y lo puedes pagar de tres formas: 12 cuotas de USD 30, 6 cuotas de USD 60 o un pago único de USD 360.",
+            "Cuál te acomoda más?"
+          ],
+          "call_offer": null
+        },
+        "proposed_action": {
+          "type": "none"
+        },
+        "course_mentions": [
+          {
+            "offering_code": "publicidad-en-redes-sociales",
+            "role": "paid"
+          }
+        ],
+        "confirmed_phone": null,
+        "profile_updates": [],
+        "profile_requests": [],
+        "used_fact_ids": [
+          "offering:publicidad-en-redes-sociales:name:v1",
+          "payment:publicidad-en-redes-sociales:monthly_12:label:v1",
+          "payment:publicidad-en-redes-sociales:monthly_6:label:v1",
+          "payment:publicidad-en-redes-sociales:one_time:label:v1"
+        ],
+        "used_memory_ids": [],
+        "repair_of": null,
+        "memory_candidates": [
+          {
+            "type": "contact_preference",
+            "key": "channel_preference",
+            "value": "chat",
+            "source_quote": "Mejor seguimos por acá",
+            "confidence": 0.9
+          }
+        ],
+        "turn_reasoning": {
+          "phase": "checkout",
+          "customer_now": "Prefiere seguir por chat y pregunta cómo pagar.",
+          "already_said": "La llamada llegó al buzón de voz; se ofreció seguir por chat. No se han presentado precios ni planes aún.",
+          "customer_goal": "Promocionar su negocio con el curso de Publicidad en Redes Sociales.",
+          "next_step": "checkout"
+        }
+      },
+      "local_rejection_codes": [],
+      "model_requests": 1,
+      "dry_run_stub": false
+    }
+  ]
+}

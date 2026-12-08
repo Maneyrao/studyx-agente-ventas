@@ -1569,11 +1569,11 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
-  it('dispatches after a later natural reply confirms availability', async () => {
+  it.each(['Sí, llamame', 'sii dale'])('dispatches after a later natural reply confirms availability: %s', async (text) => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: ['Sí, llamame'],
+      current_customer_messages: [text],
       proposal: proposal({
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.98,
@@ -1598,7 +1598,7 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
-  it.each(['no', 'no, mejor no', 'ahora no', 'por ahora no', 'prefiero que no'])(
+  it.each(['no', 'no, mejor no', 'ahora no', 'por ahora no', 'prefiero que no', 'sí, pero ahora no', 'sii dale pero ahora no', 'sí pero ahora no puedo'])(
     'does not dispatch when a later message in the availability burst says %s',
     async (refusal) => {
       const rejected = prepareAgentTurnV2({

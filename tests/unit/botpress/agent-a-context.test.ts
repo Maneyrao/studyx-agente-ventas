@@ -381,11 +381,11 @@ describe('buildAgentAContextV1', () => {
     });
   });
 
-  it('authorizes dispatch when availability is confirmed after the checkpoint', () => {
+  it.each(['Sí, ahora puedo atender', 'sii dale'])('authorizes dispatch after the checkpoint with current availability: %s', (text) => {
     const claimed = claimedTurn();
     claimed.context.batch_messages[0] = {
       ...claimed.context.batch_messages[0]!,
-      content: 'Sí, ahora puedo atender',
+      content: text,
     };
     claimed.conversation_state_v1 = {
       ...claimed.conversation_state_v1!,
@@ -2530,10 +2530,10 @@ it('does not authorize an immediate call when email is missing', () => {
   expect(context.capabilities.required_contact_fields?.call).toEqual(['correo']);
 });
 
-it('does not treat acceptance of an open offer as the later availability confirmation', () => {
+it.each(['dale de una', 'sii dale'])('does not treat acceptance of an open offer as the later availability confirmation: %s', (text) => {
   const claimed = claimedTurn();
   claimed.context.batch_messages[0] = {
-    ...claimed.context.batch_messages[0]!, content: 'dale de una',
+    ...claimed.context.batch_messages[0]!, content: text,
   };
   claimed.contact_intake_missing = [];
   (claimed as unknown as Record<string, unknown>).call_intake_readiness = {

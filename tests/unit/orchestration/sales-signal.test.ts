@@ -7,6 +7,20 @@ import {
 } from '@/features/orchestration/domain/sales-signal';
 
 describe('classifyDeterministicSalesSignal', () => {
+  it.each(['sii dale', 'SÍÍÍ, DALEEE!', 'bueno sii daleee'])(
+    'normalizes emphasis in every token of an exact short acceptance: %s', (text) => {
+      expect(classifyDeterministicSalesSignal(text, { pendingCallReply: true }))
+        .toEqual({ type: 'call_acceptance' });
+    },
+  );
+
+  it.each(['sii dale, cuéntame más', 'si fuera posible', 'dale si cuesta menos'])(
+    'keeps qualified or longer affirmations outside the bounded acceptance: %s', (text) => {
+      expect(classifyDeterministicSalesSignal(text, { pendingCallReply: true }))
+        .toEqual({ type: 'model_required' });
+    },
+  );
+
   it('recognizes a split-key call confirmation only while availability is pending', () => {
     expect(classifyDeterministicSalesSignal('si llamam e')).toEqual({ type: 'model_required' });
     expect(classifyDeterministicSalesSignal('si llamam e', { pendingCallReply: true }))
@@ -176,7 +190,7 @@ describe('classifyBatchSalesSignal', () => {
     });
   });
 
-  it.each(['no', 'no, mejor no', 'ahora no', 'por ahora no', 'prefiero que no'])(
+  it.each(['no', 'no, mejor no', 'ahora no', 'por ahora no', 'prefiero que no', 'sí, pero ahora no', 'sii dale pero ahora no', 'sí pero ahora no puedo', 'sii pero ahora no', 'sí pero por ahora no'])(
     'lets a trailing short refusal (%s) revoke a prior acceptance and retains its evidence index',
     (refusal) => {
       expect(classifyBatchSalesSignalWithIndex(

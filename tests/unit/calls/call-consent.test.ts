@@ -23,6 +23,24 @@ function offerAgedMinutes(minutes: number) {
 }
 
 describe('evaluateVoiceConsent', () => {
+  it('authorizes an emphatic availability reply from its original message only with a live offer', () => {
+    expect(evaluateVoiceConsent({ texts: ['sii dale', 'gracias'], now: NOW, openOffer: offerAgedMinutes(1) }))
+      .toEqual({ allowed: true, mode: 'accepted_offer', offeredByDecisionId: OFFER_DECISION_ID, sourceIndex: 0 });
+    expect(evaluateVoiceConsent({ texts: ['sii dale'], now: NOW, openOffer: null }))
+      .toEqual({ allowed: false, code: 'CALL_OFFER_MISSING' });
+    expect(evaluateVoiceConsent({ texts: ['sii dale'], now: NOW, openOffer: offerAgedMinutes(16) }))
+      .toEqual({ allowed: false, code: 'CALL_OFFER_EXPIRED' });
+  });
+
+  it.each([
+    ['sí', 'sí, pero ahora no'],
+    ['llámame ahora', 'ahora no'],
+    ['sii dale', 'prefiero chat'],
+  ])('does not revive prior consent when the current burst ends with a refusal: %j', (...texts) => {
+    expect(evaluateVoiceConsent({ texts, now: NOW, openOffer: offerAgedMinutes(1) }))
+      .toEqual({ allowed: false, code: 'CALL_EXPLICITLY_DECLINED' });
+  });
+
   it('allows a direct request on its own, without any offer', () => {
     expect(
       evaluateVoiceConsent({ texts: ['Llamame ahora'], now: NOW, openOffer: null }),

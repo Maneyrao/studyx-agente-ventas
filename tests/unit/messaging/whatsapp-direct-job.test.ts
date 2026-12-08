@@ -36,15 +36,33 @@ describe('direct inbox orchestration boundary', () => {
       expect(await processors.processCapture(job)).toEqual({ outcome: 'held' }); expect(ports.run).not.toHaveBeenCalled();
     }
   });
-  it('starts typing before media work and cleans up on errors and early returns', async () => {
+  it('signals only after winning the claim and stops before delivery, including failures', async () => {
     for (const fail of [false, true]) {
       const { ports, processors } = fixture(); const stop = vi.fn();
       ports.typing = vi.fn().mockResolvedValue(stop);
-      if (fail) vi.mocked(ports.coalesce).mockRejectedValueOnce(new Error('media failed'));
-      if (fail) await expect(processors.processCapture(job)).rejects.toThrow('media failed');
-      else await processors.processCapture(job);
-      expect(vi.mocked(ports.typing).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.coalesce).mock.invocationCallOrder[0]!);
+      vi.mocked(ports.claim).mockImplementation(async (_, __, onClaimed) => {
+        expect(ports.typing).not.toHaveBeenCalled();
+        await onClaimed();
+        return { outcome: 'claimed' } as ClaimedTurn;
+      });
+      if (fail) vi.mocked(ports.run).mockRejectedValueOnce(new Error('generation failed'));
+      if (fail) await expect(processors.processCapture(job)).rejects.toThrow('generation failed');
+      else {
+        await processors.processCapture(job);
+        expect(stop.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.deliver).mock.invocationCallOrder[0]!);
+      }
+      expect(ports.typing).toHaveBeenCalledWith(job, 'batch');
       expect(stop).toHaveBeenCalledTimes(1);
+    }
+  });
+  it('does not restart typing on a wait, completed sibling or delivery retry', async () => {
+    for (const outcome of ['waiting', 'completed', 'retry']) {
+      const { ports, processors } = fixture();
+      ports.typing = vi.fn();
+      if (outcome === 'retry') vi.mocked(ports.confirmed).mockResolvedValue(confirmed);
+      else vi.mocked(ports.claim).mockResolvedValue({ outcome });
+      await processors.processCapture(job);
+      expect(ports.typing).not.toHaveBeenCalled();
     }
   });
   it('waits for a grouped window without generating', async () => {

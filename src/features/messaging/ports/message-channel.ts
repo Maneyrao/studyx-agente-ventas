@@ -106,5 +106,5 @@ export interface SendMediaInput {
 export interface WhatsAppMediaChannel extends MessageChannel {
   sendDocument(input: SendMediaInput): Promise<SendTextResult>;
   sendImage(input: SendMediaInput): Promise<SendTextResult>;
-  signalTyping(inboundMessageId: string): Promise<void>;
+  signalTyping(inboundMessageId: string, signal?: AbortSignal): Promise<void>;
 }

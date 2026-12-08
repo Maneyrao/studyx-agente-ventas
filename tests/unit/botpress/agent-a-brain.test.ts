@@ -119,16 +119,18 @@ describe('Agent A Brain V1', () => {
     expect(body.input).not.toContain('Dudas persistentes');
   });
 
-  it.each([true, false])('respects proactive invitation permission in the DeepSeek request (%s)', async allowed => {
+  it.each([true, false])('carries invitation permission as data without a second commercial instruction (%s)', async allowed => {
     const current = context();
     current.capabilities.may_offer_call = allowed;
-    const fetcher = vi.fn(async (_url: string, _request: RequestInit) =>
+    const fetcher = vi.fn<(url: string, request: RequestInit) => Promise<Response>>(async () =>
       providerResponse(200, responsesSuccessBody(proposal())));
     vi.stubGlobal('fetch', fetcher);
     await generateDeepSeekAgentATurnProposalV1({ context: current, apiKey: 'fixture', signal: new AbortController().signal });
-    const { input } = JSON.parse(String(fetcher.mock.calls[0][1].body));
-    expect(input.includes('Dudas persistentes')).toBe(allowed);
-    expect(input.includes('No hagas una invitación proactiva')).toBe(!allowed);
+    const { input, instructions } = JSON.parse(String(fetcher.mock.calls[0][1].body));
+    expect(input).not.toContain('Dudas persistentes');
+    expect(input).not.toContain('No hagas una invitación proactiva');
+    const encoded = instructions.split('<authorized_context>')[1].split('</authorized_context>')[0];
+    expect(JSON.parse(encoded).capabilities.may_offer_call).toBe(allowed);
   });
   it('preserves explicit course roles through parser and both wire schemas without inferring legacy roles',()=>{
     const mentions=[{offering_code:'redes-informaticas',role:'paid'}];
@@ -937,10 +939,10 @@ describe('Agent A Brain V1', () => {
 
   it('leaves the timing of an optional call invitation to the conversational model', () => {
     expect(buildAgentABrainInstructionsV1(context())).toContain(
-      'Por iniciativa propia, ofrécela con una razón concreta y breve',
+      'Por iniciativa propia, ofrécela con una razón concreta',
     );
     expect(buildAgentABrainInstructionsV1(context())).toContain(
-      'Nunca la ofrezcas antes de entender qué busca',
+      'Una invitación proactiva requiere que ya entiendas qué busca el cliente',
     );
   });
 

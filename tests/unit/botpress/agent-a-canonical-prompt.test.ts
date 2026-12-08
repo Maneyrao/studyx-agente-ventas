@@ -15,34 +15,21 @@ const TECHNICAL_ANNEX = `## Anexo técnico
 - Ante el rechazo de una bonificación se quita sólo el curso nuevo y se conservan los ya entregados.
 - El motivo de la bonificación (\`motive.quote\`) debe ser literal en el mensaje entrante actual; una objeción registrada en un turno anterior no la habilita.
 - Los temarios y el texto del certificado llegan al modelo como datos autorizados mediante \`fact_id\`.
+- Toda la invitación a llamada, incluido su motivo y su pregunta, va en \`response.call_offer\`. \`response.messages\` responde la consulta sin anticipar ni reformular esa invitación. Usa ese campo sólo cuando el permiso y las oportunidades de Llamadas lo permitan; una invitación no ejecuta una llamada.
 `;
 
 describe('Agent A canonical sales prompt authority', () => {
-  it('changes only the owner-approved call and chat follow-up section and appends the permitted technical adaptations', () => {
-    // Authority: AGENTS.md, “Autoridad única”, “Adaptaciones técnicas permitidas”
-    // and the owner decisions on calls (2026-12-02) and scheduled WhatsApp follow-up (2026-12-03).
+  it('uses the owner-approved behavior literally with the permitted technical annex', () => {
     const authority = readFileSync(AUTHORITY_PATH, 'utf8');
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
-
     const [behavior, annex] = prompt.split('\n## Anexo técnico\n');
-    const authorityCallStart = authority.indexOf('## Llamadas');
-    const authorityCallEnd = authority.indexOf('## Plan, datos y pago');
-    const behaviorCallStart = behavior.indexOf('## Llamadas');
-    const behaviorCallEnd = behavior.indexOf('## Plan, datos y pago');
-    expect(authorityCallStart).toBeGreaterThan(-1);
-    expect(authorityCallEnd).toBeGreaterThan(authorityCallStart);
-    expect(behaviorCallStart).toBeGreaterThan(-1);
-    expect(behaviorCallEnd).toBeGreaterThan(behaviorCallStart);
-    expect(behavior.slice(0, behaviorCallStart)).toBe(authority.slice(0, authorityCallStart));
-    expect(behavior.slice(behaviorCallEnd)).toBe(authority.slice(authorityCallEnd));
-    expect(behavior.slice(behaviorCallStart, behaviorCallEnd)).toContain(
-      'Un «llámame» sin esa inmediatez todavía requiere preguntar si puede atender ahora.',
-    );
+    expect(behavior).toBe(authority);
+    expect(behavior).toContain('Un «llámame» sin esa inmediatez todavía requiere preguntar si puede atender ahora.');
     expect(behavior).toContain('Esto no es una cita de llamada ni autoriza a marcar.');
     expect(`## Anexo técnico\n${annex}`).toBe(TECHNICAL_ANNEX);
   });
 
-  it('keeps both generated modules byte-identical to the canonical source at v127', () => {
+  it('keeps both generated modules byte-identical to the canonical source at v130', () => {
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
     const generated = GENERATED_PATHS.map((path) => readFileSync(path, 'utf8'));
 
@@ -51,7 +38,7 @@ describe('Agent A canonical sales prompt authority', () => {
       `export const STUDYX_AGENT_A_CANONICAL_PROMPT = ${JSON.stringify(prompt)} as const;`,
     );
     expect(generated[0]).toContain(
-      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v127' as const;",
+      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v130' as const;",
     );
   });
 
@@ -66,7 +53,7 @@ describe('Agent A canonical sales prompt authority', () => {
   });
 });
 
-describe('Agent A canonical prompt v127 (Gabi manual integration)', () => {
+describe('Agent A canonical prompt v130 (Gabi manual integration)', () => {
   const prompt = readFileSync(PROMPT_PATH, 'utf8');
   const authority = readFileSync(AUTHORITY_PATH, 'utf8');
 
@@ -117,7 +104,7 @@ describe('Agent A canonical prompt v127 (Gabi manual integration)', () => {
     // a classes question ended "te paso el formulario de inscripción?" right after an enrollment ask;
     // the testimonial said "tenemos egresadas que hoy cobran por sus servicios de belleza".
     expect(prompt).not.toContain('Cada respuesta tuya debe terminar con un avance');
-    for (const phrase of ['no es un pedido de inscripción o plan', 'nunca pidas la inscripción en dos turnos seguidos',
+    for (const phrase of ['Pide la inscripción o la elección de un plan sólo ante una señal real de compra', 'nunca pidas la inscripción en dos turnos seguidos',
       'no vuelvas a empujar la inscripción ni repitas el paquete', 'no es una señal',
       'nunca «cómo te acomoda pagarlo?»', 'nunca «tenemos egresadas/alumnas que…» genérico']) expect(prompt).toContain(phrase);
   });
@@ -148,16 +135,16 @@ describe('Agent A canonical prompt v127 (Gabi manual integration)', () => {
 
   it('pins the canonical source in the generator', () => {
     const generator = readFileSync('scripts/generate-agent-a-prompt-module.mjs', 'utf8');
-    expect(generator).toContain('studyx-agent-a-canonical-v127');
+    expect(generator).toContain('studyx-agent-a-canonical-v130');
     expect(generator).toContain(`lineCount !== ${prompt.match(/\n/gu)!.length}`);
   });
 
   it('finishes with one compact natural-sales consistency check', () => {
     for (const phrase of [
-      'no reformules esa misma elección',
-      'no descargues una lista plana',
+      'no repitas inmediatamente la pregunta',
+      'no descargues un catálogo plano',
       'un cierre de prueba suave',
-      'no desplaces una consulta, una objeción ni un paso operativo',
+      'No desplaces una consulta, una objeción ni un paso operativo',
     ]) expect(authority).toContain(phrase);
     expect(authority).toContain('## Comprobación final antes de responder');
   });

@@ -79,7 +79,7 @@ export class WhatsAppCloudChannel implements WhatsAppMediaChannel {
   }
 
   /** Best effort; deliberately never changes delivery state. */
-  async signalTyping(inboundMessageId: string): Promise<void> {
+  async signalTyping(inboundMessageId: string, signal?: AbortSignal): Promise<void> {
     if (!/^wamid\.[!-~]{1,506}$/u.test(inboundMessageId)) return;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), Math.min(3000, this.options.timeoutMs));
@@ -87,7 +87,7 @@ export class WhatsAppCloudChannel implements WhatsAppMediaChannel {
       await (this.options.fetchImpl ?? fetch)(`https://graph.facebook.com/${this.options.graphApiVersion}/${this.options.phoneNumberId}/messages`, {
         method: 'POST', headers: { authorization: `Bearer ${this.options.accessToken}`, 'content-type': 'application/json' },
         body: JSON.stringify({ messaging_product: 'whatsapp', status: 'read', message_id: inboundMessageId, typing_indicator: { type: 'text' } }),
-        signal: controller.signal,
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal,
       });
     } catch { /* decoration must not delay a reply */ } finally { clearTimeout(timer); }
   }
@@ -137,9 +137,20 @@ export class WhatsAppCloudChannel implements WhatsAppMediaChannel {
   }
 }
 
-/** Call immediately when processing starts; stop in finally. Does not block generation. */
-export function startWhatsAppTyping(channel: WhatsAppMediaChannel, inboundMessageId: string): () => void {
-  const signal = () => { void channel.signalTyping(inboundMessageId).catch(() => undefined); };
-  signal(); const timer = setInterval(signal, 20_000); timer.unref?.();
-  return () => clearInterval(timer);
+/** Only while generating. Abort any in-flight refresh before the first outbound. */
+export function startWhatsAppTyping(channel: WhatsAppMediaChannel, inboundMessageId: string, remainingMs = 0): () => void {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout>;
+  const signal = () => {
+    if (controller.signal.aborted) return;
+    void channel.signalTyping(inboundMessageId, controller.signal).catch(() => undefined);
+    timer = setTimeout(signal, 20_000);
+    timer.unref?.();
+  };
+  // A long burst can hit the batch hard deadline before five seconds of silence.
+  if (remainingMs > 0) {
+    timer = setTimeout(signal, remainingMs);
+    timer.unref?.();
+  } else signal();
+  return () => { clearTimeout(timer); controller.abort(); };
 }
