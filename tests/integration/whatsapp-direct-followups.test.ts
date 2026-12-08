@@ -18,7 +18,7 @@ import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store
 import { hashCallContext } from '@/features/calls/domain/call-context';
 import { PostgresPostCallFollowupStore } from '@/features/calls/adapters/postgres-post-call-followup-store';
 import { PostgresRetellOrchestrationStore } from '@/features/calls/adapters/postgres-retell-orchestration-store';
-import { PostgresCallAppointmentReminders, loadWhatsAppAppointmentDeadline } from '@/features/calls/adapters/postgres-call-appointments';
+import { PostgresCallAppointmentReminders, loadWhatsAppAppointmentDeadline, findLiveCallAppointment, consumeCallAppointment } from '@/features/calls/adapters/postgres-call-appointments';
 import { sendCallAppointmentReminders } from '@/features/calls/application/send-call-appointment-reminders';
 import type { TerminalCallForFollowup } from '@/features/calls/ports/post-call-followup-store';
 import { commitCommercialActionV1, claimCommercialFollowupV1, scheduleCommercialFollowupRetryV1, dispatchDueCommercialFollowupsV1 } from '@/features/promotions/application/commercial-followup-service';
@@ -222,7 +222,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
     if(promised) expect(context.course_recap).toMatchObject({commitment:'send_whatsapp_summary',verified_package:null});
     else expect(context.course_recap).toBeUndefined();
   });
-  it('sends one appointment question per revision, separate from the postcall message, and does not dial on silence',async()=>{
+  it('reads a reminder through the shared client, then locks and consumes it only once on confirmation',async()=>{
     const f=await voiceFixture();vi.stubEnv('STUDYX_CALL_APPOINTMENTS_ENABLED','true');
     expect(await loadWhatsAppAppointmentDeadline(db,f.callId)).toBeTruthy();
     await db`INSERT INTO retell_followup_requests(workspace_id,contact_id,call_id,when_text,channel,reason,scheduled_at,needs_resolution,appointment_revision,appointment_state)
@@ -238,6 +238,22 @@ run('owned direct WhatsApp scheduled followups',()=>{
     expect(await sendCallAppointmentReminders(deps)).toMatchObject({sent:0});
     expect(fetcher).toHaveBeenCalledTimes(2);
     const [state]=await db`SELECT status FROM call_sessions WHERE id=${f.callId}::uuid`;expect(state.status).toBe('completed');
+    // The initial inbound predates the reminder. Use the production client, not the fixture client.
+    const scope = { contact_id: f.contactId, conversation_id: f.turn.conversationId };
+    expect(await findLiveCallAppointment(sql, { ...scope, turn_id: f.turn.turnId })).toBeNull();
+    const [reply] = await db`INSERT INTO messages(conversation_id,contact_id,direction,content,conversation_seq)
+      SELECT ${f.turn.conversationId}::uuid,${f.contactId}::uuid,'inbound','sí, dale',max(conversation_seq)+1
+      FROM messages WHERE conversation_id=${f.turn.conversationId}::uuid RETURNING id`;
+    const input = { ...scope, turn_id: reply.id };
+    const appointment = await findLiveCallAppointment(sql, input);
+    expect(appointment).toMatchObject({ revision: 1 });
+    await sql.begin(async tx => {
+      const locked = await findLiveCallAppointment(tx, input, true);
+      expect(locked).toEqual(appointment);
+      await consumeCallAppointment(tx, locked!);
+    });
+    expect(await findLiveCallAppointment(sql, input)).toBeNull();
+    await expect(sql.begin(tx => consumeCallAppointment(tx, appointment!))).rejects.toThrow('CALL_APPOINTMENT_CONFIRMATION_STALE');
   });
   it('sends Emma chat followup once without Botpress credentials, accepted is not delivered',async()=>{
     const f=await fixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:`wamid.${randomUUID()}`}]}));vi.stubGlobal('fetch',fetcher);
