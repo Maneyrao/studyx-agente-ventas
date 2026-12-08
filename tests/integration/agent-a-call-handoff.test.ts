@@ -348,9 +348,9 @@ run('agent a call handoff — reservation', () => {
     }]);
   });
 
-  it('the Agent Turn availability path reserves once and points at the exact affirmative message', async () => {
+  it.each(['Sí, dale', 'sii dale'])('the Agent Turn availability path reserves once and points at the exact affirmative message: %s', async (text) => {
     const identity = newIdentity();
-    const acceptanceTurn = await seedTurn(identity, 'Sí, dale');
+    const acceptanceTurn = await seedTurn(identity, text);
     await seedTurn(identity, 'gracias');
     await markAwaitingCallAvailability(acceptanceTurn);
 
@@ -649,7 +649,7 @@ run('agent a call handoff — refusals reserve nothing', () => {
     },
   );
 
-  it.each(['ahora no', 'por ahora no', 'prefiero que no'])(
+  it.each(['ahora no', 'por ahora no', 'prefiero que no', 'sí, pero ahora no'])(
     'the Agent Turn availability path honors a later contextual refusal (%s)',
     async (refusal) => {
       const identity = newIdentity();
