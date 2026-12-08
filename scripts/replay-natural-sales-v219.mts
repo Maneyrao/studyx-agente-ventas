@@ -5,7 +5,7 @@ import { parseEnv } from 'node:util';
 import { AgentAContextV1Schema, type AgentAContextV1 } from '../botpress-agent/src/schemas/agent-a-brain';
 import { generateDeepSeekAgentATurnProposalV1 } from '../botpress-agent/src/lib/conversation/agent-a-brain';
 import { resolveAgentAPlannerlessProposalV2 } from '../botpress-agent/src/lib/conversation/resolve-agent-a-plannerless';
-import { STUDYX_AGENT_A_CANONICAL_PROMPT, STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION } from '../botpress-agent/src/prompts/studyx-agent-a-canonical.generated';
+import { STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION } from '../botpress-agent/src/prompts/studyx-agent-a-canonical.generated';
 import { AGENT_A_BRAIN_PROMPT_VERSION } from '../botpress-agent/src/prompts/agent-a-brain-v1';
 
 const MAX_PROVIDER_REQUESTS = 8;
@@ -18,7 +18,7 @@ const courses = [
   { code: 'electricidad', fact_id: 'offering:electricidad:name:v1', display_name: 'Electricidad', area_code: 'oficios' },
 ];
 
-type ReplayCase = { id: string; version: 'baseline-v218-v127' | 'candidate-v219'; text: string[]; history: { direction: 'inbound' | 'outbound'; content: string }[]; course?: string; stage?: AgentAContextV1['commercial_state']['stage']; preference?: AgentAContextV1['commercial_state']['call_preference']; callCount?: 0 | 1 | 2; lastCall?: NonNullable<AgentAContextV1['commercial_state']['last_call_result']> };
+type ReplayCase = { id: string; version: 'baseline-v218-v127' | 'candidate-v219'; text: string[]; history?: { direction: 'inbound' | 'outbound'; content: string }[]; course?: string; stage?: AgentAContextV1['commercial_state']['stage']; preference?: AgentAContextV1['commercial_state']['call_preference']; callCount?: 0 | 1 | 2; lastCall?: NonNullable<AgentAContextV1['commercial_state']['last_call_result']> };
 
 const cases: ReplayCase[] = [
   { id: 'baseline-discovery-work-usa', version: 'baseline-v218-v127', text: ['trabajar por mi cuenta', 'me mudé hace poco a USA'] },
@@ -194,6 +194,7 @@ async function main() {
     mode: live ? 'live' : 'dry_run',
     maximum_provider_requests: MAX_PROVIDER_REQUESTS,
     planner_enabled: false,
+    baseline_scope: 'controlled canonical prompt, execution preamble and invitation reminder from 8012532; shared current contracts and synthetic contexts',
     resolver_effects: 'not_executed',
     provider_url_allowlist: ['https://api.deepseek.com/responses'],
     cases: cases.map(({ id, version, text, history }) => ({ id, version, customer_messages: text, history: history ?? [] })),
@@ -267,7 +268,7 @@ async function main() {
     globalThis.fetch = originalFetch;
   }
   globalThis.fetch = originalFetch;
-  const total = manifest.results.reduce((sum, result) => sum + Number((result as { model_requests?: number; provider_requests?: number }).model_requests ?? (result as { provider_requests?: number }).provider_requests ?? 0), 0);
+  const total = manifest.results.reduce<number>((sum, result) => sum + Number((result as { model_requests?: number; provider_requests?: number }).model_requests ?? (result as { provider_requests?: number }).provider_requests ?? 0), 0);
   if (total > MAX_PROVIDER_REQUESTS) throw new Error('GLOBAL_PROVIDER_REQUEST_CAP_EXCEEDED');
   const output = path.join(OUTPUT_DIR, live ? 'personality-replay-live.json' : 'personality-replay-dry-run.json');
   writeFileSync(output, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 });
