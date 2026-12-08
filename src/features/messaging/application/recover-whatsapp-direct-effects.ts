@@ -30,24 +30,34 @@ export async function recoverDirectWhatsAppEffects(options: { deadlineAt?: numbe
   }
   const opening=loadWhatsAppStabilizationScope();
   if(!opening||opening.workspaceId!==scope.workspaceId||opening.wabaId!==scope.wabaId||opening.phoneNumberId!==scope.phoneNumberId)return counts;
-  const decisions=await sql<Array<{decision_id:string}>>`SELECT DISTINCT ad.id AS decision_id
+  const decisions=await sql<Array<{decision_id:string}>>`SELECT candidate.decision_id FROM (
+    SELECT DISTINCT ad.id AS decision_id
     FROM call_sessions cs JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id
     JOIN conversations c ON c.id=cs.conversation_id AND c.contact_id=cs.contact_id
     JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id AND si.contact_id=cs.contact_id
-    WHERE si.workspace_id=${scope.workspaceId}::uuid AND si.waba_id=${scope.wabaId} AND si.phone_number_id=${scope.phoneNumberId}
+    WHERE ${opening.blocks.includes('calls')} AND si.workspace_id=${scope.workspaceId}::uuid AND si.waba_id=${scope.wabaId} AND si.phone_number_id=${scope.phoneNumberId}
       AND '+'||si.sender_id=${opening.participantPhoneE164} AND cs.requested_at>=${opening.enabledAt}::timestamptz
       AND cs.status IN ('requested','dispatching','dispatch_ambiguous')
     UNION
     SELECT DISTINCT part.decision_id FROM promotion_offers o
     JOIN promotion_offer_bonus_offerings b ON b.offer_id=o.id
     JOIN agent_decision_outbound_parts part ON part.message_id=b.offered_outbound_message_id
-    WHERE o.workspace_id=${scope.workspaceId}::uuid AND o.status='offered' AND o.pending_acceptance_turn_id IS NOT NULL
+    WHERE ${opening.blocks.includes('commerce')} AND o.workspace_id=${scope.workspaceId}::uuid AND o.status='offered' AND o.pending_acceptance_turn_id IS NOT NULL
       AND o.pending_acceptance_scope->>'wabaId'=${scope.wabaId} AND o.pending_acceptance_scope->>'phoneNumberId'=${scope.phoneNumberId}
       AND o.pending_acceptance_scope->>'revision'=${String(route.revision)}
       AND o.pending_acceptance_scope->>'participantPhoneE164'=${opening.participantPhoneE164}
-      AND o.created_at>=${opening.enabledAt}::timestamptz LIMIT ${limit}`;
+      AND o.created_at>=${opening.enabledAt}::timestamptz) candidate
+    LEFT JOIN studyx_private.whatsapp_continuation_checks checkpoint ON checkpoint.workspace_id=${scope.workspaceId}::uuid
+      AND checkpoint.waba_id=${scope.wabaId} AND checkpoint.phone_number_id=${scope.phoneNumberId}
+      AND checkpoint.revision=${route.revision} AND checkpoint.decision_id=candidate.decision_id
+    ORDER BY checkpoint.checked_at ASC NULLS FIRST,candidate.decision_id LIMIT ${limit}`;
   for(const decision of decisions){
     if(options.deadlineAt&&Date.now()>options.deadlineAt-5000)break;
+    // Advance only for an operation we have budget to examine. Untouched rows
+    // retain priority after a deadline, crash or a competing recovery pass.
+    const [checkpoint]=await sql<{touched:boolean}[]>`SELECT studyx_private.whatsapp_continuation_touch(
+      ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${route.revision},${decision.decision_id}::uuid) AS touched`;
+    if(!checkpoint?.touched)continue;
     const result=await continueAcknowledgedWhatsAppEffects({scope,revision:route.revision},{decisionId:decision.decision_id});
     counts.continued++;
     if(result.outcome==='waiting')counts.waiting++;

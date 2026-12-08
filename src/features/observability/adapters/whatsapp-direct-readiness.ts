@@ -20,6 +20,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
       ('public.claim_sheet_projection_rows(text,integer,integer,jsonb)'),
       ('public.claim_memory_embeddings(text,integer,integer,jsonb)'),
       ('studyx_private.whatsapp_defer_transient_media(uuid,text,text,bigint,jsonb)'),
+      ('studyx_private.whatsapp_continuation_touch(uuid,text,text,bigint,uuid)'),
       ('studyx_private.whatsapp_deferred_media_current(uuid,uuid,text,text,bigint,jsonb)')),
     columns(schema_name,table_name,column_name) AS (VALUES
       ('public','inbound_batches','direct_recovery_feedback'),
