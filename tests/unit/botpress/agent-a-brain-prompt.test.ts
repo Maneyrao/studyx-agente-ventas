@@ -429,7 +429,7 @@ describe('Agent A Brain prompt', () => {
     const encoded = instructions.split('<authorized_context>')[1]!.split('</authorized_context>')[0]!;
     expect(JSON.parse(encoded)).toEqual(current);
     expect(instructions).not.toContain('<current_turn_guidance>');
-    expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v128');
+    expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v129');
     expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v219');
   });
 
@@ -480,11 +480,12 @@ describe('Agent A Brain prompt', () => {
     expect(buildAgentABrainInstructionsV1(context())).not.toContain('<verified_post_sale_package>');
   });
 
-  it('restores the technical call_offer field contract removed in 08f8e649 without commercial wording', () => {
+  it('includes the invitation field contract once in the canonical technical annex', () => {
     const instructions = buildAgentABrainInstructionsV1(context());
-    expect(instructions).toContain('put it only in response.call_offer, never in response.messages');
-    expect(instructions).toContain('This is a field contract, not a sales instruction.');
-    expect(instructions).not.toContain('briefly explain what the call would help resolve');
+    const contract = 'Toda la invitación a llamada, incluido su motivo y su pregunta, va en `response.call_offer`.';
+    expect(instructions.split(contract)).toHaveLength(2);
+    expect(instructions.replace(STUDYX_AGENT_A_CANONICAL_PROMPT, '')).not.toContain(contract);
+    expect(instructions).not.toContain('Call invitation format:');
   });
 
   it('renders the exact authoritative terminal call result instead of a generic failure', () => {

@@ -15,6 +15,7 @@ const TECHNICAL_ANNEX = `## Anexo técnico
 - Ante el rechazo de una bonificación se quita sólo el curso nuevo y se conservan los ya entregados.
 - El motivo de la bonificación (\`motive.quote\`) debe ser literal en el mensaje entrante actual; una objeción registrada en un turno anterior no la habilita.
 - Los temarios y el texto del certificado llegan al modelo como datos autorizados mediante \`fact_id\`.
+- Toda la invitación a llamada, incluido su motivo y su pregunta, va en \`response.call_offer\`. \`response.messages\` responde la consulta sin anticipar ni reformular esa invitación. Usa ese campo sólo cuando el permiso y las oportunidades de Llamadas lo permitan; una invitación no ejecuta una llamada.
 `;
 
 describe('Agent A canonical sales prompt authority', () => {
@@ -28,7 +29,7 @@ describe('Agent A canonical sales prompt authority', () => {
     expect(`## Anexo técnico\n${annex}`).toBe(TECHNICAL_ANNEX);
   });
 
-  it('keeps both generated modules byte-identical to the canonical source at v128', () => {
+  it('keeps both generated modules byte-identical to the canonical source at v129', () => {
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
     const generated = GENERATED_PATHS.map((path) => readFileSync(path, 'utf8'));
 
@@ -37,7 +38,7 @@ describe('Agent A canonical sales prompt authority', () => {
       `export const STUDYX_AGENT_A_CANONICAL_PROMPT = ${JSON.stringify(prompt)} as const;`,
     );
     expect(generated[0]).toContain(
-      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v128' as const;",
+      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v129' as const;",
     );
   });
 
@@ -52,7 +53,7 @@ describe('Agent A canonical sales prompt authority', () => {
   });
 });
 
-describe('Agent A canonical prompt v128 (Gabi manual integration)', () => {
+describe('Agent A canonical prompt v129 (Gabi manual integration)', () => {
   const prompt = readFileSync(PROMPT_PATH, 'utf8');
   const authority = readFileSync(AUTHORITY_PATH, 'utf8');
 
@@ -134,7 +135,7 @@ describe('Agent A canonical prompt v128 (Gabi manual integration)', () => {
 
   it('pins the canonical source in the generator', () => {
     const generator = readFileSync('scripts/generate-agent-a-prompt-module.mjs', 'utf8');
-    expect(generator).toContain('studyx-agent-a-canonical-v128');
+    expect(generator).toContain('studyx-agent-a-canonical-v129');
     expect(generator).toContain(`lineCount !== ${prompt.match(/\n/gu)!.length}`);
   });
 
@@ -143,7 +144,7 @@ describe('Agent A canonical prompt v128 (Gabi manual integration)', () => {
       'no repitas inmediatamente la pregunta',
       'no descargues un catálogo plano',
       'un cierre de prueba suave',
-      'no desplaces una consulta, una objeción ni un paso operativo',
+      'No desplaces una consulta, una objeción ni un paso operativo',
     ]) expect(authority).toContain(phrase);
     expect(authority).toContain('## Comprobación final antes de responder');
   });
