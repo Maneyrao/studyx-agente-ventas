@@ -52,6 +52,7 @@ run('direct WhatsApp end to end through the drain', () => {
   const drain = (workerId: string) => drainWhatsAppInbox({ enabled: true, jobs: jobs(), workerId, deadlineMs: 45_000, processCapture, processStatus });
 
   async function capture(sender: string, text: string) {
+    if (process.env.STUDYX_WHATSAPP_PUBLIC_ENABLED !== 'true')
     stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
     const messageId = `wamid.${randomUUID()}`;
     await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
@@ -137,7 +138,7 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(await jobStates([id])).not.toEqual(['completed']);
   }, 120_000);
 
-  async function silentTurn() {
+  async function silentTurn(publicMode = false) {
     // An uncertain send intentionally fences the entire number. Give each
     // scenario its own route rather than releasing another test's reservation.
     account.phoneNumberId = String(randomInt(10000000, 99999999));
@@ -148,6 +149,11 @@ run('direct WhatsApp end to end through the drain', () => {
     const transport: Transport = { requests: 0, sends: 0, instructions: [] };
     stubTransport(transport);
     const sender = `1512${randomInt(10000000,99999999)}`;
+    vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED', String(publicMode));
+    if (publicMode) {
+      vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', JSON.stringify({ workspaceId, mode:'public',
+        wabaId:account.businessAccountId, phoneNumberId:account.phoneNumberId, allowedEffects:['turn','message','followup'] }));
+    }
     const id = await capture(sender, 'Me interesa inglés');
     await drain('silence');
     expect(transport.sends).toBe(1);
@@ -171,6 +177,20 @@ run('direct WhatsApp end to end through the drain', () => {
       FROM conversation_sales_context_states_v1 WHERE conversation_id=${row.conversation_id}`)[0];
     return { sender,transport,scope,enable,row,age,compose,execute,state };
   }
+
+  it('public silence offers once to the live sender without dialing', async () => {
+    const f = await silentTurn(true);
+    await f.age(16);
+    const send = vi.fn(async (_url: RequestInfo | URL, init?: RequestInit) => {
+      expect(JSON.parse(String(init?.body)).to).toBe(f.sender);
+      return Response.json({messages:[{id:'wamid.'+randomUUID()}]});
+    });
+    vi.stubGlobal('fetch',send);
+    expect((await f.execute()).sent).toBe(1);
+    expect((await f.execute()).sent).toBe(0);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await db`SELECT 1 FROM call_sessions WHERE contact_id=${f.row.contact_id}`).toHaveLength(0);
+  },60000);
 
   it('silence: a real direct turn enters the minute cron only with permission, once and without dialing',async()=>{
     const f = await silentTurn();

@@ -34,7 +34,8 @@ export async function claimSilenceOffers(db: DbClient, scope: Scope) {
         AND v.slug=${scope.workspaceSlug} AND v.bot_phone_number_id=${scope.phoneId}
         AND ((v.waba_id IS NULL AND NOT ${restricted})
           OR (v.workspace_id=${pilot?.workspaceId ?? null}::uuid AND v.waba_id=${pilot?.wabaId ?? null}
-            AND v.destination=${pilot?.participantPhoneE164.slice(1) ?? null}))
+            AND v.destination ~ '^[1-9][0-9]{7,14}$'
+            AND (${!!pilot && 'mode' in pilot} OR v.destination=${pilot && 'participantPhoneE164' in pilot ? pilot.participantPhoneE164.slice(1) : null})))
         AND (f.decision_id IS NULL OR (f.lease_until<=now() AND f.delivery_id IS NULL AND f.stopped_at IS NULL
           AND f.source_delivery_id=v.source_delivery_id AND f.route_snapshot=v.route_snapshot))
       ORDER BY v.submitted_at,v.decision_id LIMIT 12

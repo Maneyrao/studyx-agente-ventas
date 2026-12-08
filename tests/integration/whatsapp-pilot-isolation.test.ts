@@ -298,3 +298,43 @@ run('durable exact participant pilot isolation', () => {
     expect(await isPilotConversationAllowed(db, input, foreign, 'call')).toBe(false);
   }));
 });
+
+run('public WhatsApp channel', () => {
+  it('isolates two live clients, checks deferred permissions and never releases pilot or invalid captures', () => fixture(async ({ db, scope, jobs, capture, configure }) => {
+    const old = [await capture(participant), await capture(foreign)];
+    const policy = { ...scope, mode: 'public', allowedEffects: ['turn', 'message', 'followup'] };
+    vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED', 'true');
+    vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', JSON.stringify(policy));
+    old.push(await capture('123'));
+    const live = [await capture(participant), await capture(foreign)];
+    const ids = new Set(live);
+    const contacts = new Set<string>();
+    for (const [index, id] of live.entries()) {
+      const who = index === 0 ? participant : foreign;
+      const identity = (await new PostgresWhatsAppScopedIdentity(db).resolveIncoming(scope, id))!;
+      contacts.add(identity.contactId);
+      const [conv] = await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${identity.contactId}::uuid,'whatsapp',${identity.canonicalThreadId}::uuid) RETURNING id`;
+      const input = { workspaceId: scope.workspaceId, contactId: identity.contactId, conversationId: String(conv.id) };
+      expect(await isPilotConversationAllowed(db, input, who, 'message')).toBe(true);
+      expect(await isPilotConversationAllowed(db, input, index === 0 ? foreign : participant, 'message')).toBe(false);
+      expect(await isPilotEffectAllowed(db, input, 'payment')).toBe(false);
+      const [result] = await db`SELECT studyx_private.whatsapp_pilot_conversation_allowed(${scope.workspaceId}::uuid,${identity.contactId}::uuid,${conv.id}::uuid,${jsonbParam(db,policy)},'followup') AS allowed`;
+      expect(result.allowed).toBe(true);
+    }
+    expect(contacts.size).toBe(2);
+    for (let i = 0; i < 2; i++) {
+      const job = (await jobs.claim('public', 5000))!;
+      expect(ids.delete(job.captureId)).toBe(true);
+      expect(await isPilotCaptureAllowed(db, scope, job.captureId)).toBe(true);
+      await jobs.finish(job);
+    }
+    expect(await jobs.nextDueInMs()).toBeNull();
+    expect(await jobs.claim('public', 5000)).toBeNull();
+    for (const id of old) expect(await isPilotCaptureAllowed(db, scope, id)).toBe(false);
+    const pending = await capture(participant);
+    vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED', 'false');
+    configure();
+    expect(await jobs.claim('pilot-again', 5000)).toBeNull();
+    expect(await isPilotCaptureAllowed(db, scope, pending)).toBe(false);
+  }));
+});

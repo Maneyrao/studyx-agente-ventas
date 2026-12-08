@@ -1,4 +1,4 @@
-import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isDirectCallDestinationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
 import { CallEventSchema, type CallAnalysis, type CallEvent } from '@/lib/contracts/call-event';
@@ -149,7 +149,7 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
       if(scopes.some(s=>s.owner==='meta'||s.owner==='paused'||(!s.owner&&s.provider==='whatsapp_cloud'))) {
         if(process.env.STUDYX_WHATSAPP_DIRECT_ENABLED!=='true')return {outcome:'busy' as const,providerCallId:null};
         if(scopes.length!==1 || scopes[0].owner!=='meta'
-          || !await isPilotConversationAllowed(tx,{workspaceId:scopes[0].workspace_id,contactId:row.contact_id,conversationId:row.conversation_id},row.phone_e164,'call')) {
+          || !await isDirectCallDestinationAllowed(tx,{workspaceId:scopes[0].workspace_id,contactId:row.contact_id,conversationId:row.conversation_id},row.phone_e164,row.id)) {
           await tx`UPDATE call_sessions SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${row.id}::uuid`;
           return {outcome:'busy' as const,providerCallId:null};
         }

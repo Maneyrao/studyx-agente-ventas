@@ -1,4 +1,4 @@
-import { isPilotConversationAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
+import { isDirectCallDestinationAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
 import { after } from 'next/server';
 import { callAppointmentsEnabled } from '@/features/calls/domain/call-appointments';
 import { loadWhatsAppAppointmentDeadline } from '@/features/calls/adapters/postgres-call-appointments';
@@ -51,7 +51,7 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
   const reservation: { value: WhatsAppRouteReservation | null } = { value: null };
   const store = new PostgresCallStore(db, {
     async beforeDispatchClaim(tx, row) {
-      if(!await isPilotConversationAllowed(tx,{workspaceId:scope.workspaceId,contactId:row.contact_id,conversationId:row.conversation_id},row.phone_e164,'call')) return false;
+      if(!await isDirectCallDestinationAllowed(tx,{workspaceId:scope.workspaceId,contactId:row.contact_id,conversationId:row.conversation_id},row.phone_e164,row.id)) return false;
       // Serialize with the same canonical contact/permission updates used by inbound opt-out.
       await tx`SELECT id FROM contacts WHERE id=${row.contact_id}::uuid FOR UPDATE`;
       await tx`SELECT contact_id FROM contact_channel_permissions WHERE contact_id=${row.contact_id}::uuid FOR UPDATE`;
@@ -92,7 +92,7 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
   };
   const fencedProvider: VoiceProvider = {findCallByInternalId:id=>provider.findCallByInternalId(id),cancelCall:id=>provider.cancelCall(id), placeCall:async input=>{
     const [call]=await db<{contact_id:string;conversation_id:string}[]>`SELECT contact_id,conversation_id FROM call_sessions WHERE pilot_quarantined_at IS NULL AND id=${callId}::uuid`;
-    if(!call || !await isPilotConversationAllowed(db,{workspaceId:scope.workspaceId,contactId:call.contact_id,conversationId:call.conversation_id},input.phoneE164,'call')) throw new Error('PILOT_CALL_SCOPE_DENIED');
+    if(!call || !await isDirectCallDestinationAllowed(db,{workspaceId:scope.workspaceId,contactId:call.contact_id,conversationId:call.conversation_id},input.phoneE164,callId)) throw new Error('PILOT_CALL_SCOPE_DENIED');
     return provider.placeCall(input);
   }};
   let disposition: 'confirmed' | 'not_sent' | 'uncertain' = 'not_sent';

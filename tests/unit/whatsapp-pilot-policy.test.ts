@@ -25,3 +25,25 @@ describe('direct pilot policy fails closed', () => {
     expect(isWhatsAppPilotAllowed(scope, participantPhoneE164, participantPhoneE164, 'message', {})).toBe(false);
   });
 });
+
+describe('explicit public channel', () => {
+  const channel = { ...scope, mode: 'public', allowedEffects: ['turn', 'message', 'media'] };
+  const enabled = { STUDYX_WHATSAPP_PILOT_SCOPE_JSON: JSON.stringify(channel), STUDYX_WHATSAPP_PUBLIC_ENABLED: 'true' };
+  it('requires matching opt-ins and rejects mixed policies', () => {
+    for (const flag of [undefined, 'false', '', '1']) {
+      expect(loadWhatsAppPilotScope({ ...enabled, STUDYX_WHATSAPP_PUBLIC_ENABLED: flag })).toBeNull();
+    }
+    for (const value of [config, { ...channel, participantPhoneE164 }, { ...channel, mode: '*' }, { ...channel, workspaceId: 'studyx' }]) {
+      expect(loadWhatsAppPilotScope({ ...enabled, STUDYX_WHATSAPP_PILOT_SCOPE_JSON: JSON.stringify(value) })).toBeNull();
+    }
+  });
+  it('binds each reply to its own sender, channel and enabled effect', () => {
+    for (const who of ['15555550123', '5491100000000']) {
+      expect(isWhatsAppPilotAllowed(scope, who, '+' + who, 'message', enabled)).toBe(true);
+      expect(isWhatsAppPilotAllowed(scope, who, who, 'payment', enabled)).toBe(false);
+      expect(isWhatsAppPilotAllowed({ ...scope, phoneNumberId: '777' }, who, who, 'message', enabled)).toBe(false);
+    }
+    for (const bad of [null, '123', '*', 'not a phone']) expect(isWhatsAppPilotAllowed(scope, bad, bad, 'message', enabled)).toBe(false);
+    expect(isWhatsAppPilotAllowed(scope, '15555550123', '5491100000000', 'message', enabled)).toBe(false);
+  });
+});

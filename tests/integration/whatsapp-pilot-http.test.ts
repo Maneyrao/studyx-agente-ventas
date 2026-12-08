@@ -109,7 +109,12 @@ run('signed pilot HTTP handler through deferred real drain', () => {
     expect(await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`).toHaveLength(1);
     expect(deferred.work).toHaveLength(0); expect(models).toBe(0); expect(messages).toBe(0);
   });
-  it('signed single Hello persists before 200 and replies once after response, with monotonic receipts', async () => {
+  it.each(['pilot', 'public'])('%s signed Hello persists before 200, replies once and keeps monotonic receipts', async mode => {
+    vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED', String(mode === 'public'));
+    if (mode === 'public') {
+      vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', JSON.stringify({ workspaceId, wabaId: waba,
+        phoneNumberId: number, mode, allowedEffects: ['turn', 'message', 'media'] }));
+    }
     const started = performance.now(), id = `wamid.${randomUUID()}`; const body = payload(id);
     const response = await post(body); firstCaptureMs = performance.now() - started;
     expect(response.status).toBe(200); expect(await response.json()).toEqual({ received: true });

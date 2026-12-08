@@ -220,22 +220,29 @@ run('portable direct Agent A turn', () => {
     expect(linked.direct_batch_id).toBeTruthy(); expect(linked.direct_batch_id).not.toBe(origin.batch_id);
   });
 
-  it.each(['revoked_consent', 'changed_route', 'allowed', 'number_busy', 'crash_after_accept', 'crash_before_accept'] as const)('rechecks %s atomically when a delivered acknowledgement resumes call dispatch', async mode => {
+  it.each(['revoked_consent', 'changed_route', 'allowed', 'public_alternate', 'mismatched_alternate', 'number_busy', 'crash_after_accept', 'crash_before_accept'] as const)('rechecks %s atomically when a delivered acknowledgement resumes call dispatch', async mode => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
-    stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','call']);
+    const alternate = mode === 'public_alternate' || mode === 'mismatched_alternate';
+    const line = '+15125550199';
+    vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED', String(alternate));
+    if (alternate) {
+      vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', JSON.stringify({ ...scope, mode: 'public', allowedEffects: ['turn','message','call'] }));
+    } else stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','call']);
     await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'message',
-      message_id: incomingId, status: '', occurred_at: new Date().toISOString(), payload: { message: { id: incomingId, from: sender, type: 'text', text: { body: 'Llámame ahora' } } } }], db);
+      message_id: incomingId, status: '', occurred_at: new Date().toISOString(), payload: { message: { id: incomingId, from: sender, type: 'text', text: { body: alternate ? 'Llámame ahora al ' + line : 'Llámame ahora' } } } }], db);
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${incomingId}`;
     const origin = await ingestDirectWhatsAppCapture(capture.id, scope, 1);
     const [contact] = await db`SELECT contact_id FROM messages WHERE id=${origin.turnId}::uuid`;
     const callId = randomUUID();
     const context = { call_id: callId, nombre_lead: '', curso_interes: 'Inglés', pais: '', email_lead: '', resumen_whatsapp: 'Llamada autorizada.', prompt_version: 'agent-b-v1' };
     await db`INSERT INTO call_sessions(id,source_turn_id,contact_id,conversation_id,provider,request_idempotency_key,status,
-      consent_source_message_id,context_snapshot,context_hash,prompt_version)
+      consent_source_message_id,context_snapshot,context_hash,prompt_version,workspace_id,destination_phone_e164,destination_source_message_id)
       VALUES(${callId}::uuid,${origin.turnId}::uuid,${contact.contact_id}::uuid,${origin.conversationId}::uuid,
-        'telegram_sandbox',${'voice-call:' + callId},'requested',${origin.turnId}::uuid,${db.json(context)},decode(${hashCallContext(context)},'hex'),'agent-b-v1')`;
+        'telegram_sandbox',${'voice-call:' + callId},'requested',${origin.turnId}::uuid,${db.json(context)},decode(${hashCallContext(context)},'hex'),'agent-b-v1',
+        ${alternate ? workspaceId : null}::uuid,${alternate ? (mode === 'public_alternate' ? line : '+15125550198') : null},
+        ${alternate ? origin.turnId : null}::uuid)`;
     const traceId = randomUUID();
     const committed = await commitAgentDecision({ turn_id: origin.turnId, trace_id: traceId, supports_multi_outbound: true,
       supports_send_fencing: true, transport_ownership: { scope, revision: 1 },
@@ -313,11 +320,13 @@ run('portable direct Agent A turn', () => {
       return;
     }
     const dispatched = await dispatchAcknowledgedDirectCall(callId, traceId, { scope, revision: 1 }, { db, provider });
-    expect(dispatched.status).toBe(mode === 'allowed' ? 'provider_accepted' : 'busy');
-    expect(provider.placeCall).toHaveBeenCalledTimes(mode === 'allowed' ? 1 : 0);
+    const allowed = mode === 'allowed' || mode === 'public_alternate';
+    if (mode === 'public_alternate') expect(provider.placeCall).toHaveBeenCalledWith(expect.objectContaining({ phoneE164: line }));
+    expect(dispatched.status).toBe(allowed ? 'provider_accepted' : 'busy');
+    expect(provider.placeCall).toHaveBeenCalledTimes(allowed ? 1 : 0);
     const [call] = await db`SELECT status FROM call_sessions WHERE id=${callId}::uuid`;
-    expect(call.status).toBe(mode === 'allowed' ? 'provider_accepted' : 'requested');
-    if (mode === 'allowed') {
+    expect(call.status).toBe(allowed ? 'provider_accepted' : 'requested');
+    if (allowed) {
       const [intent] = await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE logical_key=${'call:' + callId}`;
       expect(intent.phase).toBe('settled');
       expect(await new PostgresWhatsAppRouteStore(db).changeOwner(scope, 1, 'botpress')).toMatchObject({ revision: 2 });
