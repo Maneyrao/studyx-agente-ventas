@@ -249,13 +249,14 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
   async revalidateFollowup(input: {
     call_id: string;
     trace_id: string;
-  }): Promise<{ do_not_contact: boolean }> {
+  }): Promise<{ do_not_contact: boolean; conversation_resumed?: boolean }> {
     await quarantinePilotEffectQueue(this.db,'followup');
     return this.db.begin(async (tx) => {
       const rows = await tx<Array<{
         contact_id: string;
         conversation_id: string;
         do_not_contact: boolean;
+        conversation_resumed: boolean;
         pilot_quarantined_at:Date|null;
       }>>`
         SELECT
@@ -274,7 +275,28 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
                 )
             )
             OR EXISTS (SELECT 1 FROM consent_events WHERE event_key = 'call:' || cs.id::text || ':no_contactar')
-          ) AS do_not_contact
+          ) AS do_not_contact,
+          (
+            EXISTS (
+              SELECT 1 FROM outbound_deliveries AS resumed_delivery
+              JOIN messages AS resumed_message ON resumed_message.id = resumed_delivery.message_id
+                AND resumed_message.conversation_id = cs.conversation_id
+                AND resumed_message.contact_id = cs.contact_id
+                AND resumed_message.direction = 'outbound'
+              WHERE resumed_delivery.conversation_id = cs.conversation_id
+                AND resumed_delivery.contact_id = cs.contact_id
+                AND resumed_delivery.state IN ('submitted', 'delivered')
+                AND resumed_delivery.idempotency_key <> 'post-call:' || cs.id::text
+                AND resumed_message.created_at > COALESCE(cs.completed_at, cs.updated_at)
+            )
+            AND NOT EXISTS (
+              SELECT 1 FROM outbound_deliveries AS own_delivery
+              WHERE own_delivery.conversation_id = cs.conversation_id
+                AND own_delivery.contact_id = cs.contact_id
+                AND own_delivery.idempotency_key = 'post-call:' || cs.id::text
+                AND own_delivery.state IN ('submitted', 'delivered')
+            )
+          ) AS conversation_resumed
         FROM call_sessions AS cs
         WHERE cs.id = ${input.call_id}::uuid
         FOR UPDATE
@@ -283,7 +305,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       if (!call) throw new Error('CALL_NOT_FOUND');
       if (!call.do_not_contact){
         if(call.pilot_quarantined_at)throw new Error('PILOT_SCOPE_DENIED');
-        return { do_not_contact: false };
+        return { do_not_contact: false, conversation_resumed: call.conversation_resumed };
       }
 
       await this.ensureDncPermission(tx, {
@@ -416,22 +438,28 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           WHERE ce.event_kind = 'system_call_result'
             AND ce.external_event_id = 'system:call_result:' || cs.id::text
         )
-        -- A visible outbound after the call means Agent A already resumed the
-        -- conversation through the normal turn pipeline. Do not append a
-        -- delayed, now-stale post-call message. Exclude this call's own
-        -- idempotent delivery so a crash between send and completion marker
-        -- can still recover and synthesize the marker on the next sweep.
-        AND NOT EXISTS (
-          SELECT 1
-          FROM outbound_deliveries AS resumed_delivery
-          JOIN messages AS resumed_message
-            ON resumed_message.id = resumed_delivery.message_id
-           AND resumed_message.conversation_id = cs.conversation_id
-           AND resumed_message.contact_id = cs.contact_id
-           AND resumed_message.direction = 'outbound'
-          WHERE resumed_delivery.state IN ('submitted', 'delivered')
-            AND resumed_delivery.idempotency_key <> 'post-call:' || cs.id::text
-            AND resumed_message.created_at > COALESCE(cs.completed_at, cs.updated_at)
+        -- A later visible answer supersedes an unsent follow-up. An already
+        -- accepted post-call delivery must still recover its completion marker.
+        AND (
+          NOT EXISTS (
+            SELECT 1 FROM outbound_deliveries AS resumed_delivery
+            JOIN messages AS resumed_message ON resumed_message.id = resumed_delivery.message_id
+              AND resumed_message.conversation_id = cs.conversation_id
+              AND resumed_message.contact_id = cs.contact_id
+              AND resumed_message.direction = 'outbound'
+            WHERE resumed_delivery.conversation_id = cs.conversation_id
+              AND resumed_delivery.contact_id = cs.contact_id
+              AND resumed_delivery.state IN ('submitted', 'delivered')
+              AND resumed_delivery.idempotency_key <> 'post-call:' || cs.id::text
+              AND resumed_message.created_at > COALESCE(cs.completed_at, cs.updated_at)
+          )
+          OR EXISTS (
+            SELECT 1 FROM outbound_deliveries AS own_delivery
+            WHERE own_delivery.conversation_id = cs.conversation_id
+              AND own_delivery.contact_id = cs.contact_id
+              AND own_delivery.idempotency_key = 'post-call:' || cs.id::text
+              AND own_delivery.state IN ('submitted', 'delivered')
+          )
         )
       ORDER BY COALESCE(cs.completed_at, cs.updated_at) ASC
       LIMIT ${input.limit}

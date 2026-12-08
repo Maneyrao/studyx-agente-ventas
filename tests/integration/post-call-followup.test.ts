@@ -332,13 +332,23 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
         to_jsonb('A different uncommitted draft'::text))
       WHERE id = (SELECT source_turn_id FROM call_sessions WHERE id = ${fixture.callId}::uuid)
     `;
+    // A resumed commercial reply must not hide recovery of an already sent
+    // post-call message or cause it to be generated/sent a second time.
+    const resumedText = 'Retomamos por aquí el tema que me comentaste.';
+    expect(await send({
+      workspaceId: fixture.workspaceId, contactId: fixture.contactId, conversationId: fixture.conversationId,
+      text: resumedText, authorizedEgress: buildPostCallNarrativeEgress(resumedText, null),
+      idempotencyKey: `agent-a-resumed:${fixture.callId}`, preferredChannel: 'whatsapp', purpose: 'conversational',
+    })).toMatchObject({ outcome: 'sent' });
+    expect(await failingStore.revalidateFollowup({ call_id: fixture.callId, trace_id: randomUUID() }))
+      .toMatchObject({ do_not_contact: false, conversation_resumed: false });
     const second = await runPostCallFollowup({ trace_id: randomUUID(), call_id: fixture.callId, grace_seconds: 0 }, {
       store: failingStore,
       composeFollowup: async () => { throw new Error('MODEL_MUST_NOT_BE_REGENERATED'); },
       sendOutbound: async (input) => { expect(input.text).toBe(authored); return send(input); },
     });
     expect(second.sent).toBe(1);
-    expect(texts).toEqual([authored]);
+    expect(texts).toEqual([authored, resumedText]);
     expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
     expect(await systemCallResultEventCount(fixture.callId)).toBe(1);
     mark.mockRestore();
@@ -560,6 +570,36 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
     expect(result.findings.find((finding) => finding.call_id === fixture.callId)).toBeUndefined();
     expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(0);
     expect(await outboundDeliveryCountForConversation(fixture.conversationId)).toBe(1);
+  });
+
+  it('revalidates a resumed commercial reply committed while the post-call narrative is being composed', async () => {
+    const fixture = await seedTerminalCall({ status: 'failed', result: null, analysis_status: 'pending' });
+    const send = (input: Parameters<typeof sendOutboundMessage>[0]) => sendOutboundMessage(input, {
+      identities: new PostgresChannelIdentityStore(sql), channels: { whatsapp: postCallChannel },
+      preferenceOrder: ['whatsapp'], contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
+      sideEffectAuthorizer: { authorize: async () => ({ allowed: true as const, reason: null }) }, db: sql,
+    });
+    let postCallSends = 0;
+    const result = await runPostCallFollowup({ trace_id: randomUUID(), call_id: fixture.callId, grace_seconds: 0 }, {
+      store,
+      composeFollowup: async () => {
+        const text = 'Seguimos por aquí con la consulta que me hiciste.';
+        expect(await send({
+          workspaceId: fixture.workspaceId, contactId: fixture.contactId, conversationId: fixture.conversationId,
+          text, authorizedEgress: buildPostCallNarrativeEgress(text, null),
+          idempotencyKey: `agent-a-resumed:${fixture.callId}`, preferredChannel: 'whatsapp', purpose: 'conversational',
+        })).toMatchObject({ outcome: 'sent' });
+        return 'Podemos reintentar la llamada o seguir por aquí.';
+      },
+      sendOutbound: async input => { postCallSends += 1; return send(input); },
+    });
+    expect(result).toMatchObject({ sent: 0, skipped: 1, failed: 0 });
+    expect(result.findings).toContainEqual({ call_id: fixture.callId, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
+    expect(postCallSends).toBe(0);
+    expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(0);
+    expect(await outboundDeliveryCountForConversation(fixture.conversationId)).toBe(1);
+    expect(await store.revalidateFollowup({ call_id: fixture.callId, trace_id: randomUUID() }))
+      .toMatchObject({ do_not_contact: false, conversation_resumed: true });
   });
 
   it('FR-3: result = no_contactar emits no message and revokes the contact', async () => {

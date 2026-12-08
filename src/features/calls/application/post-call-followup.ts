@@ -132,6 +132,12 @@ export async function runPostCallFollowup(
         continue;
       }
 
+      if (revalidated?.conversation_resumed) {
+        findings.push({ call_id: call.call_id, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
+        skipped += 1;
+        continue;
+      }
+
       // Un contacto ya bloqueado por cualquier otro motivo no recibe outbound
       // comercial — mismo guardrail que rige cualquier otro mensaje saliente.
       if (await deps.store.isContactBlocked(call.contact_id, call.channel)) {
@@ -209,9 +215,16 @@ export async function runPostCallFollowup(
         if (!verifyAuthorizedEgress({ content: authored, manifest: authoredEgress }).ok) throw new Error('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
         content = await deps.store.commitFollowupNarrative(call, authored, narrativeContext.selected_course);
       }
+      let course = narrativeContext?.selected_course ?? null;
+      if (protectedFactsInContentV1(content).some((fact) => fact.kind === 'offering')) {
+        course = await deps.store.readFollowupNarrativeCourse?.(call) ?? course;
+        if (!course) course = (await deps.store.loadNarrativeContext(call)).selected_course;
+      }
+      const authorizedEgress = buildPostCallNarrativeEgress(content, course);
+      if (!verifyAuthorizedEgress({ content, manifest: authorizedEgress }).ok) throw new Error('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
       // Revalidate at the actual outbound boundary too. The first check
       // protects the snapshot, while this one closes the gap introduced by
-      // blocked/payment/verdict reads before provider contact.
+      // composition and factual context reads before provider contact.
       const outboundRevalidated = await deps.store.revalidateFollowup?.({
         call_id: call.call_id,
         trace_id: input.trace_id,
@@ -222,13 +235,12 @@ export async function runPostCallFollowup(
         continue;
       }
 
-      let course = narrativeContext?.selected_course ?? null;
-      if (protectedFactsInContentV1(content).some((fact) => fact.kind === 'offering')) {
-        course = await deps.store.readFollowupNarrativeCourse?.(call) ?? course;
-        if (!course) course = (await deps.store.loadNarrativeContext(call)).selected_course;
+      if (outboundRevalidated?.conversation_resumed) {
+        findings.push({ call_id: call.call_id, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
+        skipped += 1;
+        continue;
       }
-      const authorizedEgress = buildPostCallNarrativeEgress(content, course);
-      if (!verifyAuthorizedEgress({ content, manifest: authorizedEgress }).ok) throw new Error('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
+
       const delivery = await deps.sendOutbound({
         workspaceId: call.workspace_id,
         contactId: call.contact_id,
