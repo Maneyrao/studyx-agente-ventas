@@ -91,7 +91,7 @@ run('direct call continuation through the receipt handler', () => {
     expect(reserved).toMatchObject({status:'requested',source_turn_id:confirmation.turnId,consent_source_message_id:confirmation.turnId});
     expect(voice.placeCall).not.toHaveBeenCalled();
   });
-  it.each(['allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken','no_ack_sent','no_ack_failed','historical_no_ack','uncertain_no_ack'] as const)('resumes exact acknowledged reservation: %s', async mode => {
+  it.each(['allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken','no_ack_sent','no_ack_failed','historical_no_ack','uncertain_no_ack','backdated_decline_pending'] as const)('resumes exact acknowledged reservation: %s', async mode => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
@@ -145,13 +145,13 @@ run('direct call continuation through the receipt handler', () => {
     if (mode === 'expired' || mode.includes('no_ack')) await db`UPDATE call_sessions SET requested_at=now()-interval '4 minutes' WHERE id=${callId}::uuid`;
     if (mode === 'historical') vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope,
       participantPhoneE164: '+'+sender, enabledAt: new Date(Date.now()+60000).toISOString(), blocks: ['calls'] }));
-    if (['oki_pending','oki_classified','negative','destination_change'].includes(mode)) {
+    if (['oki_pending','oki_classified','negative','destination_change','backdated_decline_pending'].includes(mode)) {
       await db`UPDATE inbound_batches SET state='completed',completed_at=now() WHERE id=(SELECT batch_id FROM messages WHERE id=${origin.turnId}::uuid)`;
       const laterId = 'wamid.'+randomUUID();
-      const text = mode === 'negative' ? 'Ahora no puedo' : mode === 'destination_change' ? 'Llámame al +15125550199' : 'oki';
+      const text = ['negative','backdated_decline_pending'].includes(mode) ? 'Ahora no puedo' : mode === 'destination_change' ? 'Llámame al +15125550199' : 'oki';
       await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'message',
-        message_id: laterId, status: '', occurred_at: new Date().toISOString(), payload: { message: { id: laterId, from: sender, type: 'text', text: { body: text } } } }], db);
-      if (mode !== 'oki_pending') {
+        message_id: laterId, status: '', occurred_at: new Date(Date.now()-(mode==='backdated_decline_pending'?86400000:0)).toISOString(), payload: { message: { id: laterId, from: sender, type: 'text', text: { body: text } } } }], db);
+      if (!['oki_pending','backdated_decline_pending'].includes(mode)) {
         const [laterCapture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${laterId}`;
         const later = await ingestDirectWhatsAppCapture(laterCapture.id, scope, 1);
         await commitAgentDecision({ turn_id: later.turnId, trace_id: randomUUID(), supports_multi_outbound: true,
@@ -189,9 +189,11 @@ run('direct call continuation through the receipt handler', () => {
     });
     const job: WhatsAppInboxJob = { captureId: receipt.id, scope, expectedRevision: 1, kind: 'status', token: randomUUID(),
       attempts: 1, decisionId: null, deadlineAt: Date.now()+45000 };
-    expect(await processStatus(job)).toMatchObject({ outcome: ['oki_pending','late_oki','acceptance_crash','lease_taken'].includes(mode) ? 'waiting' : 'done' });
+    const firstStatus=await processStatus(job);
+    if(mode==='backdated_decline_pending')expect(voice.placeCall).not.toHaveBeenCalled();
+    expect(firstStatus).toMatchObject({ outcome: ['oki_pending','late_oki','acceptance_crash','lease_taken','backdated_decline_pending'].includes(mode) ? 'waiting' : 'done' });
     expect(voice.placeCall).toHaveBeenCalledTimes(['allowed','read','oki_classified','acceptance_crash','provider_rejected'].includes(mode) ? 1 : 0);
-    expect(await processStatus(job)).toMatchObject({ outcome: ['oki_pending','late_oki','lease_taken'].includes(mode) ? 'waiting' : 'done' });
+    expect(await processStatus(job)).toMatchObject({ outcome: ['oki_pending','late_oki','lease_taken','backdated_decline_pending'].includes(mode) ? 'waiting' : 'done' });
     expect(voice.placeCall).toHaveBeenCalledTimes(['allowed','read','oki_classified','acceptance_crash','provider_rejected'].includes(mode) ? 1 : 0);
     barrier.mockRestore();
     attach.mockRestore();

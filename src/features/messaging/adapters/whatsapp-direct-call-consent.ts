@@ -15,8 +15,8 @@ export function laterInputsPreserveCallConsent(inputs: readonly LaterCallInput[]
 
 /** Call-specific freshness. The stricter general turn fence remains unchanged. Call under route lock. */
 export async function inspectDirectCallConsent(db: DbClient, scope: WhatsAppScope, sourceTurnId: string) {
-  const [origin] = await db<{ batch_id: string; sender_id: string; occurred_at: Date; received_at: Date; id: string }[]>`
-    SELECT m.batch_id,si.sender_id,i.occurred_at,i.received_at,i.id
+  const [origin] = await db<{ batch_id: string; sender_id: string; received_at: Date; id: string }[]>`
+    SELECT m.batch_id,si.sender_id,i.received_at,i.id
     FROM messages m JOIN channel_events e ON e.id=m.source_event_id AND e.provider='whatsapp_cloud'
       AND e.integration_id=${scope.wabaId + ':' + scope.phoneNumberId}
     JOIN conversations c ON c.id=m.conversation_id AND c.contact_id=m.contact_id
@@ -27,7 +27,7 @@ export async function inspectDirectCallConsent(db: DbClient, scope: WhatsAppScop
       AND i.workspace_id=si.workspace_id AND i.business_account_id=si.waba_id AND i.phone_number_id=si.phone_number_id
       AND i.kind='message' AND i.payload#>>'{message,from}'=si.sender_id
     WHERE m.id=${sourceTurnId}::uuid AND m.direction='inbound'
-    ORDER BY i.occurred_at DESC,i.received_at DESC,i.id DESC LIMIT 1`;
+    ORDER BY i.received_at DESC,i.id DESC LIMIT 1`;
   if (!origin) return 'blocked' as const;
   const newer = await db<LaterCallInput[]>`
     SELECT (ad.id IS NOT NULL AND se.id IS NOT NULL) AS interpreted,
@@ -43,7 +43,7 @@ export async function inspectDirectCallConsent(db: DbClient, scope: WhatsAppScop
       AND i.phone_number_id=${scope.phoneNumberId} AND i.kind='message'
       AND i.payload#>>'{message,from}'=${origin.sender_id}
       AND i.direct_batch_id IS DISTINCT FROM ${origin.batch_id}::uuid
-      AND (i.occurred_at,i.received_at,i.id)>(${origin.occurred_at},${origin.received_at},${origin.id}::uuid)`;
+      AND (i.received_at,i.id)>(${origin.received_at},${origin.id}::uuid)`;
   return laterInputsPreserveCallConsent(newer);
 }
 
