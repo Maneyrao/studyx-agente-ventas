@@ -75,6 +75,14 @@ run('scoped direct operations without provider traffic',()=>{
  it('stops typing for a raw newer input or a changed owner',async()=>{
   const job={scope,captureId,expectedRevision:1,kind:'message' as const,token:randomUUID(),attempts:1,decisionId:null};
   expect(await isCurrentDirectWhatsAppTyping(db!,job,inboundId)).toBe(true);
+  // The timer started while generation was pending. A durable decision ends
+  // that work even if a sibling job or an old refresh is still alive.
+  await db!`INSERT INTO agent_decisions(turn_id,trace_id,schema_version,intent,decision_kind,next_state,reason_code,confidence,
+    model_provider,model_name,prompt_version,payload_hash)
+    SELECT id,${randomUUID()}::uuid,2,'social','suppress','completed','FIXTURE',1,'fixture','fixture','fixture',decode(repeat('01',32),'hex')
+    FROM messages WHERE batch_id=(SELECT direct_batch_id FROM studyx_private.whatsapp_webhook_inbox WHERE id=${captureId}::uuid)
+      AND direction='inbound' LIMIT 1`;
+  expect(await isCurrentDirectWhatsAppTyping(db!,job,inboundId)).toBe(false);
   const newer='wamid.ops.'+randomUUID();
   await captureWhatsAppWebhookBatch(slug,account,[{kind:'message',message_id:newer,status:'',occurred_at:new Date().toISOString(),
    payload:{message:{id:newer,from:sender,type:'text',text:{body:'Otro texto privado.'}}}}],db!);

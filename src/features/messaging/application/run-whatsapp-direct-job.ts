@@ -140,7 +140,9 @@ async function configuredPorts(): Promise<DirectJobPorts> {
         ) latest
         WHERE origin.id=${job.captureId}::uuid AND origin.workspace_id=${s.workspaceId}::uuid
           AND origin.business_account_id=${s.wabaId} AND origin.phone_number_id=${s.phoneNumberId}
-          AND (${batchId??null}::uuid IS NULL OR latest.direct_batch_id=${batchId??null}::uuid)`;
+          AND (${batchId??null}::uuid IS NULL OR latest.direct_batch_id=${batchId??null}::uuid)
+          AND NOT EXISTS(SELECT 1 FROM agent_decisions decision JOIN messages turn ON turn.id=decision.turn_id
+            WHERE turn.batch_id=latest.direct_batch_id)`;
       if (!capture) return () => {};
       const channel = new WhatsAppCloudChannel({ ...config, integrationId: `${s.wabaId}:${s.phoneNumberId}`,
         timeoutMs: Math.max(1, Math.min(config.requestTimeoutMs, (job.deadlineAt ?? Date.now() + config.requestTimeoutMs) - Date.now())) });
