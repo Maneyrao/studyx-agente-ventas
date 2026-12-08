@@ -51,13 +51,25 @@ export async function loadWhatsAppAppointmentDeadline(db: DbClient, callId: stri
   return row?.cutoff?.toISOString() ?? null;
 }
 
+type AppointmentTurn = { turn_id: string; conversation_id: string; contact_id: string };
+
 /** Scope to this intervention after the most recent real, provider-accepted reminder. */
 export async function findLiveCallAppointment(
   db: DbClient,
-  input: { turn_id: string; conversation_id: string; contact_id: string },
+  input: AppointmentTurn,
   lock = false,
 ): Promise<LiveCallAppointment | null> {
   if (!callAppointmentsEnabled()) return null;
+  // The shared resilient client executes nested SQL tags as separate queries.
+  // Use the native transaction client for fragments; keep the reservation's
+  // existing transaction so its row lock lasts through consumption.
+  if (!lock && 'begin' in db) {
+    return db.begin('read only', tx => queryLiveCallAppointment(tx, input, false));
+  }
+  return queryLiveCallAppointment(db, input, lock);
+}
+
+async function queryLiveCallAppointment(db: DbClient, input: AppointmentTurn, lock: boolean): Promise<LiveCallAppointment | null> {
   const rows = await db<LiveCallAppointment[]>`
     SELECT f.id, f.appointment_revision AS revision
     FROM retell_followup_requests f

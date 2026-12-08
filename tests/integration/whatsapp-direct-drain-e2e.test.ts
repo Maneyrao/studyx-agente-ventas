@@ -91,6 +91,23 @@ run('direct WhatsApp end to end through the drain', () => {
   });
   afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
 
+  it('answers a burst with appointments enabled and leaves the shared connection usable', async () => {
+    const previous = process.env.STUDYX_CALL_APPOINTMENTS_ENABLED;
+    vi.stubEnv('STUDYX_CALL_APPOINTMENTS_ENABLED', 'true');
+    try {
+      const transport: Transport = { requests: 0, sends: 0, instructions: [] };
+      stubTransport(transport);
+      const sender = `1512${randomInt(10000000, 99999999)}`;
+      const ids = [await capture(sender, 'buenas'), await capture(sender, 'quiero info')];
+      expect(await drain('appointments-on')).toMatchObject({ failed: 0 });
+      expect(transport).toMatchObject({ requests: 1, sends: 1 });
+      expect(await jobStates(ids)).toEqual(['completed', 'completed']);
+      expect((await sql`SELECT 1 AS alive`)[0].alive).toBe(1);
+    } finally {
+      vi.stubEnv('STUDYX_CALL_APPOINTMENTS_ENABLED', previous);
+    }
+  }, 20_000);
+
   it('answers a single message once, with no other event and no sweep', async () => {
     const transport: Transport = { requests: 0, sends: 0, instructions: [] };
     stubTransport(transport);
