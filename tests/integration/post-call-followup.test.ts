@@ -1,3 +1,7 @@
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
+import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
+import { NextRequest } from 'next/server';
 import { createHmac, randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -1465,4 +1469,50 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
     await expect(store.hasVerifiedPayment(fixture.contactId, newerWorkspaceId, fixture.callId, 'telegram_sandbox')).resolves.toBe(false);
     await expect(store.hasVerifiedPayment(fixture.contactId, fixture.workspaceId, fixture.callId, 'telegram_sandbox')).resolves.toBe(true);
   });
+  it('recovers a durable Meta dispatch failure through the real HTTP cron without after and sends once', async () => {
+    const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+    const [identity] = await sql<{phone:string;thread_id:string}[]>`SELECT c.phone,v.channel_thread_id AS thread_id FROM contacts c
+      JOIN conversations v ON v.contact_id=c.id WHERE c.id=${fixture.contactId}::uuid AND v.id=${fixture.conversationId}::uuid`;
+    const scope = { workspaceId:fixture.workspaceId,wabaId:'801',phoneNumberId:'802' };
+    stubWhatsAppPilotFixture(scope,identity.phone,['turn','message','call','followup']);
+    for (const [key,value] of Object.entries({ STUDYX_WHATSAPP_DIRECT_ENABLED:'true',WHATSAPP_CLOUD_ACCESS_TOKEN:'synthetic-local-token',
+      WHATSAPP_CLOUD_PHONE_NUMBER_ID:scope.phoneNumberId,WHATSAPP_CLOUD_GRAPH_API_VERSION:'v22.0',CRON_SECRET:'synthetic-cron-secret' })) vi.stubEnv(key,value);
+    await new PostgresWhatsAppRouteStore(sql).create(scope,'meta');
+    await sql`INSERT INTO studyx_private.whatsapp_scoped_identities(workspace_id,waba_id,phone_number_id,sender_id,contact_id,canonical_thread_id)
+      VALUES(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${identity.phone.slice(1)},${fixture.contactId}::uuid,${identity.thread_id}::uuid)`;
+    // The synthetic failure originated under this Meta owner; no follow-up request has begun.
+    await sql`UPDATE call_sessions SET provider_call_id=NULL,error_code='SYNTHETIC_CREATE_REJECTED',
+      whatsapp_route=studyx_private.followup_route_snapshot(conversation_id) WHERE id=${fixture.callId}::uuid`;
+    const [workspace]=await sql<{slug:string}[]>`SELECT slug FROM workspaces WHERE id=${fixture.workspaceId}::uuid`;
+    const inboundId='wamid.window.'+randomUUID();
+    await captureWhatsAppWebhookBatch(workspace.slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
+      {kind:'message',message_id:inboundId,status:'',occurred_at:new Date().toISOString(),payload:{message:{id:inboundId,
+        from:identity.phone.slice(1),type:'text',text:{body:'Confirmo la llamada.'}}}},
+    ],sql);
+    const sends: string[]=[];
+    vi.stubGlobal('fetch',vi.fn(async (input: RequestInfo|URL,init?:RequestInit) => {
+      const url=new URL(input instanceof Request ? input.url : String(input));
+      if(url.hostname!=='graph.facebook.com' || !url.pathname.endsWith('/802/messages')) throw new Error('UNEXPECTED_EXTERNAL_TRANSPORT');
+      const body=JSON.parse(String(init?.body));
+      expect(body.to).toBe(identity.phone.slice(1));
+      sends.push(body.text.body);
+      return Response.json({messages:[{id:'wamid.cron.'+randomUUID()}]});
+    }));
+    const composer=vi.spyOn(agentANarrative,'createAgentAPostCallComposer').mockReturnValue(composeFollowup);
+    try {
+      const {GET}=await import('@/app/api/cron/post-call-followup/route');
+      const request=()=>new NextRequest('http://localhost/api/cron/post-call-followup',{headers:{authorization:'Bearer synthetic-cron-secret'}});
+      const first=await GET(request());
+      expect(first.status).toBe(200);
+      const report=await first.json();
+      expect(report.findings.find((item:{call_id:string})=>item.call_id===fixture.callId)).toMatchObject({action:'send',reason:'CALL_FAILED'});
+      expect(sends).toHaveLength(1);
+      expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
+      expect(await systemCallResultEventCount(fixture.callId)).toBe(1);
+      expect((await GET(request())).status).toBe(200);
+      expect(sends).toHaveLength(1);
+      expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
+    } finally { composer.mockRestore();vi.unstubAllGlobals();vi.unstubAllEnvs(); }
+  });
+
 });
