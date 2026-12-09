@@ -4,11 +4,11 @@ import path from 'node:path';
 import ts from 'typescript';
 
 // Last reviewed application commit: natural sales brain v224 / prompt v131,
-// Paid package identities, sandbox reconciliation and voice material receipts.
+// Recover missing Retell lifecycle events without redialing.
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = '546fa1d83c99cb24cab651f125aa10f6f45d93e6';
+export const BOT_RELEASE_BASE_SHA = '64bea7830cf29d60908b0d742dff7485cb332a8d';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v224';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v131';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
