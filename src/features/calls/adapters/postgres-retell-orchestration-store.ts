@@ -829,7 +829,17 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (workspace.conversation_id !== input.conversationId) {
       return { sent: false, reference: null, reason: 'CONVERSATION_MISMATCH' };
     }
-    const rows = await this.db<Array<{ id: string; content: string; metadata: Record<string, unknown> }>>`
+    // The full catalog is generated only on explicit request by the voice tool.
+    // Never substitute a course syllabus or a model-provided URL for it.
+    const rows = input.type === 'catalogo'
+      ? await this.db<Array<{ id: string; content: string; metadata: Record<string, unknown> }>>`
+        SELECT 'catalogo' AS id, 'Diplomados disponibles en Studyx' || chr(10) || chr(10) ||
+          string_agg('• ' || display_name, chr(10) ORDER BY display_name, code) AS content,
+          '{"protected_facts":[{"kind":"certification","value":"diploma"},{"kind":"modality","value":"online"}]}'::jsonb AS metadata
+        FROM offerings WHERE workspace_id = ${workspace.id}::uuid
+          AND status = 'active' AND offering_type = 'course' AND btrim(display_name) <> ''
+        HAVING count(*) > 0`
+      : await this.db<Array<{ id: string; content: string; metadata: Record<string, unknown> }>>`
       SELECT ks.id, ks.content, ks.metadata
       FROM knowledge_sources AS ks
       WHERE ks.workspace_id = ${workspace.id}::uuid

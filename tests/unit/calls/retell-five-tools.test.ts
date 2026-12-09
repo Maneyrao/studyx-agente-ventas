@@ -208,6 +208,7 @@ describe('remaining Retell orchestration tools', () => {
     });
     expect(result.body).toEqual({
       ok: true,
+      enviado: true, canal: 'telegram', referencia: 'delivery_1',
       pago: { enviado: true, canal: 'telegram', referencia: 'delivery_1' },
     });
     expect(result.deps.orchestration.requestAgentAPaymentLink).toHaveBeenCalledWith({
@@ -292,6 +293,7 @@ describe('remaining Retell orchestration tools', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
       ok: true,
+      enviado: true, canal: 'telegram', referencia: 'delivery_1',
       pago: { enviado: true, canal: 'telegram', referencia: 'delivery_1' },
     });
     expect(deps.calls.resolveRetellToolCall).toHaveBeenCalledWith({
@@ -307,6 +309,7 @@ describe('remaining Retell orchestration tools', () => {
     });
     expect(result.body).toEqual({
       ok: true,
+      enviado: true, canal: 'telegram', referencia: 'delivery_1',
       pago: { enviado: true, canal: 'telegram', referencia: 'delivery_1' },
     });
     expect(result.deps.orchestration.requestAgentAPaymentLink).toHaveBeenCalledWith({
@@ -328,6 +331,7 @@ describe('remaining Retell orchestration tools', () => {
     });
     expect(result.body).toEqual({
       ok: true,
+      enviado: true, canal: 'telegram', referencia: 'delivery_1',
       pago: { enviado: true, canal: 'telegram', referencia: 'delivery_1' },
     });
     expect(result.deps.orchestration.requestAgentAPaymentLink).toHaveBeenCalledWith({
@@ -338,6 +342,17 @@ describe('remaining Retell orchestration tools', () => {
       course: 'reparacion_celulares',
       paymentPlan: 'monthly_12',
     });
+  });
+
+  it.each(['WHATSAPP_SEND_AMBIGUOUS', 'CONCURRENT_SEND_IN_PROGRESS'])('preserves uncertainty for %s', async reason => {
+    const deps = dependencies({ requestAgentAPaymentLink: vi.fn(async () => ({
+      sent: false, reference: 'delivery_1', reason,
+    })) });
+    const result = await invoke('enviar_link_pago', {
+      curso: 'reparacion_celulares', plan_code: 'monthly_12',
+    }, deps);
+    expect(result.body).toMatchObject({ ok: false, estado_envio: 'sin_confirmar', error: { code: reason } });
+    expect(result.body).not.toHaveProperty('enviado');
   });
 
   it('passes ambiguous cuotas through for durable backend resolution without guessing 6 or 12', async () => {
@@ -383,6 +398,14 @@ describe('remaining Retell orchestration tools', () => {
     });
     expect(result.deps.orchestration.verifyPayment).toHaveBeenCalledWith(expect.objectContaining({
       callId: internalCallId,
+    }));
+  });
+
+  it('routes an explicit full catalog request without requiring a course', async () => {
+    const result = await invoke('enviar_material', { tipo: 'catalogo' });
+    expect(result.body).toMatchObject({ ok: true, enviado: true });
+    expect(result.deps.orchestration.sendMaterial).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'catalogo', callId: internalCallId, conversationId,
     }));
   });
 

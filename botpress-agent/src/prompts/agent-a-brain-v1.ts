@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v223' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v224' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -156,6 +156,16 @@ function promptContextPresentationV1(context: AgentAContextV1): AgentAContextV1 
  * to say; this block only exposes the exact package names. */
 function verifiedPostSalePackageContextV1(context: AgentAContextV1): string {
   const verification = context.commercial_state.payment_verification
+  const snapshot = context.capabilities.course_bonus
+  if (snapshot?.paid_snapshot && verification?.status === 'paid' && verification.paid_at
+    && snapshot.interest_offering_code === verification.offering_code) {
+    const active = verification.fulfillment?.access_message_status === 'sent'
+      && ['active', 'already_enrolled'].includes(verification.fulfillment.enrollment_status)
+    return `<paid_package>
+${inertJson({ paid_course: verification.offering_code, included_bonuses: snapshot.delivered_bonus_offerings, access_confirmed: active })}
+Sólo los cursos de included_bonuses están bonificados en este pago. Si pregunta, confirma los que figuran con sus nombres exactos, role=bonus y state:payment_verified:v1. Si la lista está vacía, no inventes bonificados. Corrige cualquier negativa previa. No los presentes como una posibilidad ni vuelvas a negociarlos. La inclusión no prueba que el alta o el envío de accesos hayan terminado. Para eso usa fulfillment. Si pide el acceso y sigue pendiente, explica que el pago está confirmado y falta confirmar la activación. No niegues que Studyx envía los accesos por este chat, no prometas plazos ni digas que se derivó sin constancia.
+</paid_package>`
+  }
   const fulfillment = verification?.fulfillment
   if (verification?.status !== 'paid'
     || !fulfillment
@@ -194,7 +204,7 @@ export function hasDirectBonusContextV1(context: AgentAContextV1): boolean {
   const promotion=context.commercial_state.promotion;
   // Creation permission can be off during rollback while a direct package
   // still exists. A legacy review offer has no cycle/version identity.
-  return capability?.enabled===true || Boolean(
+  return capability?.paid_snapshot===true || capability?.enabled===true || Boolean(
     capability?.promotion_code && capability.promotion_cycle_id && (capability.offer_version ?? 0)>0
       && capability.package_status
     || promotion?.promotion_code && promotion.promotion_cycle_id && promotion.offer_version>0

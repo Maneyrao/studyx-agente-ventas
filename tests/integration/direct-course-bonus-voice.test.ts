@@ -1,3 +1,4 @@
+import { readCourseBonusCapabilityV1 } from '@/features/promotions/application/read-course-bonus-capability';
 import { recordPaymentEvent } from '@/features/payments/application/record-payment-event';
 import { offerBonusWithMotive } from '../helpers/offer-bonus';
 import { recordModelPriceObjection, seedPriorModelNegotiation } from '../helpers/record-model-negotiation-facts';
@@ -122,6 +123,28 @@ run('direct course bonus voice continuity',()=>{
     expect(await db!`SELECT call_id FROM voice_course_selections WHERE conversation_id=${f.common.conversationId}`).toHaveLength(2);
     expect(await db!`SELECT id FROM messages WHERE conversation_id=${f.common.conversationId} AND direction='inbound'`).toEqual(before);
   });
+  it('exposes only paid gifts to the original chat without reopening negotiation or requiring enrollment',async()=>{
+    vi.stubEnv('PAYMENT_LINK_ENVIRONMENT','test');
+    const f=await fixture(); await f.append(2);
+    expect(await f.store.requestAgentAPaymentLink(f.payment())).toMatchObject({sent:true});
+    const [payment]=await db!`SELECT id FROM payments WHERE contact_id=${f.common.contactId}`;
+    const read=(conversation_id=f.common.conversationId)=>readCourseBonusCapabilityV1({
+      conversation_id,contact_id:f.common.contactId,workspace_slug:f.common.workspaceSlug,
+      selected_offering_code:f.common.course,channel:'text',
+    },{db:db!});
+    expect((await read()).paid_snapshot).toBeUndefined();
+    for (const type of ['checkout_creation_started','checkout_created','checkout_completed_paid'] as const) {
+      await recordPaymentEvent(db!,{payment_id:payment.id,provider:'stripe',provider_event_id:randomUUID(),event:{type},payload:{}});
+    }
+    vi.stubEnv('CENTRAL_CARGA_BONUS_ENABLED','false');
+    expect(await read()).toMatchObject({paid_snapshot:true,may_offer_bonus:false,may_accept_offer:false,
+      may_send_promoted_payment:false,may_reopen_negotiation:false,delivered_bonus_offerings:
+        f.courses.slice(1,3).map((c,i)=>({code:c.code,display_name:'Course '+(i+1),position:i+1}))});
+    expect((await read(randomUUID())).paid_snapshot).toBeUndefined();
+    vi.stubEnv('PAYMENT_LINK_ENVIRONMENT','live');
+    expect((await read()).paid_snapshot).toBeUndefined();
+  });
+
   it('a pending checkout keeps its course: the voice course change is not recorded and nothing is superseded',async()=>{
     const f=await fixture();
     expect(await f.store.requestAgentAPaymentLink(f.payment())).toMatchObject({sent:true});

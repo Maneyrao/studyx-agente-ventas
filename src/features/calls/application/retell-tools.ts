@@ -105,7 +105,7 @@ export interface RetellOrchestrationStore {
     readonly contactId: string;
     readonly conversationId: string;
     readonly workspaceSlug: string;
-    readonly type: 'temario' | 'testimonios' | 'acceso_campus' | 'comprobante';
+    readonly type: 'catalogo' | 'temario' | 'testimonios' | 'acceso_campus' | 'comprobante';
     readonly course?: string;
   }): Promise<{
     readonly sent: boolean;
@@ -336,7 +336,7 @@ const ToolArgsSchemas = {
     referencia_pago: z.string().trim().max(255).optional().transform((value) => value || undefined),
   }).strict(),
   enviar_material: z.object({
-    tipo: z.enum(['temario', 'testimonios', 'acceso_campus', 'comprobante']),
+    tipo: z.enum(['catalogo', 'temario', 'testimonios', 'acceso_campus', 'comprobante']),
     curso: CourseTextSchema.optional(),
   }).strict(),
   derivar_a_asesor_humano: z.object({
@@ -373,6 +373,8 @@ const RETELL_TOOL_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   PLAN_SELECTION_REQUIRED: 'Necesito saber si prefiere 6 o 12 cuotas antes de enviar el link.',
   PAYMENT_PLAN_UNAVAILABLE: 'Esa forma de pago no está disponible para esta oferta.',
   PAYMENT_LINK_NOT_CONFIGURED: 'El link de pago todavía no está configurado.',
+  PAYMENT_LINK_ALREADY_SENT: 'Hay un envío anterior con otros datos. Verifica el paquete vigente antes de indicar qué enlace usar.',
+  PAYMENT_LINK_STALE: 'El enlace salió, pero no pude confirmar que siga vigente. No indiques que lo pague hasta verificarlo.',
   PAYMENT_UNAVAILABLE: 'No pude preparar el link de pago en este momento.',
   PAYMENT_NOT_FOUND: 'El pago todavía no figura en el sistema.',
   PAYMENT_NOT_VERIFIED: 'El pago todavía no figura verificado en el sistema.',
@@ -395,6 +397,14 @@ const RETELL_TOOL_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
 };
 
 function resultError(code: string, status = 200): Response {
+  if (['CHANNEL_SEND_AMBIGUOUS', 'WHATSAPP_SEND_AMBIGUOUS', 'BOTPRESS_SEND_NETWORK_AMBIGUOUS',
+    'TELEGRAM_SEND_AMBIGUOUS', 'CONCURRENT_SEND_IN_PROGRESS', 'WHATSAPP_ROUTE_STALE_OR_IN_FLIGHT'].includes(code)) {
+    return Response.json({
+      ok: false, estado_envio: 'sin_confirmar',
+      motivo: 'Todavía no tengo confirmación del envío. Puede haber llegado. No lo repitas ni lo des por fallido.',
+      error: { code },
+    }, { status });
+  }
   if (code === 'PROMOTIONAL_COURSE_INVALID') {
     return Response.json({ ok: false, motivo: 'curso_promocional_invalido' }, { status });
   }
@@ -862,6 +872,7 @@ async function runOrchestrationTool(
     return result.sent
       ? Response.json({
           ok: true,
+          enviado: true, canal: result.channel, referencia: result.reference,
           pago: { enviado: true, canal: result.channel, referencia: result.reference },
         })
       : resultError(result.reason ?? 'PAYMENT_UNAVAILABLE');

@@ -433,7 +433,7 @@ describe('Agent A Brain prompt', () => {
     expect(JSON.parse(encoded)).toEqual(current);
     expect(instructions).not.toContain('<current_turn_guidance>');
     expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v131');
-    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v223');
+    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v224');
   });
 
   it('presents the current conversation after the large factual context without mutating it', () => {
@@ -461,6 +461,22 @@ describe('Agent A Brain prompt', () => {
       .replace(STUDYX_AGENT_A_CANONICAL_PROMPT, '');
     expect(technicalOnly).toContain('A model-authored recommendation is not a customer selection');
     expect(technicalOnly).toContain('continue_by_chat only for an explicit preference to keep using chat instead of a call');
+  });
+
+  it('distinguishes included voice bonuses from active access while enrollment is pending', () => {
+    const current = context();
+    current.commercial_state.payment_verification = {status:'paid', offering_code:'redes-informaticas',
+      plan_code:'monthly_12', paid_at:'2026-12-09T18:05:36.000Z', fulfillment:null};
+    const courses = ['Real Estate','Inglés 1','Inglés 2'].map((display_name,i) => ({ code:'course_'+i,display_name,position:i+1 }));
+    current.capabilities.course_bonus = {paid_snapshot:true, enabled:false, may_offer_bonus:false,
+      status:'accepted', package_status:'attached', may_schedule_checkin:false, may_request_review:false,
+      may_accept_offer:false, may_send_promoted_payment:false, promotion_code:null,
+      interest_offering_code:'redes-informaticas', bonus_offerings:courses, delivered_bonus_offerings:courses};
+    const block = buildAgentABrainInstructionsV1(current).split('<paid_package>')[1]?.split('</paid_package>')[0] ?? '';
+    for (const c of courses) expect(block).toContain(c.display_name);
+    expect(block).toContain('"access_confirmed":false');
+    current.commercial_state.payment_verification.offering_code = 'other';
+    expect(buildAgentABrainInstructionsV1(current)).not.toContain('<paid_package>');
   });
 
   it('surfaces the verified post-sale package identities without adding sales behavior', () => {

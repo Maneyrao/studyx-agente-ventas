@@ -7,7 +7,7 @@ import { openLocalTestDatabase } from '../helpers/db';
 import { reservePayment } from '@/features/payments/application/reserve-payment';
 import { createCheckout } from '@/features/payments/application/create-checkout';
 import { FakePaymentProvider } from '@/features/payments/adapters/fake-payment-provider';
-import { processStripeWebhook } from '@/features/payments/application/process-stripe-webhook';
+import { processStripeWebhook, recoverSandboxCheckout } from '@/features/payments/application/process-stripe-webhook';
 import {
   reservePaymentLink,
   reserveStripeVerificationLink,
@@ -224,6 +224,36 @@ run('stripe payment webhook', () => {
       stripe, webhookSecret: WEBHOOK_SECRET, expectedEnvironment: 'test',
     });
     expect(result.body).toEqual({ outcome: 'environment_mismatch' });
+  });
+
+  it('recovers only the matching sandbox purchase and deduplicates a later signed webhook', async () => {
+    const fixture = await paymentFixture();
+    await db!`UPDATE contacts SET email='test@example.org' WHERE id=${fixture.contactId}::uuid`;
+    const reserved = await reservePaymentLink(db!, {
+      workspace_id: fixture.workspaceId, contact_id: fixture.contactId, offering_id: fixture.offeringId,
+      plan_code: 'one_time', idempotency_key: randomUUID(), payment_link_url: 'https://buy.stripe.com/test_link',
+    });
+    const session = { id: 'cs_test_' + randomUUID(), status: 'complete', payment_status: 'paid', livemode: false,
+      payment_link: 'plink_test', client_reference_id: reserved.payment_id, currency: 'usd', amount_total: 36000,
+      mode: 'payment', customer_details: { email: 'test@example.org' } };
+    const event = { id: 'evt_' + randomUUID(), type: 'checkout.session.completed', livemode: false, data: { object: session } };
+    const api = { events: { retrieve: async () => event },
+      checkout: { sessions: { retrieve: async () => session } },
+      paymentLinks: { retrieve: async () => ({ url: 'https://buy.stripe.com/test_link', livemode: false }) } } as unknown as Stripe;
+    const input = { eventId: event.id, paymentId: reserved.payment_id, contactId: fixture.contactId };
+    const recover = (contactId = input.contactId) => recoverSandboxCheckout({ db: db!, stripe: api }, { ...input, contactId });
+    await expect(recover(randomUUID())).rejects.toThrow('SANDBOX_PAYMENT_MISMATCH');
+    event.livemode = true;
+    await expect(recover()).rejects.toThrow('UNEXPECTED_STRIPE_EVENT');
+    event.livemode = false;
+    session.amount_total = 1;
+    await expect(recover()).rejects.toThrow('SANDBOX_PAYMENT_MISMATCH');
+    expect(await paymentStatus(input.paymentId)).toBe('reserved');
+    session.amount_total = 36000;
+    await expect(recover()).resolves.toMatchObject({ verifiedPaymentId: input.paymentId });
+    const payload = JSON.stringify(event);
+    await expect(deliver(payload, signed(payload))).resolves.toMatchObject({ body: { outcome: 'duplicate', status: 'paid' } });
+    expect(await fulfillmentCount(input.paymentId)).toBe(1);
   });
 
   it('correlates a shared Payment Link by client_reference_id and applies its first paid charge', async () => {

@@ -1046,6 +1046,23 @@ run('Retell five tools PostgreSQL adapter', () => {
     })).resolves.toEqual({ found: true, state: 'paid' });
   });
 
+  it('sends the active workspace catalog once per call and refuses an empty catalog', async () => {
+    const ids = await callFixture();
+    const other = await callFixture();
+    await db!`UPDATE offerings SET display_name='Fotografía con Celulares para Tiendas Online' WHERE id=${ids.offeringId}::uuid`;
+    await db!`UPDATE offerings SET display_name='Foreign' WHERE workspace_id=${other.workspaceId}::uuid`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, { sendOutbound: outbound.send });
+    const request = { callId: ids.callId, contactId: ids.contactId, conversationId: ids.conversationId,
+      workspaceSlug: ids.workspaceSlug, type: 'catalogo' as const };
+    for (let i = 0; i < 2; i++) await expect(store.sendMaterial(request)).resolves.toMatchObject({ sent: true });
+    expect(outbound.calls).toHaveLength(1);
+    expect(outbound.calls[0]).toMatchObject({ conversationId: ids.conversationId, purpose: 'support',
+      text: 'Diplomados disponibles en Studyx\n\n• Fotografía con Celulares para Tiendas Online' });
+    await db!`UPDATE offerings SET status='archived' WHERE workspace_id=${ids.workspaceId}::uuid`;
+    await expect(store.sendMaterial(request)).resolves.toMatchObject({ sent: false, reason: 'MATERIAL_UNAVAILABLE' });
+  });
+
   it('sends approved material only when exact canonical URL/fact authorization passes', async () => {
     const ids = await callFixture();
     const outbound = sender();
