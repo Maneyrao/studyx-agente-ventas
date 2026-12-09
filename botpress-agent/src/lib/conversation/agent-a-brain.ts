@@ -2085,7 +2085,9 @@ export function validateAgentATurnProposalV1(input: {
   // inherit those gifts.
   const deliveredPackageIsCurrent = directBonusCapability?.interest_offering_code === paidOfferingCode
     && !['cancelled', 'expired'].includes(directBonusCapability?.package_status ?? '');
-  const authorizedBonusOfferingNames = hasDirectBonusContextV1(input.context)
+  const authorizedBonusOfferingNames = directBonusCapability?.paid_snapshot && deliveredPackageIsCurrent
+    ? (directBonusCapability.delivered_bonus_offerings ?? []).map(o => o.display_name)
+    : hasDirectBonusContextV1(input.context)
     ? [...(deliveredPackageIsCurrent ? directBonusCapability?.delivered_bonus_offerings ?? [] : []).flatMap(o => {
       const active = input.context.catalog.available_offerings.find(offering => offering.code === o.code);
       return active ? [active.display_name] : [];

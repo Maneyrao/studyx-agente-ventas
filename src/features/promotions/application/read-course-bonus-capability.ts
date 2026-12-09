@@ -26,6 +26,7 @@ export type CourseBonusCapabilityStatus =
 
 export interface CourseBonusCapabilityV1 {
   readonly ladder?: CourseBonusLadderV1;
+  readonly paid_snapshot?: true;
   readonly enabled?: boolean;
   readonly max_bonus_courses?: CourseBonusMaxCoursesV1;
   readonly may_offer_bonus?: boolean;
@@ -717,6 +718,35 @@ export async function readCourseBonusCapabilityV1(input: {
   readonly now?: Date;
 }, deps: { readonly db: DbClient }): Promise<CourseBonusCapabilityV1> {
   try {
+    // Voice checkouts can have no promotion_offers row. Once paid, only the
+    // sealed purchase defines its gifts, independently of new-offer switches.
+    const environment = process.env.PAYMENT_LINK_ENVIRONMENT;
+    if (input.channel === 'text' && input.selected_offering_code && (environment === 'test' || environment === 'live')) {
+      const [snapshot] = await deps.db<Array<{ courses: NonNullable<CourseBonusCapabilityV1['delivered_bonus_offerings']> }>>`
+        SELECT COALESCE((SELECT jsonb_agg(jsonb_build_object('code',b.offering_code_snapshot,
+          'display_name',b.offering_display_name_snapshot,'position',b.position) ORDER BY b.position)
+          FROM payment_bonus_offerings b WHERE b.payment_id=p.id),'[]'::jsonb) AS courses
+        FROM payments p
+        JOIN workspaces w ON w.id=p.workspace_id AND w.slug=${input.workspace_slug} AND w.status='active'
+        JOIN offerings o ON o.id=p.offering_id AND o.workspace_id=w.id AND o.code=${input.selected_offering_code}
+        JOIN conversation_sales_context_states_v1 s ON s.workspace_id=w.id AND s.contact_id=p.contact_id
+          AND s.conversation_id=p.source_conversation_id AND s.selected_offering_code=o.code AND s.selected_payment_plan=p.plan_code
+        WHERE p.contact_id=${input.contact_id}::uuid AND p.source_conversation_id=${input.conversation_id}::uuid
+          AND p.provider='stripe' AND p.environment=${environment} AND p.status='paid' AND p.paid_at IS NOT NULL
+          AND p.bonus_snapshot_sealed_at IS NOT NULL AND p.pilot_quarantined_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions r WHERE r.payment_id=p.id)
+          AND NOT EXISTS (SELECT 1 FROM payment_reconciliation_cases r WHERE r.payment_id=p.id AND r.status='open')
+          AND NOT EXISTS (SELECT 1 FROM payments newer WHERE newer.workspace_id=p.workspace_id
+            AND newer.contact_id=p.contact_id AND newer.offering_id=p.offering_id AND newer.environment=p.environment
+            AND newer.provider='stripe' AND newer.plan_code=p.plan_code AND newer.status='paid' AND newer.paid_at IS NOT NULL
+            AND (newer.created_at,newer.id)>(p.created_at,p.id))
+        LIMIT 1`;
+      if (snapshot && Array.isArray(snapshot.courses)) return hidden('accepted', {
+        paid_snapshot: true, enabled: false, may_offer_bonus: false, may_reopen_negotiation: false,
+        interest_offering_code: input.selected_offering_code, package_status: 'attached',
+        bonus_offerings: snapshot.courses, delivered_bonus_offerings: snapshot.courses,
+      });
+    }
     const flow = loadCourseBonusFlowConfig();
     if (flow.mode === 'review' && input.channel === 'text' && (input.selected_offering_code || input.source_turn_id)) {
       const obligation=await readDirectCapability(input,deps.db,flow.maxBonusCourses ?? 3);

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   vi.resetModules();
 });
@@ -23,8 +24,12 @@ describe('Retell event route boundary', () => {
   });
 
   it.each([
-    ['ended', 'no_answer'], ['ended', 'failed'], ['ended', 'timed_out'], ['analyzed', 'completed'],
-  ] as const)('acknowledges %s/%s before scheduling immediate composition without an analysis sleep', async (eventType, callStatus) => {
+    ['ended', 'no_answer', false, 'immediate'], ['ended', 'failed', false, 'immediate'],
+    ['ended', 'timed_out', false, 'immediate'], ['analyzed', 'completed', true, 'immediate'],
+    ['ended', 'completed', true, 'immediate'], ['ended', 'completed', false, 'delayed'],
+    ['analyzed', 'in_progress', true, 'none'], ['started', 'in_progress', false, 'none'],
+  ] as const)('routes %s/%s analysisReady=%s to %s', async (eventType, callStatus, analysisReady, timing) => {
+    vi.useFakeTimers();
     const runPostCallFollowup = vi.fn(async () => ({
       trace_id: 'trace',
       examined: 1,
@@ -56,6 +61,7 @@ describe('Retell event route boundary', () => {
           callId: '7c2c4052-54dd-4125-bf6f-b7cf91a244df',
           eventType,
           callStatus,
+          analysisReady,
         });
         return new Response(null, { status: 204 });
       }),
@@ -78,12 +84,23 @@ describe('Retell event route boundary', () => {
 
     expect(response.status).toBe(204);
     expect(runPostCallFollowup).not.toHaveBeenCalled();
+    if (timing === 'none') {
+      expect(backgroundTasks).toHaveLength(0);
+      return;
+    }
     expect(backgroundTasks).toHaveLength(1);
-    await backgroundTasks[0]();
+    const task = backgroundTasks[0]();
+    if (timing === 'delayed') {
+      await vi.advanceTimersByTimeAsync(124_999);
+      expect(runPostCallFollowup).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    await task;
+    expect(runPostCallFollowup).toHaveBeenCalledTimes(1);
     expect(runPostCallFollowup).toHaveBeenCalledWith(
       expect.objectContaining({
         call_id: '7c2c4052-54dd-4125-bf6f-b7cf91a244df',
-        grace_seconds: 0,
+        grace_seconds: timing === 'delayed' ? 120 : 0,
       }),
       expect.any(Object),
     );

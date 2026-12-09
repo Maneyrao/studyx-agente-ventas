@@ -433,7 +433,7 @@ describe('Agent A Brain prompt', () => {
     expect(JSON.parse(encoded)).toEqual(current);
     expect(instructions).not.toContain('<current_turn_guidance>');
     expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v131');
-    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v222');
+    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v224');
   });
 
   it('presents the current conversation after the large factual context without mutating it', () => {
@@ -463,6 +463,22 @@ describe('Agent A Brain prompt', () => {
     expect(technicalOnly).toContain('continue_by_chat only for an explicit preference to keep using chat instead of a call');
   });
 
+  it('distinguishes included voice bonuses from active access while enrollment is pending', () => {
+    const current = context();
+    current.commercial_state.payment_verification = {status:'paid', offering_code:'redes-informaticas',
+      plan_code:'monthly_12', paid_at:'2026-12-09T18:05:36.000Z', fulfillment:null};
+    const courses = ['Real Estate','Inglés 1','Inglés 2'].map((display_name,i) => ({ code:'course_'+i,display_name,position:i+1 }));
+    current.capabilities.course_bonus = {paid_snapshot:true, enabled:false, may_offer_bonus:false,
+      status:'accepted', package_status:'attached', may_schedule_checkin:false, may_request_review:false,
+      may_accept_offer:false, may_send_promoted_payment:false, promotion_code:null,
+      interest_offering_code:'redes-informaticas', bonus_offerings:courses, delivered_bonus_offerings:courses};
+    const block = buildAgentABrainInstructionsV1(current).split('<paid_package>')[1]?.split('</paid_package>')[0] ?? '';
+    for (const c of courses) expect(block).toContain(c.display_name);
+    expect(block).toContain('"access_confirmed":false');
+    current.commercial_state.payment_verification.offering_code = 'other';
+    expect(buildAgentABrainInstructionsV1(current)).not.toContain('<paid_package>');
+  });
+
   it('surfaces the verified post-sale package identities without adding sales behavior', () => {
     const current = context();
     current.commercial_state.payment_verification = {
@@ -489,6 +505,28 @@ describe('Agent A Brain prompt', () => {
     expect(instructions.split(contract)).toHaveLength(2);
     expect(instructions.replace(STUDYX_AGENT_A_CANONICAL_PROMPT, '')).not.toContain(contract);
     expect(instructions).not.toContain('Call invitation format:');
+  });
+
+  it.each(['oka', 'no me llamaste?'])('keeps an ongoing call above an old voicemail for %s', text => {
+    const current = context();
+    current.turn.batch_messages[0].text = text;
+    current.commercial_state.active_call = { call_id: '00000000-0000-4000-8000-000000000011', status: 'in_progress' };
+    current.commercial_state.last_call_result = {
+      call_id: '00000000-0000-4000-8000-000000000012', result: 'buzon_de_voz',
+      ended_at: '2026-11-06T15:00:00.000Z', announced_to_customer: false,
+    };
+    const instructions = buildAgentABrainInstructionsV1(current);
+    expect(instructions).toContain('The outcome is still unknown');
+    expect(instructions).not.toContain('<exact_last_call_result>');
+  });
+
+  it('does not describe a confirmed sale as a failed phone call', () => {
+    const current = context();
+    current.commercial_state.last_call_result = {
+      call_id: '00000000-0000-4000-8000-000000000012', result: 'venta_confirmada',
+      ended_at: '2026-11-06T15:00:00.000Z', announced_to_customer: false,
+    };
+    expect(buildAgentABrainInstructionsV1(current)).not.toContain('state that it could not be completed');
   });
 
   it('renders the exact authoritative terminal call result instead of a generic failure', () => {

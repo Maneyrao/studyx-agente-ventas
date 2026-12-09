@@ -83,6 +83,51 @@ export async function processStripeWebhook(
     return { status: 400, body: { error: 'SIGNATURE_INVALID' } };
   }
 
+  return applyStripeEvent(event, deps);
+}
+
+/** Recover a missed sandbox webhook from Stripe itself. Never trust a caller-supplied payload. */
+export async function recoverSandboxCheckout(
+  deps: Pick<StripeWebhookDeps, 'db' | 'stripe'>,
+  input: { eventId: string; paymentId: string; contactId: string },
+): Promise<StripeWebhookResult> {
+  const event = await deps.stripe.events.retrieve(input.eventId);
+  if (event.id !== input.eventId || event.livemode !== false || event.type !== 'checkout.session.completed') {
+    throw new Error('UNEXPECTED_STRIPE_EVENT');
+  }
+  const session = event.data.object;
+  if (session.livemode !== false || session.status !== 'complete' || session.payment_status !== 'paid'
+    || session.client_reference_id !== input.paymentId || !session.payment_link
+    || (session.metadata?.payment_id && session.metadata.payment_id !== input.paymentId)) {
+    throw new Error('UNVERIFIED_SANDBOX_CHECKOUT');
+  }
+  const current = await deps.stripe.checkout.sessions.retrieve(session.id);
+  if (current.id !== session.id || current.livemode !== false || current.status !== 'complete'
+    || current.payment_status !== 'paid' || current.client_reference_id !== input.paymentId
+    || current.payment_link !== session.payment_link || current.amount_total !== session.amount_total
+    || current.currency !== session.currency || current.mode !== session.mode) {
+    throw new Error('CHECKOUT_STATE_MISMATCH');
+  }
+  const link = await deps.stripe.paymentLinks.retrieve(String(session.payment_link));
+  if (link.livemode !== false || !link.url.startsWith('https://buy.stripe.com/test_')) throw new Error('INVALID_TEST_LINK');
+  const [payment] = await deps.db`
+    SELECT p.id FROM payments p
+    WHERE p.id=${input.paymentId}::uuid AND p.contact_id=${input.contactId}::uuid
+      AND p.environment='test' AND p.provider='stripe' AND p.pilot_quarantined_at IS NULL
+      AND p.status IN ('reserved','pending','paid') AND (p.provider_session_id IS NULL OR p.provider_session_id=${session.id})
+      AND p.checkout_mode=${session.mode} AND p.amount*100=${session.amount_total}
+      AND lower(p.currency)=${session.currency} AND lower(p.registration_email)=${session.customer_details?.email?.toLowerCase() ?? null}
+      AND split_part(p.checkout_url,'?',1)=${link.url}
+      AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id=p.id)
+      AND NOT EXISTS (SELECT 1 FROM payment_reconciliation_cases c WHERE c.payment_id=p.id)
+      AND NOT EXISTS (SELECT 1 FROM payments other WHERE other.id<>p.id AND other.contact_id=p.contact_id
+        AND other.workspace_id=p.workspace_id AND other.offering_id=p.offering_id AND other.status='paid')
+  `;
+  if (!payment) throw new Error('SANDBOX_PAYMENT_MISMATCH');
+  return applyStripeEvent(event, { db: deps.db, expectedEnvironment: 'test' });
+}
+
+async function applyStripeEvent(event: Stripe.Event, deps: Pick<StripeWebhookDeps, 'db' | 'expectedEnvironment'>): Promise<StripeWebhookResult> {
   if (!HANDLED_EVENTS.has(event.type)) {
     return { status: 200, body: { outcome: 'unhandled_event_type' } };
   }

@@ -710,6 +710,7 @@ export const ClaimedTurnSchema = z.object({
     promotion_cycle_id: z.string().uuid().nullable().optional(),
     offer_version: z.number().int().min(0).optional(),
     accepted_at: z.string().nullable().optional(),
+    paid_snapshot: z.literal(true).optional(),
     package_status: z.enum(['pending_review','offered','accepted','cancelled','expired','attached']).nullable().optional(),
     delivered_bonus_offerings: z.array(z.object({code:z.string().trim().min(1),display_name:z.string().trim().min(1).max(240),position:z.number().int().min(1).max(3)}).strict()).max(3).optional(),
     // Compat with a pre-model-owned backend during the bot/backend rollout: the retired probes are accepted here and dropped when the context is built.

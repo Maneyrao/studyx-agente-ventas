@@ -470,6 +470,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
             AND (
               active.status <> 'provider_accepted'
               OR active.provider_accepted_at IS NULL
+              OR active.retell_recheck_at > now()
               OR active.provider_accepted_at > now() - make_interval(secs => ${CALL_START_TIMEOUT_SECONDS})
             )
           ORDER BY active.created_at DESC
@@ -785,6 +786,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
         AND (
           status <> 'provider_accepted'
           OR provider_accepted_at IS NULL
+          OR retell_recheck_at > now()
           OR provider_accepted_at > now() - make_interval(secs => ${CALL_START_TIMEOUT_SECONDS})
         )
       ORDER BY created_at DESC

@@ -380,6 +380,8 @@ export async function reserveCallForDecision(
     WHERE stale.contact_id = ${input.contact_id}::uuid
       AND stale.status = 'provider_accepted'
       AND stale.provider_accepted_at IS NOT NULL
+      -- A Retell GET may already be confirming a real start or end.
+      AND (stale.retell_recheck_at IS NULL OR stale.retell_recheck_at <= now())
       AND stale.provider_accepted_at <= ${nowIso}::timestamptz
         - make_interval(secs => ${CALL_START_TIMEOUT_SECONDS})
       AND NOT EXISTS (

@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v222' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v224' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -26,14 +26,22 @@ On turn_rejection, continue once in your voice and make only the permitted corre
 /** Exact terminal call evidence. This prevents a classified provider result
  * from being weakened into a different, generic operational claim. */
 function exactLastCallResultDirectiveV1(context: AgentAContextV1): string {
+  const active = context.commercial_state.active_call;
+  if (active) {
+    return `<active_call_status>
+${active.status === 'in_progress' ? 'The provider reported a start. This does not prove a person picked up or that the phone rang.' : 'There is a pending call record. Do not claim a connection.'}
+The outcome is still unknown. Ignore older call results. If the customer says the call did not arrive, acknowledge their experience and explain briefly that you have no final result yet. Never infer failure, hangup, voicemail or a successful conversation. Do not offer a retry while active. A short acknowledgment does not close the conversation or restart course discovery.
+</active_call_status>`;
+  }
   const lastCall = context.commercial_state.last_call_result;
   if (!lastCall || lastCall.announced_to_customer === true || !lastCall.result) return '';
   const result = lastCall.result.trim().toLocaleLowerCase('es');
+  if (!['buzon_de_voz', 'voicemail', 'no_answer', 'interrupted', 'disconnected', 'corto_la_llamada', 'failed', 'timed_out'].includes(result)) return '';
   const resultDirective = result === 'buzon_de_voz' || result === 'voicemail'
     ? 'say explicitly that it reached voicemail ("buzón de voz"); do not replace that known result with a generic "no pudo completarse".'
     : result === 'no_answer'
       ? 'say explicitly that the call was not answered; do not invent another cause.'
-      : result === 'interrupted' || result === 'disconnected'
+      : result === 'interrupted' || result === 'disconnected' || result === 'corto_la_llamada'
         ? 'say explicitly that the call was interrupted; do not invent another cause.'
         : 'state that it could not be completed without inventing a cause.';
   return `<exact_last_call_result>
@@ -148,6 +156,16 @@ function promptContextPresentationV1(context: AgentAContextV1): AgentAContextV1 
  * to say; this block only exposes the exact package names. */
 function verifiedPostSalePackageContextV1(context: AgentAContextV1): string {
   const verification = context.commercial_state.payment_verification
+  const snapshot = context.capabilities.course_bonus
+  if (snapshot?.paid_snapshot && verification?.status === 'paid' && verification.paid_at
+    && snapshot.interest_offering_code === verification.offering_code) {
+    const active = verification.fulfillment?.access_message_status === 'sent'
+      && ['active', 'already_enrolled'].includes(verification.fulfillment.enrollment_status)
+    return `<paid_package>
+${inertJson({ paid_course: verification.offering_code, included_bonuses: snapshot.delivered_bonus_offerings, access_confirmed: active })}
+Sólo los cursos de included_bonuses están bonificados en este pago. Si pregunta, confirma los que figuran con sus nombres exactos, role=bonus y state:payment_verified:v1. Si la lista está vacía, no inventes bonificados. Corrige cualquier negativa previa. No los presentes como una posibilidad ni vuelvas a negociarlos. La inclusión no prueba que el alta o el envío de accesos hayan terminado. Para eso usa fulfillment. Si pide el acceso y sigue pendiente, explica que el pago está confirmado y falta confirmar la activación. No niegues que Studyx envía los accesos por este chat, no prometas plazos ni digas que se derivó sin constancia.
+</paid_package>`
+  }
   const fulfillment = verification?.fulfillment
   if (verification?.status !== 'paid'
     || !fulfillment
@@ -186,7 +204,7 @@ export function hasDirectBonusContextV1(context: AgentAContextV1): boolean {
   const promotion=context.commercial_state.promotion;
   // Creation permission can be off during rollback while a direct package
   // still exists. A legacy review offer has no cycle/version identity.
-  return capability?.enabled===true || Boolean(
+  return capability?.paid_snapshot===true || capability?.enabled===true || Boolean(
     capability?.promotion_code && capability.promotion_cycle_id && (capability.offer_version ?? 0)>0
       && capability.package_status
     || promotion?.promotion_code && promotion.promotion_cycle_id && promotion.offer_version>0

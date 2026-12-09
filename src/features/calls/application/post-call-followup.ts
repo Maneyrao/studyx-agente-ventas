@@ -70,7 +70,7 @@ export async function runPostCallFollowup(
   const limit = input.limit ?? DEFAULT_LIMIT;
   const graceSeconds = input.grace_seconds ?? DEFAULT_GRACE_SECONDS;
 
-  await deps.store.expireStaleAcceptedCalls?.({
+  if (!input.call_id) await deps.store.expireStaleAcceptedCalls?.({
     timeout_seconds: CALL_START_TIMEOUT_SECONDS,
   });
 

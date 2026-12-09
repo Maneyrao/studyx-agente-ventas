@@ -233,6 +233,8 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         error_code = COALESCE(stale.error_code, 'CALL_START_TIMEOUT')
       WHERE stale.status = 'provider_accepted'
         AND stale.provider_accepted_at IS NOT NULL
+        -- A Retell GET may already be confirming a real start or end.
+        AND (stale.retell_recheck_at IS NULL OR stale.retell_recheck_at <= now())
         AND stale.provider_accepted_at
           <= now() - make_interval(secs => ${input.timeout_seconds})
         AND NOT EXISTS (
@@ -277,7 +279,13 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
             OR EXISTS (SELECT 1 FROM consent_events WHERE event_key = 'call:' || cs.id::text || ':no_contactar')
           ) AS do_not_contact,
           (
-            EXISTS (
+            ((cs.retell_recovered_at IS NOT NULL AND (
+                cs.completed_at < now() - interval '15 minutes'
+                OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
+                  AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND m.created_at > cs.completed_at)
+                OR EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
+                  AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at)
+              )) OR EXISTS (
               SELECT 1 FROM outbound_deliveries AS resumed_delivery
               JOIN messages AS resumed_message ON resumed_message.id = resumed_delivery.message_id
                 AND resumed_message.conversation_id = cs.conversation_id
@@ -288,7 +296,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
                 AND resumed_delivery.state IN ('submitted', 'delivered')
                 AND resumed_delivery.idempotency_key <> 'post-call:' || cs.id::text
                 AND resumed_message.created_at > COALESCE(cs.completed_at, cs.updated_at)
-            )
+            ))
             AND NOT EXISTS (
               SELECT 1 FROM outbound_deliveries AS own_delivery
               WHERE own_delivery.conversation_id = cs.conversation_id
@@ -441,7 +449,13 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         -- A later visible answer supersedes an unsent follow-up. An already
         -- accepted post-call delivery must still recover its completion marker.
         AND (
-          NOT EXISTS (
+          (NOT (cs.retell_recovered_at IS NOT NULL AND (
+                cs.completed_at < now() - interval '15 minutes'
+                OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
+                  AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND m.created_at > cs.completed_at)
+                OR EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
+                  AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at)
+              )) AND NOT EXISTS (
             SELECT 1 FROM outbound_deliveries AS resumed_delivery
             JOIN messages AS resumed_message ON resumed_message.id = resumed_delivery.message_id
               AND resumed_message.conversation_id = cs.conversation_id
@@ -452,7 +466,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
               AND resumed_delivery.state IN ('submitted', 'delivered')
               AND resumed_delivery.idempotency_key <> 'post-call:' || cs.id::text
               AND resumed_message.created_at > COALESCE(cs.completed_at, cs.updated_at)
-          )
+          ))
           OR EXISTS (
             SELECT 1 FROM outbound_deliveries AS own_delivery
             WHERE own_delivery.conversation_id = cs.conversation_id

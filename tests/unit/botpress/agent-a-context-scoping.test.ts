@@ -205,7 +205,7 @@ it.each([
   ['unknown', 'not_offered', 'none', ['request_call_now'], false],
   ['call', 'accepted', 'call_or_chat', [], true],
   ['chat', 'declined', 'none', ['request_call_now'], false],
-] as const)('derives call execution from the durable conversation consent (%s/%s)', (preference, status, awaiting, legacyActions, permitted) => {
+] as const)('leaves call interpretation to Emma without preauthorizing a dial (%s/%s)', (preference, status, awaiting, legacyActions, permitted) => {
   const base = claim();
   const current = claim({ contact_intake_missing: [],
     context: { ...base.context, batch_messages: [{ ...base.context.batch_messages[0],
@@ -213,5 +213,7 @@ it.each([
     sales_context: { offering_code: null, active_call: null, allowed_actions: [...legacyActions] },
     conversation_state_v1: { ...base.conversation_state_v1, call_preference: preference,
       call_offer_status: status, awaiting_reply: awaiting } });
-  expect(buildAgentAContextV1(current, null)!.capabilities.may_request_call_now).toBe(permitted);
+  const capabilities = buildAgentAContextV1(current, null)!.capabilities;
+  expect(capabilities.may_request_call_now).toBe(false);
+  if (permitted) expect(capabilities.call_execution.next_step).toBe('interpret_availability');
 });

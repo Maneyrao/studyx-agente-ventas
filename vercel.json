@@ -9,6 +9,10 @@
   "regions": ["iad1"],
   "crons": [
     {
+      "path": "/api/cron/retell-recovery",
+      "schedule": "*/2 * * * *"
+    },
+    {
       "path": "/api/cron/project-knowledge",
       "schedule": "0 3 * * *"
     },
