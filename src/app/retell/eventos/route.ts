@@ -1,6 +1,7 @@
 import { metric } from '@vercel/functions';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
 import {
+  type PersistedLifecycleEvent,
   handleRetellWebhook,
   handleXendraRelayedRetellWebhook,
 } from '@/features/calls/application/retell-webhook';
@@ -11,7 +12,7 @@ import { createManagedOutboundSender } from '@/features/messaging/adapters/manag
 import { logger } from '@/lib/observability/structured-log';
 import { randomUUID } from 'node:crypto';
 import { after } from 'next/server';
-import type { CallStatus } from '@/features/calls/domain/call-state';
+import { TERMINAL_CALL_STATUSES } from '@/features/calls/domain/call-state';
 
 export const runtime = 'nodejs';
 export const maxDuration = 180;
@@ -41,13 +42,11 @@ export async function POST(request: Request): Promise<Response> {
   try {
     const { sql } = await import('@/lib/db/orchestrator');
     const calls = new PostgresCallStore(sql);
-    const afterPersisted = async (event: {
-      callId: string;
-      eventType: 'started' | 'ended' | 'analyzed';
-      callStatus: CallStatus;
-    }) => {
+    const afterPersisted = async (event: PersistedLifecycleEvent) => {
       metric('studyx.voice.event',1,{kind:event.eventType,status:event.callStatus});
-      if (event.eventType === 'started') return;
+      // Retell can report the analysis before the end. Only a terminal
+      // projection can resume WhatsApp, regardless of delivery order.
+      if (event.eventType === 'started' || !TERMINAL_CALL_STATUSES.some(status => status === event.callStatus)) return;
       const followUp = async (graceSeconds: number) => runPostCallFollowup(
         { trace_id: randomUUID(), call_id: event.callId, grace_seconds: graceSeconds },
         {
@@ -58,7 +57,7 @@ export async function POST(request: Request): Promise<Response> {
         },
       );
 
-      const immediate = event.eventType === 'analyzed'
+      const immediate = event.analysisReady
         || ['no_answer', 'timed_out', 'failed'].includes(event.callStatus);
       try {
         // Acknowledge the durable lifecycle event before composition: the

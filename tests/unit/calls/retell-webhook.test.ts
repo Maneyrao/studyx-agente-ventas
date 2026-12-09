@@ -475,6 +475,7 @@ describe('Xendra-relayed Retell webhook boundary', () => {
       callId: internalCallId,
       eventType: 'ended',
       callStatus: 'no_answer',
+      analysisReady: false,
     });
     expect(order).toEqual(['append', 'project', 'followup']);
   });

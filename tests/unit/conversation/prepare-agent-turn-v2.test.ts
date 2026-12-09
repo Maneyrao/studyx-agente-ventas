@@ -169,6 +169,29 @@ describe('prepareAgentTurnV2', () => {
     })).rejects.toMatchObject({ rejectionSubjects: ['call_consent_revoked'] });
   });
 
+  it.each([
+    ['Tienes razón, Thiago, la llamada no llegó a concretarse.', true],
+    ['La llamada se cortó.', true],
+    ['Salió el buzón de voz.', true],
+    ['No atendiste la llamada.', true],
+    ['Entiendo que no te sonó. La llamada figura en curso y todavía no tengo el resultado.', false],
+    ['Todavía no sé si la llamada terminó.', false],
+  ] as const)('checks the reported outcome against the active call: %s', async (message, rejected) => {
+    const prepared = prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index, semantic_rejections: 'advisory',
+      current_customer_messages: ['no me llamaste?'],
+      proposal: proposal({ response: { messages: [message] } }),
+    }, { state_store: store(state()), contact_intake: completeIntake, now: () => Date.parse(index.as_of),
+      call_facts: { async loadClaimedCallFacts() { return {
+        open_offer: null, open_retry_prompt: null, last_call_result: null, last_decline_at: null,
+        active_call: { call_id: ids.turn, status: 'in_progress' },
+      }; } },
+    });
+    if (rejected) await expect(prepared).rejects.toMatchObject({ rejectionSubjects: ['call_in_progress'] });
+    else expect((await prepared).decision.business_action).toBeNull();
+  });
+
   it('does not equate provider acceptance with a connected call', async () => {
     await expect(prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },

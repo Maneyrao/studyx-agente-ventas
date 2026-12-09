@@ -15,10 +15,11 @@ import { constantTimeSecretEqual } from '@/lib/security/shared-secret';
 import { logger } from '@/lib/observability/structured-log';
 import type { CallStatus } from '../domain/call-state';
 
-type PersistedLifecycleEvent = {
+export type PersistedLifecycleEvent = {
   readonly callId: string;
   readonly eventType: 'started' | 'ended' | 'analyzed';
   readonly callStatus: CallStatus;
+  readonly analysisReady: boolean;
 };
 
 type RetellWebhookDependencies = {
@@ -140,6 +141,7 @@ async function persistLifecycleEvent(
           callId: correlation.callId,
           eventType: event.event_type,
           callStatus: projection.status,
+          analysisReady: projection.analysisStatus === 'completed' && projection.result !== null,
         });
       } catch (error) {
         logger.error({

@@ -112,6 +112,33 @@ function wrapper(
 }
 
 run('Retell call lifecycle persistence', () => {
+  it.each([true, false])('exposes the persisted voicemail result in either webhook order, analysis first=%s', async analysisFirst => {
+    const providerCallId = `retell:${randomUUID()}`;
+    const ids = await fixture({ providerCallId, status: 'provider_accepted' });
+    const calls = new PostgresCallStore(db!);
+    const orchestratorSecret = 'fixture-only';
+    const projections: Array<{ callStatus: string; analysisReady: boolean }> = [];
+    const deliver = async (event: Parameters<typeof wrapper>[0]) => {
+      const payload = wrapper(event, providerCallId, ids);
+      payload.call.call_analysis.custom_analysis_data.resultado = 'buzon_de_voz';
+      const response = await handleXendraRelayedRetellWebhook(new Request('http://localhost/retell/eventos', {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-studyx-event': event,
+          'x-studyx-orchestrator-secret': orchestratorSecret }, body: JSON.stringify(payload),
+      }), { orchestratorSecret, calls, afterPersisted: async ({ callStatus, analysisReady }) => {
+        projections.push({ callStatus, analysisReady });
+      } });
+      expect(response.status).toBe(204);
+    };
+    await deliver('call_started');
+    await deliver(analysisFirst ? 'call_analyzed' : 'call_ended');
+    await deliver(analysisFirst ? 'call_ended' : 'call_analyzed');
+    expect(projections).toEqual([
+      { callStatus: 'in_progress', analysisReady: false },
+      { callStatus: analysisFirst ? 'in_progress' : 'completed', analysisReady: analysisFirst },
+      { callStatus: 'completed', analysisReady: true },
+    ]);
+  });
+
   it('persists a relayed no-answer event with partial metadata by provider call id', async () => {
     const providerCallId = `retell:${randomUUID()}`;
     const ids = await fixture({ providerCallId, status: 'provider_accepted' });

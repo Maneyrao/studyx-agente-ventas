@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v222' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v223' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -26,14 +26,22 @@ On turn_rejection, continue once in your voice and make only the permitted corre
 /** Exact terminal call evidence. This prevents a classified provider result
  * from being weakened into a different, generic operational claim. */
 function exactLastCallResultDirectiveV1(context: AgentAContextV1): string {
+  const active = context.commercial_state.active_call;
+  if (active) {
+    return `<active_call_status>
+${active.status === 'in_progress' ? 'The provider reported a start. This does not prove a person picked up or that the phone rang.' : 'There is a pending call record. Do not claim a connection.'}
+The outcome is still unknown. Ignore older call results. If the customer says the call did not arrive, acknowledge their experience and explain briefly that you have no final result yet. Never infer failure, hangup, voicemail or a successful conversation. Do not offer a retry while active. A short acknowledgment does not close the conversation or restart course discovery.
+</active_call_status>`;
+  }
   const lastCall = context.commercial_state.last_call_result;
   if (!lastCall || lastCall.announced_to_customer === true || !lastCall.result) return '';
   const result = lastCall.result.trim().toLocaleLowerCase('es');
+  if (!['buzon_de_voz', 'voicemail', 'no_answer', 'interrupted', 'disconnected', 'corto_la_llamada', 'failed', 'timed_out'].includes(result)) return '';
   const resultDirective = result === 'buzon_de_voz' || result === 'voicemail'
     ? 'say explicitly that it reached voicemail ("buzón de voz"); do not replace that known result with a generic "no pudo completarse".'
     : result === 'no_answer'
       ? 'say explicitly that the call was not answered; do not invent another cause.'
-      : result === 'interrupted' || result === 'disconnected'
+      : result === 'interrupted' || result === 'disconnected' || result === 'corto_la_llamada'
         ? 'say explicitly that the call was interrupted; do not invent another cause.'
         : 'state that it could not be completed without inventing a cause.';
   return `<exact_last_call_result>

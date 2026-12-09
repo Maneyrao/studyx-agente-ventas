@@ -433,7 +433,7 @@ describe('Agent A Brain prompt', () => {
     expect(JSON.parse(encoded)).toEqual(current);
     expect(instructions).not.toContain('<current_turn_guidance>');
     expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v131');
-    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v222');
+    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v223');
   });
 
   it('presents the current conversation after the large factual context without mutating it', () => {
@@ -489,6 +489,28 @@ describe('Agent A Brain prompt', () => {
     expect(instructions.split(contract)).toHaveLength(2);
     expect(instructions.replace(STUDYX_AGENT_A_CANONICAL_PROMPT, '')).not.toContain(contract);
     expect(instructions).not.toContain('Call invitation format:');
+  });
+
+  it.each(['oka', 'no me llamaste?'])('keeps an ongoing call above an old voicemail for %s', text => {
+    const current = context();
+    current.turn.batch_messages[0].text = text;
+    current.commercial_state.active_call = { call_id: '00000000-0000-4000-8000-000000000011', status: 'in_progress' };
+    current.commercial_state.last_call_result = {
+      call_id: '00000000-0000-4000-8000-000000000012', result: 'buzon_de_voz',
+      ended_at: '2026-11-06T15:00:00.000Z', announced_to_customer: false,
+    };
+    const instructions = buildAgentABrainInstructionsV1(current);
+    expect(instructions).toContain('The outcome is still unknown');
+    expect(instructions).not.toContain('<exact_last_call_result>');
+  });
+
+  it('does not describe a confirmed sale as a failed phone call', () => {
+    const current = context();
+    current.commercial_state.last_call_result = {
+      call_id: '00000000-0000-4000-8000-000000000012', result: 'venta_confirmada',
+      ended_at: '2026-11-06T15:00:00.000Z', announced_to_customer: false,
+    };
+    expect(buildAgentABrainInstructionsV1(current)).not.toContain('state that it could not be completed');
   });
 
   it('renders the exact authoritative terminal call result instead of a generic failure', () => {
