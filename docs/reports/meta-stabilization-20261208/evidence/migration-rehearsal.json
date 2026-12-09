@@ -1,0 +1,128 @@
+{
+  "root_head": "32946ac51de5b318f8b0b2a87942474634e40a25",
+  "commands": [
+    "psql -X -v ON_ERROR_STOP=1 -f <file>; PG env from private URL",
+    "CREATE DATABASE studyx_pilot_meta_from_zero TEMPLATE template0",
+    "CREATE DATABASE studyx_pilot_meta_upgrade TEMPLATE studyx_pilot_meta_template"
+  ],
+  "fresh": {
+    "file_count": 142,
+    "migration_count": 140,
+    "roles_and_seed": "literal files; ON_ERROR_STOP=1 per file",
+    "cluster_port": 55434
+  },
+  "upgrade": [
+    {
+      "file": "supabase/migrations/20261208010001_whatsapp_stabilization_recovery.sql",
+      "source_sha256": "0cc323f4bca93312153b05b9e82731da48e19420e4348882405ead267e8db5c3",
+      "log": "/private/tmp/studyx-migration-rehearsal/studyx_pilot_meta_upgrade--20261208010001_whatsapp_stabilization_recovery.sql.log",
+      "log_sha256": "f99401202fbc781f89364557fe810ed5cdb1565c30361b18bc696e68038a8da6"
+    },
+    {
+      "file": "supabase/migrations/20261208010002_whatsapp_recovery_feedback.sql",
+      "source_sha256": "5bd96f9773e223e1ecc551cfaea9b42e87a4dc5591035e0ab4115837d0db93ef",
+      "log": "/private/tmp/studyx-migration-rehearsal/studyx_pilot_meta_upgrade--20261208010002_whatsapp_recovery_feedback.sql.log",
+      "log_sha256": "330ad7e9ddd79250f9ba6d782be405b05ebc24d177dbb86d3d0c71d059a73e1a"
+    },
+    {
+      "file": "supabase/migrations/20261208010003_whatsapp_receipt_application.sql",
+      "source_sha256": "0262f0f7b6b18cb5280339a5d72a5cb337a422cdf2a9de5518a57924615eaf9d",
+      "log": "/private/tmp/studyx-migration-rehearsal/studyx_pilot_meta_upgrade--20261208010003_whatsapp_receipt_application.sql.log",
+      "log_sha256": "d0211a4c79a99fe38dc26f7c5712d0a1adc869d91e539aadfa6ac0b8db62db24"
+    },
+    {
+      "file": "supabase/migrations/20261208010004_whatsapp_deferred_promotion_acceptance.sql",
+      "source_sha256": "582fe111223667dcdc584454d472bf2185ec43728aca1f3e7e4e5c8f94effaed",
+      "log": "/private/tmp/studyx-migration-rehearsal/studyx_pilot_meta_upgrade--20261208010004_whatsapp_deferred_promotion_acceptance.sql.log",
+      "log_sha256": "5f60a22ce1428b801e5a7f340e8a312efd9dcddff42f314e586ff80d45c8bbf0"
+    },
+    {
+      "file": "supabase/migrations/20261208010005_whatsapp_scoped_post_turn_claims.sql",
+      "source_sha256": "80c72b814f1404fc7eb41bf3101d1892e2c1cbbe68843e0d7215242456f629bf",
+      "log": "/private/tmp/studyx-migration-rehearsal/studyx_pilot_meta_upgrade--20261208010005_whatsapp_scoped_post_turn_claims.sql.log",
+      "log_sha256": "4938dfaa2e5c5b6796c53b8152079d01928914ada3edbdc554b6c031851e7253"
+    },
+    {
+      "file": "supabase/migrations/20261208010006_whatsapp_transient_media_continuity.sql",
+      "source_sha256": "2c37b6f042d6ba3b033f1873a6e43732e023bb246d5c355f455cac4be4431104",
+      "log": "/private/tmp/studyx-migration-rehearsal/studyx_pilot_meta_upgrade--20261208010006_whatsapp_transient_media_continuity.sql.log",
+      "log_sha256": "69422d5e64c91d5196acd1bde6fe8f1e25feb755b8808ee77f2ab8988aa586d5"
+    }
+  ],
+  "rollback": {
+    "commit": "7e8ae7d9e5370d6da5478a62379ef5255b2ce35d",
+    "command": "node /private/tmp/studyx-local-tests.mjs <upgrade-url-file> vitest.integration.config.mts tests/integration/whatsapp-inbox-recovery.test.ts tests/integration/whatsapp-direct-turn.test.ts",
+    "exit_code": 0,
+    "log": "/private/tmp/studyx-migration-rehearsal/rollback-tests.log",
+    "log_sha256": "f6e2d1907f190cf238b836840521c5221766e4de206177bb770df87492729ec9",
+    "tests_passed": 21,
+    "files_passed": 2
+  },
+  "shared_cluster_fresh_attempt": {
+    "result": "global role collision in historical CREATE ROLE; abandoned without adapting migrations",
+    "file": "supabase/migrations/20260623000008_roles.sql",
+    "observed_error": "role \"orchestrator_role\" already exists",
+    "target_port": 55433,
+    "shared_role_credentials_untouched": true
+  },
+  "fresh_cluster_identity": {
+    "data_directory": "/private/tmp/studyx-meta-fresh-pg/data",
+    "port": "55434",
+    "server_version": "17.10 (Homebrew)"
+  },
+  "catalog_checks": {
+    "functions_identical": true,
+    "columns_identical": true,
+    "old_signatures_fresh": {
+      "sheet_claim_3": true,
+      "inbox_settle_5": true,
+      "embedding_claim_3": true
+    },
+    "old_signatures_upgrade": {
+      "sheet_claim_3": true,
+      "inbox_settle_5": true,
+      "embedding_claim_3": true
+    },
+    "new_column_count": 13,
+    "function_count": 18,
+    "unchanged_normal_guards": {
+      "assert_direct_bonus_later_turn": true,
+      "append_turn_evidence_atomic": true,
+      "append_direct_course_bonus": true,
+      "course_bonus_offer_snapshot_append_only": true
+    },
+    "new_function_public_access": []
+  },
+  "catalog_evidence": [
+    {
+      "path": "/private/tmp/studyx-migration-rehearsal/baseline-catalog.json",
+      "sha256": "4641dc779a0039e2c8dc6388e9afc83a5b59ee636a04632494102c6711dacdc8"
+    },
+    {
+      "path": "/private/tmp/studyx-migration-rehearsal/fresh-catalog.json",
+      "sha256": "f4702e6d599d75698f2e0a5fa1671ab404fe4c5d5f767a9e75612c7c22ddd09f"
+    },
+    {
+      "path": "/private/tmp/studyx-migration-rehearsal/upgrade-catalog.json",
+      "sha256": "f4702e6d599d75698f2e0a5fa1671ab404fe4c5d5f767a9e75612c7c22ddd09f"
+    }
+  ],
+  "fresh_strict_result": "passed literal roles.sql + 140 migrations sorted + seed.sql in isolated PG17:55434",
+  "upgrade_result": "passed six migrations on 7e8 template PG17:55433",
+  "file_manifest": {
+    "path": "/private/tmp/studyx-migration-rehearsal/file-manifest.json",
+    "sha256": "bd61563d70db9fb05605c9ce070899edf52c364c4de858de5888dd5230dc9b60"
+  },
+  "test_safety": {
+    "real_provider_calls": false,
+    "preloader": "scripts/lib/whatsapp-pilot-local-preload.cjs",
+    "external_sockets": "blocked",
+    "existing_tests_passed": 21,
+    "test_files": 2
+  },
+  "source_mutations": false,
+  "disposable_cluster_left_running": {
+    "port": 55434,
+    "data_directory": "/private/tmp/studyx-meta-fresh-pg/data"
+  }
+}

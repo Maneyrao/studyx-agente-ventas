@@ -56,8 +56,10 @@ run('send_course_program at the commit boundary', () => {
     const [decision] = await sql`SELECT business_action FROM agent_decisions WHERE turn_id=${f.turn_id}`;
     expect(decision.business_action).toEqual(SEND);
     expect(await ledger(f.conversation_id)).toMatchObject([{ offering_code: CODE, status: 'pending', outbound_message_id: doc.id }]);
-    // Delivery acceptance of the document marks the ledger submitted.
+    // Each part must be accepted before the pair is submitted.
     await report(doc.id, 'submitted_to_botpress');
+    expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'pending' }]);
+    await report(image.id, 'submitted_to_botpress');
     expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'submitted' }]);
   });
 
@@ -79,6 +81,7 @@ run('send_course_program at the commit boundary', () => {
     const f = await seedConversationForAgentTurn({ selected_offering_code: CODE, intake_complete: true });
     const first = await commit(f, f.turn_id, proposal(['Te comparto el programa.'], null, SEND));
     await report(first.outbounds.find(part => part.document?.media === 'file')!.id, 'submitted_to_botpress');
+    await report(first.outbounds.find(part => part.document?.media === 'image')!.id, 'submitted_to_botpress');
     const again = await commit(f, f.second_turn_id, proposal(['Te lo comparto de nuevo.'], null, SEND));
     expect(again.outbounds.some(part => part.document)).toBe(true);
     expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'pending' }]);
@@ -118,17 +121,49 @@ run('send_course_program at the commit boundary', () => {
     expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'pending' }]);
   });
 
-  it('a failed course image does not fail the ledger: the PDF decides, and a PDF that follows marks it submitted', async () => {
+  it('a failed image keeps the pair failed even after the PDF is accepted', async () => {
     const f = await seedConversationForAgentTurn({ selected_offering_code: CODE, intake_complete: true });
     const first = await commit(f, f.turn_id, proposal(['Te comparto el material del curso.'], null, SEND));
     const image = first.outbounds.find(part => part.document?.media === 'image')!;
     const doc = first.outbounds.find(part => part.document?.media === 'file')!;
     await report(image.id, 'failed');
-    expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'pending' }]);
+    expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'failed' }]);
     await report(doc.id, 'submitted_to_botpress');
-    expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'submitted' }]);
+    expect(await ledger(f.conversation_id)).toMatchObject([{ status: 'failed' }]);
   });
 
+  it('resumes only a failed image while retaining the accepted PDF identity',async()=>{
+    const f=await seedConversationForAgentTurn({selected_offering_code:CODE,intake_complete:true});
+    const first=await commit(f,f.turn_id,proposal(['Te comparto el material.'],null,SEND));
+    const doc=first.outbounds.find(part=>part.document?.media==='file')!;
+    const image=first.outbounds.find(part=>part.document?.media==='image')!;
+    await report(doc.id,'submitted_to_botpress');await report(image.id,'failed');
+    const again=await commit(f,f.second_turn_id,proposal(['Te comparto la imagen.'],null,SEND));
+    expect(again.outbounds.filter(part=>part.document).map(part=>part.document?.media)).toEqual(['image']);
+    expect((await ledger(f.conversation_id))[0]).toMatchObject({outbound_message_id:doc.id,image_outbound_message_id:again.outbounds[0].id,status:'pending'});
+    await report(again.outbounds[0].id,'submitted_to_botpress');
+    expect((await ledger(f.conversation_id))[0].status).toBe('submitted');
+  });
+  it('Meta acceptance of both pieces does not stand in for their delivered receipts',async()=>{
+    const f=await seedConversationForAgentTurn({selected_offering_code:CODE,intake_complete:true});
+    const first=await commit(f,f.turn_id,proposal(['Te comparto el material.'],null,SEND));
+    const parts=[] as Array<{id:string}>;
+    for(const original of first.outbounds.filter(part=>part.document)){
+      const [message]=await sql`INSERT INTO messages(conversation_id,contact_id,direction,content) VALUES(${f.conversation_id}::uuid,${f.contact_id}::uuid,'outbound',${original.content}) RETURNING id`;
+      await sql`SELECT * FROM enqueue_outbound_delivery(${message.id}::uuid,'whatsapp_cloud','fixture-meta','whatsapp','conversational','1512555555555',${randomUUID()},'{}'::jsonb,3)`;
+      await sql`UPDATE outbound_deliveries SET state='leased',attempt_count=1 WHERE message_id=${message.id}::uuid`;
+      if(original.document?.media==='file')await sql`UPDATE course_program_deliveries SET outbound_message_id=${message.id}::uuid WHERE conversation_id=${f.conversation_id}::uuid`;
+      else await sql`UPDATE course_program_deliveries SET image_outbound_message_id=${message.id}::uuid WHERE conversation_id=${f.conversation_id}::uuid`;
+      parts.push({id:message.id});
+    }
+    for(const part of parts)await report(part.id,'submitted_to_botpress');
+    expect((await ledger(f.conversation_id))[0].status).toBe('pending');
+    for(const [index,part]of parts.entries()){
+      const [delivery]=await sql`SELECT provider_message_id FROM outbound_deliveries WHERE message_id=${part.id}::uuid`;
+      await recordDeliveryReport({outbound_id:part.id,trace_id:randomUUID(),delivery_attempt:1,status:'delivered',botpress_message_id:delivery.provider_message_id,replayed:false,error_code:null,delivered_at:new Date().toISOString()});
+      expect((await ledger(f.conversation_id))[0].status).toBe(index===parts.length-1?'submitted':'pending');
+    }
+  });
   it('rejects a programme without a public asset base URL, an unknown offering and a non-request move', async () => {
     vi.stubEnv('STUDYX_PUBLIC_ASSET_BASE_URL', '');
     const f = await seedConversationForAgentTurn({ selected_offering_code: CODE, intake_complete: true });

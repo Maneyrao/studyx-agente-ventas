@@ -54,4 +54,53 @@ describe('verified media normalization handoff',()=>{
     }finally{vi.unstubAllEnvs();}
   });
 
+  it.each(['image','video','document'] as const)('retains a signed %s caption and quote without treating the filename as text',async kind=>{
+    stubWhatsAppPilotFixture(scope, '+1512555555555', ['turn', 'media']);
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try {
+      const payload={message:{id:'wamid.in',type:kind,from:'1512555555555',context:{id:'wamid.prev'},[kind]:{caption:'Prefiero seguir por chat',filename:'Llámame ahora'}}};
+      const db=vi.fn().mockResolvedValue([{sender:'1512555555555',payload,message_id:'wamid.in'}]) as unknown as DbClient;
+      const fetchImpl=vi.fn<typeof fetch>();
+      const proof=await normalizeDirectWhatsAppMediaCapture(scope,'capture',1,{db,fetchImpl});
+      expect(proof?.text).toBe(`Prefiero seguir por chat\n${kind==='image'?'[imagen_no_interpretada]':'[whatsapp_media_no_soportado]'}`);
+      expect(verifiesNormalizedWhatsAppMedia(proof!,scope,'capture',payload)).toBe(true);expect(fetchImpl).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
+  it('isolates an invalid audio and allows the next text through the real normalizers',async()=>{
+    stubWhatsAppPilotFixture(scope, '+1512555555555', ['turn', 'media']);
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');vi.stubEnv('WHATSAPP_CLOUD_ACCESS_TOKEN','fake');vi.stubEnv('WHATSAPP_CLOUD_GRAPH_API_VERSION','v23.0');
+    try {
+      const payload={message:{id:'wamid.bad',type:'audio',from:'1512555555555',audio:{id:'789',mime_type:'audio/ogg',sha256:'invalid'}}};
+      const db=vi.fn().mockResolvedValue([{sender:'1512555555555',payload,message_id:'wamid.bad'}]) as unknown as DbClient;
+      const fetchImpl=vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({id:'789',mime_type:'audio/ogg',file_size:10,sha256:'invalid',url:'https://lookaside.fbsbx.com/x'}));
+      expect((await normalizeDirectWhatsAppMediaCapture(scope,'bad',1,{db,fetchImpl}))?.text).toBe('[audio_no_transcrito]');
+      const nextPayload={message:{id:'wamid.next',type:'text',from:'1512555555555',text:{body:'No me llames'},context:{id:'wamid.previous'}}};
+      (db as unknown as ReturnType<typeof vi.fn>).mockResolvedValue([{sender:'1512555555555',payload:nextPayload,message_id:'wamid.next'}]);
+      expect(await normalizeDirectWhatsAppMediaCapture(scope,'next',1,{db,fetchImpl})).toBeNull();
+      const {normalizeCapturedWhatsAppText}=await import('@/features/messaging/domain/whatsapp-preview-input');
+      expect(normalizeCapturedWhatsAppText(nextPayload)).toMatchObject({text:'No me llames',replyToId:'wamid.previous'});
+      expect(fetchImpl).toHaveBeenCalledTimes(1);
+    }finally{vi.unstubAllEnvs();}
+  });
+  it('does not convert a reaction into the emoji or a consent phrase',async()=>{
+    stubWhatsAppPilotFixture(scope, '+1512555555555', ['turn', 'media']);vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try{
+      const payload={message:{id:'wamid.in',type:'reaction',from:'1512555555555',reaction:{emoji:'👍',message_id:'wamid.call'},text:{body:'sí'}}};
+      const db=vi.fn().mockResolvedValue([{sender:'1512555555555',payload,message_id:'wamid.in'}]) as unknown as DbClient;
+      expect((await normalizeDirectWhatsAppMediaCapture(scope,'capture',1,{db}))?.text).toBe('[whatsapp_tipo_no_soportado]');
+    }finally{vi.unstubAllEnvs();}
+  });
+
+  it.each(['image','video','document'] as const)('respects a signed STOP caption on %s without media permission or provider access',async kind=>{
+    stubWhatsAppPilotFixture(scope,'+1512555555555',['turn']);vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
+    try{
+      const payload={message:{id:'wamid.stop',type:kind,from:'1512555555555',[kind]:{id:'789',mime_type:kind==='image'?'image/png':'application/octet-stream',sha256:'invalid',caption:'STOP'}}};
+      const db=vi.fn().mockResolvedValue([{sender:'1512555555555',payload,message_id:'wamid.stop'}]) as unknown as DbClient;
+      const fetchImpl=vi.fn<typeof fetch>(),analyzeImage=vi.fn();
+      const proof=await normalizeDirectWhatsAppMediaCapture(scope,'capture',1,{db,fetchImpl,ports:{verifyMediaIdentity:vi.fn(),analyzeImage}});
+      expect(proof?.text).toBe('STOP');expect(proof?.kind).toBe('unsupported');
+      expect(fetchImpl).not.toHaveBeenCalled();expect(analyzeImage).not.toHaveBeenCalled();
+    }finally{vi.unstubAllEnvs();}
+  });
+
 });

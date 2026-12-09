@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 /** Media is retrieved by signed webhook ID, never a URL supplied by a sender. */
 export type VerifiedWhatsAppMedia = { id: string; mime: string; sha256?: string };
 export type WhatsAppMediaPorts = {
@@ -7,6 +9,24 @@ export type WhatsAppMediaPorts = {
   /** Wire the existing Gemini image service with its existing prompt/permissions. */
   analyzeImage?: (bytes: Buffer, mime: string) => Promise<string>;
 };
+/** Buffer's decoders are permissive; validate canonical encoding before decoding. */
+function decodeSha256(value: unknown): Buffer | null {
+  if (typeof value !== 'string') return null;
+  if (/^[0-9a-fA-F]{64}$/u.test(value)) return Buffer.from(value, 'hex');
+  if (!/^[A-Za-z0-9+/]{43}=$/u.test(value)) return null;
+  const bytes = Buffer.from(value, 'base64');
+  return bytes.length === 32 && bytes.toString('base64') === value ? bytes : null;
+}
+const PERMANENT_MEDIA_ERRORS = new Set([
+  'WHATSAPP_MEDIA_NOT_AUTHORIZED', 'WHATSAPP_MEDIA_METADATA_MISMATCH',
+  'WHATSAPP_MEDIA_HOST_REJECTED', 'WHATSAPP_MEDIA_TOO_LARGE',
+  'WHATSAPP_MEDIA_SIZE_MISMATCH', 'WHATSAPP_MEDIA_MIME_MISMATCH',
+  'WHATSAPP_MEDIA_HASH_MISMATCH', 'WHATSAPP_MEDIA_EXPIRED',
+]);
+/** Applies only after capture/route authorization, never to a capture authorization failure. */
+export function isPermanentWhatsAppMediaError(error: unknown): boolean {
+  return error instanceof Error && PERMANENT_MEDIA_ERRORS.has(error.message);
+}
 const ALLOWED_MIME = new Set(['audio/ogg','audio/mpeg','audio/mp4','audio/aac','audio/amr','image/jpeg','image/png','image/webp','application/pdf']);
 export async function downloadVerifiedWhatsAppMedia(captureId: string, options: {
   accessToken: string; graphApiVersion: string; maxBytes?: number; timeoutMs?: number; fetchImpl?: typeof fetch; ports: WhatsAppMediaPorts;
@@ -21,19 +41,25 @@ export async function downloadVerifiedWhatsAppMedia(captureId: string, options: 
   const init = { headers: { authorization: `Bearer ${options.accessToken}` }, signal: controller.signal, redirect: 'error' as const };
   try {
     const metadata = await request(`https://graph.facebook.com/${options.graphApiVersion}/${media.id}`, init);
+    if ([404,410].includes(metadata.status)) throw new Error('WHATSAPP_MEDIA_EXPIRED');
     if (!metadata.ok) throw new Error('WHATSAPP_MEDIA_LOOKUP_FAILED');
     const info = await metadata.json() as { id?: string; url?: string; mime_type?: string; file_size?: number; sha256?: string };
     if (info.id !== media.id || info.mime_type !== media.mime || !info.url || !Number.isSafeInteger(info.file_size) || info.file_size! < 1 || info.file_size! > max)
       throw new Error('WHATSAPP_MEDIA_METADATA_MISMATCH');
-    const url = new URL(info.url);
+    const signedDigest = decodeSha256(media.sha256), metadataDigest = decodeSha256(info.sha256);
+    if (!signedDigest || !metadataDigest || !signedDigest.equals(metadataDigest)) throw new Error('WHATSAPP_MEDIA_HASH_MISMATCH');
+    let url: URL;
+    try { url = new URL(info.url); } catch { throw new Error('WHATSAPP_MEDIA_HOST_REJECTED'); }
     // Meta's retrieval endpoint. No wildcard hosts, redirects, embedded credentials or ports.
     if (url.protocol !== 'https:' || url.hostname !== 'lookaside.fbsbx.com' || url.port || url.username || url.password)
       throw new Error('WHATSAPP_MEDIA_HOST_REJECTED');
     const response = await request(url, init);
-    if (!response.ok || response.headers.get('content-type')?.split(';')[0].trim() !== media.mime || !response.body)
-      throw new Error('WHATSAPP_MEDIA_DOWNLOAD_FAILED');
+    if ([404,410].includes(response.status)) throw new Error('WHATSAPP_MEDIA_EXPIRED');
+    if (!response.ok || !response.body) throw new Error('WHATSAPP_MEDIA_DOWNLOAD_FAILED');
+    if (response.headers.get('content-type')?.split(';')[0].trim() !== media.mime) throw new Error('WHATSAPP_MEDIA_MIME_MISMATCH');
     const length = response.headers.get('content-length');
     if (length && (!/^\d+$/u.test(length) || Number(length) > max)) throw new Error('WHATSAPP_MEDIA_TOO_LARGE');
+    if (length && Number(length) !== info.file_size) throw new Error('WHATSAPP_MEDIA_SIZE_MISMATCH');
     const reader = response.body.getReader(); const chunks: Uint8Array[] = []; let size = 0;
     try { while (true) {
       const { done, value } = await reader.read(); if (done) break;
@@ -52,9 +78,8 @@ export async function downloadVerifiedWhatsAppMedia(captureId: string, options: 
       : media.mime === 'image/webp' ? signature.subarray(0,4).toString() === 'RIFF' && signature.subarray(8,12).toString() === 'WEBP'
       : signature.subarray(0,5).toString() === '%PDF-';
     if (!matchesMime) throw new Error('WHATSAPP_MEDIA_MIME_MISMATCH');
-    const { createHash } = await import('node:crypto');
-    const digest = createHash('sha256').update(bytes).digest('base64');
-    if (!info.sha256 || digest !== info.sha256 || (media.sha256 && media.sha256 !== digest)) throw new Error('WHATSAPP_MEDIA_HASH_MISMATCH');
+    const digest = createHash('sha256').update(bytes).digest();
+    if (!digest.equals(signedDigest) || !digest.equals(metadataDigest)) throw new Error('WHATSAPP_MEDIA_HASH_MISMATCH');
     return { bytes, mime: media.mime };
   } catch (error) {
     // Never include provider URLs, bearer tokens, bytes or raw network errors in logs/errors.
@@ -64,8 +89,17 @@ export async function downloadVerifiedWhatsAppMedia(captureId: string, options: 
 }
 export async function interpretVerifiedWhatsAppMedia(captureId: string, options: Parameters<typeof downloadVerifiedWhatsAppMedia>[1]): Promise<string> {
   const { bytes, mime } = await downloadVerifiedWhatsAppMedia(captureId, options);
-  if (mime.startsWith('audio/') && options.ports.transcribeAudio) return options.ports.transcribeAudio(bytes, mime);
-  if (mime.startsWith('image/') && options.ports.analyzeImage) return options.ports.analyzeImage(bytes, mime);
+  const interpreter = mime.startsWith('audio/') ? options.ports.transcribeAudio : mime.startsWith('image/') ? options.ports.analyzeImage : undefined;
+  if (interpreter) {
+    try {
+      const text = await interpreter(bytes, mime);
+      if (typeof text === 'string' && text.trim()) return text;
+    } catch (error) {
+      if (error instanceof Error && error.message === 'WHATSAPP_JOB_DEADLINE') throw error;
+      // A provider error is not evidence of what the customer said or sent.
+    }
+    return mime.startsWith('audio/') ? '[audio_no_transcrito]' : '[imagen_no_interpretada]';
+  }
   // Video/PDF interpretation has no current permission-preserving port. It remains unavailable.
   throw new Error('WHATSAPP_MEDIA_INTERPRETER_UNAVAILABLE');
 }

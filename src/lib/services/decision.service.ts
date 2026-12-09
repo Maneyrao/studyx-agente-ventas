@@ -1,3 +1,4 @@
+import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
 import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
 import { ownsWhatsAppTurnRoute, assertFreshWhatsAppInbound } from '@/features/messaging/adapters/whatsapp-turn-ownership';
 import { isRestrictedLocalMetaTestTurn, isRestrictedMetaTestCommit } from '@/features/messaging/adapters/restricted-meta-test-turn';
@@ -658,6 +659,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
   // Set inside the transaction, consumed after it commits: the operator row is
   // a derived projection and must never run inside the canonical write.
   let reportedPaymentContactId: string | null = null;
+  let deferredPurchaseAcceptance: Parameters<typeof acceptDirectCourseBonusV1>[1] | null = null;
 
   const commit = async (): Promise<CommitDecisionResult> => {
   try {
@@ -1022,6 +1024,17 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           checkout_locked: async (lock) => isCheckoutLockedV1(db, { workspace_id: workspaceId, ...lock }),
         });
       } catch (error) {
+        if(error instanceof AgentTurnV2RejectedError && error.rejectionSubjects?.includes('promotion_acceptance_required')
+          && agentTurnProposal.proposed_action.type==='send_payment_link'
+          && [agentTurnProposal.move.move,...agentTurnProposal.move.secondary_moves].includes('request_payment_link')
+          && courseBonusCapability?.status==='offer_available' && courseBonusCapability.may_accept_offer
+          && courseBonusCapability.promotion_code && courseBonusCapability.promotion_cycle_id
+          && pipelineStateBefore?.selected_offering_code===agentTurnProposal.proposed_action.offering_code){
+          deferredPurchaseAcceptance={workspace_id:workspaceId,contact_id:turn.contact_id,conversation_id:turn.conversation_id,
+            paid_offering_code:agentTurnProposal.proposed_action.offering_code,source_turn_id:turn.id,
+            expected_offer_version:courseBonusCapability.offer_version??0,promotion_code:courseBonusCapability.promotion_code,
+            promotion_cycle_id:courseBonusCapability.promotion_cycle_id,allow_pending_delivery:true};
+        }
         if (error instanceof AgentTurnV2RejectedError) {
           throw new DecisionPolicyError(
             `${error.code}:${error.reasons.join(',')}`,
@@ -1231,6 +1244,12 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           promotion_code: courseBonusCapability.promotion_code,
           promotion_cycle_id: courseBonusCapability.promotion_cycle_id,
         });
+        if(!accepted.ok&&accepted.reason==='bonus_without_reply')deferredPurchaseAcceptance={
+          workspace_id:canonicalWorkspaceId,contact_id:turn.contact_id,conversation_id:turn.conversation_id,
+          paid_offering_code:action.offering_sku,source_turn_id:turn.id,expected_offer_version:courseBonusCapability.offer_version??0,
+          promotion_code:courseBonusCapability.promotion_code,promotion_cycle_id:courseBonusCapability.promotion_cycle_id,
+          allow_pending_delivery:true,
+        };
         if (!accepted.ok) throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION',
           ['forbidden_promise', `direct_bonus:${accepted.reason}`]);
         courseBonusCapability = { ...courseBonusCapability, package_status: 'accepted', status: 'accepted' };
@@ -1965,6 +1984,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // was already sent, so the action is dropped and the text stays.
       let programDocument: { readonly offering_code: string; readonly asset_version: string; readonly sha256: string; readonly filename: string; readonly title: string } | null = null;
       let programHasImage = false;
+      let programHasDocument = false;
       if (committedBusinessAction?.type === 'send_course_program') {
         const code = committedBusinessAction.offering_code;
         const asset = courseProgramAssetV1(code);
@@ -1979,20 +1999,33 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         const workspace = await db<Array<{ id: string; display_name: string }>>`
           SELECT w.id, o.display_name FROM workspaces w JOIN offerings o ON o.workspace_id=w.id AND o.code=${code} AND o.status='active'
           WHERE w.slug=${workspaceSlug} LIMIT 1`;
+        // Keep every piece already accepted by its provider. A failed companion
+        // never authorizes sending that same PDF/image a second time.
+        const [priorMaterial]=await db<Array<{preserve_document:boolean;preserve_image:boolean}>>`
+          SELECT (document.state IN ('submitted','delivered') AND document.last_error_code IS DISTINCT FROM 'WHATSAPP_RECEIPT_FAILED') AS preserve_document,
+            (image.state IN ('submitted','delivered') AND image.last_error_code IS DISTINCT FROM 'WHATSAPP_RECEIPT_FAILED') AS preserve_image
+          FROM course_program_deliveries material
+          LEFT JOIN outbound_deliveries document ON document.message_id=material.outbound_message_id
+          LEFT JOIN outbound_deliveries image ON image.message_id=material.image_outbound_message_id
+          WHERE material.conversation_id=${turn.conversation_id}::uuid AND material.offering_code=${code}
+            AND material.asset_version=${asset?.version??''} AND material.status='failed' FOR UPDATE OF material`;
         const reserved = asset && courseProgramUrlV1(code, process.env) !== null && courseProgramImageUrlV1(code, process.env) !== null && workspace[0]
-          ? await db<Array<{ id: string }>>`
+          ? await db<Array<{ id: string;outbound_message_id:string|null;image_outbound_message_id:string|null }>>`
               INSERT INTO course_program_deliveries (workspace_id, conversation_id, contact_id, offering_code, asset_version, sha256, status, decision_id)
               VALUES (${workspace[0].id}::uuid, ${turn.conversation_id}::uuid, ${turn.contact_id}::uuid, ${code}, ${asset.version}, ${asset.sha256}, 'pending', ${decisionId}::uuid)
               ON CONFLICT (conversation_id, offering_code, asset_version) DO UPDATE
-                SET status='pending', decision_id=EXCLUDED.decision_id, outbound_message_id=NULL, image_outbound_message_id=NULL, updated_at=now()
+                SET status='pending', decision_id=EXCLUDED.decision_id,
+                  outbound_message_id=CASE WHEN ${priorMaterial?.preserve_document??false} THEN course_program_deliveries.outbound_message_id ELSE NULL END,
+                  image_outbound_message_id=CASE WHEN ${priorMaterial?.preserve_image??false} THEN course_program_deliveries.image_outbound_message_id ELSE NULL END, updated_at=now()
                 WHERE course_program_deliveries.status='failed'
                   OR (${requestedProgramAgain} AND course_program_deliveries.status='submitted'
                     AND course_program_deliveries.decision_id <> EXCLUDED.decision_id)
-              RETURNING id`
+              RETURNING id,outbound_message_id,image_outbound_message_id`
           : [];
         if (asset && workspace[0] && reserved[0]) {
           programDocument = { offering_code: code, asset_version: asset.version, sha256: asset.sha256, filename: asset.filename, title: workspace[0].display_name };
-          programHasImage = true;
+          programHasDocument = !reserved[0].outbound_message_id;
+          programHasImage = !reserved[0].image_outbound_message_id;
         } else {
           committedBusinessAction = null;
           await db`UPDATE agent_decisions SET business_action = NULL WHERE id = ${decisionId}::uuid`;
@@ -2001,10 +2034,10 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // WhatsApp material handoff: the useful files arrive before the model's
       // short explanation. This keeps the promise and the physical delivery in
       // the same visual order: PDF, course image, then authored text.
-      const documentIndex = programDocument === null ? -1 : 0;
-      const imageIndex = programHasImage ? 1 : -1;
+      const documentIndex = programHasDocument ? 0 : -1;
+      const imageIndex = programHasImage ? (programHasDocument?1:0) : -1;
       const mediaParts = programDocument === null ? []
-        : [`[programa enviado: ${programDocument.title}]`, ...(programHasImage ? [`[imagen enviada: ${programDocument.title}]`] : [])];
+        : [...(programHasDocument ? [`[programa enviado: ${programDocument.title}]`] : []), ...(programHasImage ? [`[imagen enviada: ${programDocument.title}]`] : [])];
       const partsToPersist = [...mediaParts, ...partTexts];
       const authoredProfileRequests = preparedAgentTurn && validatedInput.agent_turn_v2
         ? contactProfileRequestsForPartsV1({
@@ -2287,7 +2320,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
               workspace_id:canonicalWorkspaceId,contact_id:turn.contact_id,conversation_id:turn.conversation_id,
               paid_offering_code:action.interest_offering_code ?? paidOfferingCode,source_turn_id:turn.id,
               expected_offer_version:action.offer_version ?? 0,promotion_code:action.promotion_code ?? '',
-              promotion_cycle_id:action.promotion_cycle_id ?? '',
+              promotion_cycle_id:action.promotion_cycle_id ?? '',allow_pending_delivery:true,
             });
             if (!result.ok) throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION',
               ['forbidden_promise',`direct_bonus:${result.reason}`]);
@@ -2512,7 +2545,22 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
   }
   };
 
-  const result = await commit();
+  let result:CommitDecisionResult;
+  try { result=await commit(); } catch(error){
+    // A valid purchase request also accepts its exact offered package. Preserve
+    // that independent authorization if its link must wait for the receipt.
+    const intent=deferredPurchaseAcceptance as Parameters<typeof acceptDirectCourseBonusV1>[1]|null;
+    if(intent){
+      const {readPendingDirectAcceptanceProof}=await import('@/features/promotions/application/pending-direct-bonus-acceptance');
+      await withSerializableTransaction(async db=>{
+        const proof=await readPendingDirectAcceptanceProof(db,{...intent,offer_version:intent.expected_offer_version});
+        if(!proof||!await ownsWhatsAppTurnRoute(db,{workspaceId:proof.scope.workspaceId,phoneNumberId:proof.scope.phoneNumberId,
+          provider:'whatsapp_cloud',integrationId:proof.scope.wabaId+':'+proof.scope.phoneNumberId,expected:proof}))return;
+        await acceptDirectCourseBonusV1(db,intent);
+      });
+    }
+    throw error;
+  }
 
   // Keep the single operator-facing lead row synchronized with durable
   // commercial progress (course, plan and stage). This is fail-soft and
@@ -2797,8 +2845,7 @@ export async function recordDeliveryReport(input: DeliveryReportInput): Promise<
         `;
       }
 
-      await db`UPDATE course_program_deliveries SET status='submitted', updated_at=now()
-        WHERE outbound_message_id=${input.outbound_id}::uuid AND status<>'submitted'`;
+
       await markPaymentProjectionJobDelivered(db, input.outbound_id);
       await applyAcceptedOutboundStatePatchV3(db, input.outbound_id);
       // P1-C (re-review 2026-09-05): a `prepare_lead_projection` commit is
@@ -2843,11 +2890,10 @@ export async function recordDeliveryReport(input: DeliveryReportInput): Promise<
           leased_by = NULL
         WHERE id = ${delivery.outbox_id}::uuid
       `;
-      // A programme PDF that did not leave can be proposed again (the ledger allows a retry).
-      await db`UPDATE course_program_deliveries SET status='failed', updated_at=now()
-        WHERE outbound_message_id=${input.outbound_id}::uuid AND status='pending'`;
+
     }
 
+    await reconcileCourseMaterialDelivery(db,{messageId:input.outbound_id});
     await auditLog({
       action: 'outbound.delivery.reported',
       entity_type: 'message',

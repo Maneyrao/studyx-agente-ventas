@@ -1,4 +1,5 @@
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
+import { confirmsCurrentCallAvailability } from '@/shared/conversation/call-availability';
 import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '@/features/orchestration/domain/business-context';
 import type { DecisionV4 } from '@/features/orchestration/domain/decision-v4';
@@ -374,7 +375,8 @@ export async function prepareAgentTurnV2(input: {
     semanticRejections = input.semantic_rejections) => {
     // A direct request confirms availability only after the persisted
     // availability checkpoint. Before it, the same wording must ask once.
-    const availabilityConfirmed = salesSignal.type === 'call_acceptance'
+    const availabilityConfirmed = confirmsCurrentCallAvailability(currentCustomerMessages, awaitingCallAvailability)
+      || salesSignal.type === 'call_acceptance'
       || (awaitingCallAvailability && currentCallRequest)
       || currentImmediateCallAuthorization;
     return authorizeAgentTurnV2({

@@ -1,0 +1,103 @@
+{
+  "candidate": "82dd5839b7e0e333accde94d85fb75e32eb04373",
+  "code_base": "600240d332c0d810ffffd282aac525b2a5c3161d",
+  "main_base": "7e8ae7d9e5370d6da5478a62379ef5255b2ce35d",
+  "brain": 219,
+  "prompt": 130,
+  "verification_method": "One integrated selected run followed only by focused rechecks after concrete failures; no real model/naturalness acceptance.",
+  "unit": {
+    "selected_files": 76,
+    "passed": 1307,
+    "failed": 0,
+    "pending": 0
+  },
+  "integration": {
+    "selected_files": 44,
+    "total": 592,
+    "passed_after_focused_corrections": 591,
+    "pending": 1,
+    "pending_reason": "Existing optional real Gemini health smoke without API key",
+    "initial_passed": 588,
+    "initial_failed": 3,
+    "corrected_files": [
+      "whatsapp-direct-drain-e2e.test.ts",
+      "whatsapp-pilot-isolation.test.ts"
+    ],
+    "affected_rechecked_files": 3,
+    "affected_rechecked_tests": 36
+  },
+  "preview": {
+    "selected_files": 6,
+    "passed": 20,
+    "failed": 0,
+    "setup": "Dedicated studyx_whatsapp_preview with the three existing scripts/sql/meta-test-* schema files; no production migrations changed"
+  },
+  "static": [
+    {
+      "phase": "typecheck",
+      "exit_code": 0,
+      "duration_ms": 11253,
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "phase": "portable-typecheck",
+      "exit_code": 0,
+      "duration_ms": 1573,
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "phase": "lint",
+      "exit_code": 0,
+      "duration_ms": 6135,
+      "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "build": {
+    "candidate": "82dd5839b7e0e333accde94d85fb75e32eb04373",
+    "phase": "build",
+    "command": "npm run build",
+    "layout": "root physical node_modules; no nested SDK link; clean .next; tsconfig.whatsapp-direct.json",
+    "exit_code": 0,
+    "duration_ms": 13445,
+    "log_sha256": "ed3339bc229768b245965535be7b65447645980c0b10ba342174e0cfa929cdf7"
+  },
+  "focused_rechecks": [
+    {
+      "name": "studyx-final-integration-corrections.log",
+      "passed": 36,
+      "log_sha256": "7fd40e5d17e73cc19754a48a50216f58892c839846d7a3ad8e42d0774f325753"
+    },
+    {
+      "name": "studyx-final-preview-corrected.log",
+      "passed": 20,
+      "log_sha256": "6fd89f3a6b8b5dca802634305a433f8ca164a0fd310c82d5e1c7b12011eba1f4"
+    },
+    {
+      "name": "studyx-final-typing-corrected.log",
+      "passed": 21,
+      "log_sha256": "76378d2131e6815be2d6160ce2c33240aad87182a1ed57e0bbec040cd9cd7db9"
+    },
+    {
+      "name": "studyx-final-pin.log",
+      "passed": 16,
+      "log_sha256": "07fe2afcd763167209e56ceb44e203358e1b30287f9db73a04db3b7d3b519919"
+    }
+  ],
+  "safety": {
+    "database_host": "127.0.0.1",
+    "database_ports": [
+      55433,
+      55434
+    ],
+    "external_sockets": "blocked by scripts/lib/whatsapp-pilot-local-preload.cjs",
+    "real_providers": false,
+    "production_writes": false,
+    "production_deployments": false
+  },
+  "environment_corrections": [
+    "Portable typecheck used declared Botpress SDK2.0.8, not global2.0.5; default heap passed",
+    "Build used root physical node_modules and local .bin links, no nested SDK symlink; clean .next",
+    "Preview required existing local-only transport schema"
+  ],
+  "completed_at": "2026-12-08T23:11:33.067Z"
+}

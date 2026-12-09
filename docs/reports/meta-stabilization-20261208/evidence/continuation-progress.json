@@ -1,0 +1,21 @@
+{
+  "red_checkpoint_removed": "1 candidate repeated, later candidate starved",
+  "red_disabled_filters_removed": "disabled operation consumed position",
+  "green": "5/5 through real GET cron",
+  "database": "local coord55433",
+  "runtime_acl": "orchestrator execute, no direct INSERT, anon denied",
+  "logs": [
+    {
+      "path": "/private/tmp/studyx-continuation-progress-red.log",
+      "sha256": "9f11bd77682d7685b0c0b0c33bd88868d8f72d53883f225657ef9cbd123a1607"
+    },
+    {
+      "path": "/private/tmp/studyx-continuation-progress-disabled-red.log",
+      "sha256": "9c229dec0660475fecab764cbdc89857801fcc8d28ec0ba16351f2687b7cb9c3"
+    },
+    {
+      "path": "/private/tmp/studyx-continuation-progress-green.log",
+      "sha256": "3050d3f710c69126481d2e1bd0280e19227b30c08d9ffd352b8c6ba94acb5ac1"
+    }
+  ]
+}

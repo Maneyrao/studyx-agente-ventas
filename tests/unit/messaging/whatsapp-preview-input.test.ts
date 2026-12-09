@@ -30,3 +30,32 @@ describe('WhatsApp preview input', () => {
       .toEqual({ held: 'MESSAGE_NOT_TEXT' });
   });
 });
+
+describe('signed interactive input',()=>{
+  it.each([
+    {type:'button',button:{text:'Quiero seguir por chat',payload:'call_now'}},
+    {type:'interactive',interactive:{type:'button_reply',button_reply:{title:'Quiero seguir por chat',id:'call_now'}}},
+    {type:'interactive',interactive:{type:'list_reply',list_reply:{title:'Quiero seguir por chat',id:'call_now',description:'Llámame ahora'}}},
+  ])('normalizes only the selected visible response with its quote',message=>{
+    expect(normalizeCapturedWhatsAppText({message:{...message,from:'12025550101',context:{id:'wamid.previous'}}})).toEqual({
+      phone:'+12025550101',text:'Quiero seguir por chat',replyToId:'wamid.previous',attribution:{},
+    });
+  });
+  it.each(['reaction','sticker','video','document','location'])('keeps %s isolated instead of reading its text-like metadata',type=>{
+    expect(normalizeCapturedWhatsAppText({message:{type,from:'12025550101',text:{body:'sí'},reaction:{emoji:'👍'},document:{filename:'Llámame ahora'}}})).toEqual({held:'MESSAGE_NOT_TEXT'});
+  });
+});
+
+describe('Meta campaign URL attribution',()=>{
+  it('restores UTM fields alongside native campaign identity and the exact reply reference',()=>{
+    const source_url='https://example.test/ad?utm_campaign=Equipo%20Norte&utm_content=video-2';
+    expect(normalizeCapturedWhatsAppText({message:{type:'text',from:'12025550101',text:{body:'Quiero información'},context:{id:'wamid.ad'},
+      referral:{source_url,source_id:'ad-1',campaign_name:'Campaña nativa',ctwa_clid:'click-1'}}})).toMatchObject({
+      replyToId:'wamid.ad',attribution:{meta_source_url:source_url,meta_source_id:'ad-1',meta_campaign_name:'Campaña nativa',meta_ctwa_clid:'click-1',meta_utm_campaign:'Equipo Norte',meta_utm_content:'video-2'},
+    });
+  });
+  it.each(['not a URL','https://example.test/no-query','javascript:alert(1)?utm_campaign=invented'])('does not invent URL labels for %s',source_url=>{
+    const result=normalizeCapturedWhatsAppText({message:{type:'text',from:'12025550101',text:{body:'Hola'},referral:{source_url,source_id:'ad-1'}}});
+    expect('attribution'in result&&result.attribution.meta_utm_campaign).toBeUndefined();
+  });
+});

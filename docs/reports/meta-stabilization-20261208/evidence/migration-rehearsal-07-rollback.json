@@ -1,0 +1,52 @@
+{
+  "commit": "7e8ae7d9e5370d6da5478a62379ef5255b2ce35d",
+  "schema": "upgrade with 20261208010001..07 applied",
+  "command": [
+    "node",
+    "/private/tmp/studyx-local-tests.mjs",
+    "/private/tmp/studyx_pilot_meta_upgrade.url",
+    "vitest.integration.config.mts",
+    "tests/integration/whatsapp-inbox-recovery.test.ts",
+    "tests/integration/whatsapp-direct-turn.test.ts"
+  ],
+  "exit_code": 0,
+  "tests_passed": 21,
+  "files_passed": 2,
+  "log": "/private/tmp/studyx-migration-rehearsal-07-rollback.log",
+  "log_sha256": "43653c2a79fbd28fb5617712d76c08a949700d5333f71a8dedfdf855e53cc878",
+  "runtime_function_privileges": [
+    {
+      "signature": "claim_memory_embeddings(text,integer,integer,jsonb)",
+      "anon_execute": false,
+      "orchestrator_execute": true,
+      "authenticated_execute": false
+    },
+    {
+      "signature": "claim_sheet_projection_rows(text,integer,integer,jsonb)",
+      "anon_execute": false,
+      "orchestrator_execute": true,
+      "authenticated_execute": false
+    },
+    {
+      "signature": "studyx_private.whatsapp_continuation_touch(uuid,text,text,bigint,uuid)",
+      "anon_execute": false,
+      "orchestrator_execute": true,
+      "authenticated_execute": false
+    },
+    {
+      "signature": "studyx_private.whatsapp_defer_transient_media(uuid,text,text,bigint,jsonb)",
+      "anon_execute": false,
+      "orchestrator_execute": true,
+      "authenticated_execute": false
+    },
+    {
+      "signature": "studyx_private.whatsapp_deferred_media_current(uuid,uuid,text,text,bigint,jsonb)",
+      "anon_execute": false,
+      "orchestrator_execute": true,
+      "authenticated_execute": false
+    }
+  ],
+  "external_provider_traffic": "blocked by local preload",
+  "code_changes": false,
+  "production_operations": false
+}

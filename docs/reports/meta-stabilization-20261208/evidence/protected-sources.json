@@ -1,0 +1,55 @@
+{
+  "base": "7e8ae7d9e5370d6da5478a62379ef5255b2ce35d",
+  "brain": 219,
+  "prompt": 130,
+  "proofs": [
+    {
+      "file": "botpress-agent/src/prompts/agent-a-brain-v1.ts",
+      "base_sha256": "b98ece59580fe6fbd70669412a2666cdf1facc1390659255965d00f57c3c07b7",
+      "current_sha256": "b98ece59580fe6fbd70669412a2666cdf1facc1390659255965d00f57c3c07b7",
+      "unchanged": true
+    },
+    {
+      "file": "docs/prompts/studyx-agent-a-canonical.md",
+      "base_sha256": "b5f463f66cb4156608403717fee81d4be389975034cb0516843dacbff720965d",
+      "current_sha256": "b5f463f66cb4156608403717fee81d4be389975034cb0516843dacbff720965d",
+      "unchanged": true
+    },
+    {
+      "file": "docs/authority/prompt-agente-a-studyx-v2.md",
+      "base_sha256": "9f7ec40fce8cb6849081d19d7fd5bb7082a18637f5b0e2072685bc3f0801f633",
+      "current_sha256": "9f7ec40fce8cb6849081d19d7fd5bb7082a18637f5b0e2072685bc3f0801f633",
+      "unchanged": true
+    },
+    {
+      "file": "supabase/seed/data/fichas-gabi-2026-11-03.json",
+      "base_sha256": "53b64c2a26210a5f7798d3e08d41ea000923c31793e94f5694917b87f22783f9",
+      "current_sha256": "53b64c2a26210a5f7798d3e08d41ea000923c31793e94f5694917b87f22783f9",
+      "unchanged": true
+    },
+    {
+      "file": "supabase/seed/data/programas-studyx-pdf.json",
+      "base_sha256": "dca9ea093009e6d3c89e12dd253eb03d6ce1a9606e532d80c2dbd3ec2b9c2ae2",
+      "current_sha256": "dca9ea093009e6d3c89e12dd253eb03d6ce1a9606e532d80c2dbd3ec2b9c2ae2",
+      "unchanged": true
+    },
+    {
+      "file": "supabase/seed/data/studyx-general-facts-2026-11-03.json",
+      "base_sha256": "92acd620d59e4b540c63bba023541a71bf131f6f9fa2d7da8cdb0962bd01073d",
+      "current_sha256": "92acd620d59e4b540c63bba023541a71bf131f6f9fa2d7da8cdb0962bd01073d",
+      "unchanged": true
+    },
+    {
+      "file": "supabase/seed/data/studyx-manual.json",
+      "base_sha256": "490d9fd937bc238dc33908ecc354782fc215d6a92dee45837cb4ed29e6a451a4",
+      "current_sha256": "490d9fd937bc238dc33908ecc354782fc215d6a92dee45837cb4ed29e6a451a4",
+      "unchanged": true
+    },
+    {
+      "file": "supabase/seed/data/temarios-studyx.json",
+      "base_sha256": "e0e1b5f1bd784e4b649e839068ff3b6fe7118e3ee6e2cef51975cee03e9b3acd",
+      "current_sha256": "e0e1b5f1bd784e4b649e839068ff3b6fe7118e3ee6e2cef51975cee03e9b3acd",
+      "unchanged": true
+    }
+  ]
+}

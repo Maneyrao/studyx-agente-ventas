@@ -180,7 +180,18 @@ run('durable exact participant pilot isolation', () => {
     const [r] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${wamid}`;
     const report = vi.fn(); vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', '');
     expect(await reconcileDirectWhatsAppReceipt({ ...scope, wabaId: '999' }, String(r.id), { db, recordReport: report })).toBe(0);
-    expect(await reconcileDirectWhatsAppReceipt(scope, String(r.id), { db, recordReport: report })).toBe(1); expect(report).toHaveBeenCalledWith(expect.objectContaining({ status: 'delivered' }));
+    const [untouched] = await db`SELECT delivered_at,receipt_applied_status FROM studyx_private.whatsapp_direct_attempts WHERE outbound_id=${m.id}::uuid AND attempt=1`;
+    expect(untouched).toEqual({ delivered_at: null, receipt_applied_status: null });
+    expect(await reconcileDirectWhatsAppReceipt(scope, String(r.id), { db, recordReport: report })).toBe(1);
+    const [confirmed] = await db`SELECT workspace_id,waba_id,phone_number_id,provider_message_id,delivered_at,receipt_applied_status
+      FROM studyx_private.whatsapp_direct_attempts WHERE outbound_id=${m.id}::uuid AND attempt=1`;
+    expect(confirmed).toMatchObject({ workspace_id: scope.workspaceId, waba_id: scope.wabaId, phone_number_id: scope.phoneNumberId,
+      provider_message_id: wamid, receipt_applied_status: 'delivered' });
+    expect(confirmed.delivered_at).not.toBeNull();
+    // This fixture has no canonical delivery/origin: reconciliation persists
+    // exact signed evidence without inventing a delivery report or a send.
+    expect(await db`SELECT id FROM outbound_deliveries WHERE message_id=${m.id}::uuid`).toHaveLength(0);
+    expect(report).not.toHaveBeenCalled();
     await db`UPDATE studyx_private.whatsapp_direct_attempts SET accepted_at=NULL,provider_message_id=NULL,delivered_at=NULL WHERE outbound_id=${m.id}::uuid`;
     const sendText = vi.fn(); const channel = { provider: 'whatsapp_cloud' as const, channel: 'whatsapp' as const, integrationId: scope.wabaId + ':' + scope.phoneNumberId, maxTextLength: 4096, sendText, sendDocument: vi.fn(), sendImage: vi.fn(), signalTyping: vi.fn() };
     expect(await sendAuthorizedWhatsAppParts({ scope, revision: 1, traceId, parts: [{ id: String(m.id), attempt: 1 }] }, { db, channel })).toEqual([{ outboundId: String(m.id), outcome: 'uncertain' }]); expect(sendText).not.toHaveBeenCalled();

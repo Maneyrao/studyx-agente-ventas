@@ -48,7 +48,8 @@ run('cron handler authorization against local persistence', () => {
     for (let i=0; i<2; i++) {
       const response = await recover(new NextRequest('http://localhost/api/cron/whatsapp-recovery', { headers:{authorization:'Bearer local-cron-fixture'} }));
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({claimed:0,completed:0,failed:0,stale:0,waits:0});
+      expect(await response.json()).toMatchObject({claimed:0,completed:0,failed:0,stale:0,waits:0,
+        recovered:{reconciled:0,continued:0,waiting:0}});
     }
     const [receipt] = await db!`SELECT i.direct_batch_id,j.state FROM studyx_private.whatsapp_webhook_inbox i LEFT JOIN studyx_private.whatsapp_inbox_jobs j ON j.capture_id=i.id WHERE i.workspace_id=${workspaceId}::uuid AND i.message_id=${id}`;
     expect(receipt).toEqual({direct_batch_id:null,state:null});

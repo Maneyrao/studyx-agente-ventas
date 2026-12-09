@@ -1,3 +1,4 @@
+import { applyWhatsAppReceiptToOrigin } from './whatsapp-receipt-application';
 import { isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import { isExplicitOptOut } from '@/lib/heuristics/opt-out';
 import { sql } from '@/lib/db/orchestrator';
@@ -74,6 +75,17 @@ async function prior(db: DbClient, id: string) {
   const [row] = await db<Attempt[]>`SELECT * FROM studyx_private.whatsapp_direct_attempts WHERE outbound_id=${id}::uuid`;
   return row;
 }
+async function settleConfirmedRefusal(db:DbClient,row:Attempt,deps:DirectWhatsAppDeps){
+  const [canonical]=await db`SELECT state FROM outbound_deliveries WHERE message_id=${row.outbound_id}::uuid AND attempt_count=${row.attempt}`;
+  if(canonical?.state==='dead_letter')return;
+  await (deps.recordReport??recordDeliveryReport)({outbound_id:row.outbound_id,trace_id:row.trace_id,delivery_attempt:row.attempt,
+    status:'failed',botpress_message_id:null,replayed:true,error_code:row.error_code??'WHATSAPP_CONFIRMED_REFUSAL'});
+  await db`UPDATE outbound_deliveries SET state='dead_letter',physical_send_completed_at=coalesce(physical_send_completed_at,clock_timestamp())
+    WHERE message_id=${row.outbound_id}::uuid AND attempt_count=${row.attempt} AND state='failed_retryable' AND provider_message_id IS NULL`;
+  await db`UPDATE outbox_events oe SET state='dead_letter',last_error_code=${row.error_code},lease_until=NULL,leased_by=NULL
+    FROM outbound_deliveries od WHERE oe.delivery_id=od.id AND od.message_id=${row.outbound_id}::uuid AND od.attempt_count=${row.attempt}
+      AND od.state='dead_letter' AND oe.state='failed_retryable'`;
+}
 function media(metadata: Record<string, unknown>) {
   const p = metadata.course_program as { offering_code?: string; asset_version?: string; sha256?: string; kind?: string } | undefined;
   if (!p) return null;
@@ -102,6 +114,7 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
         AND workspace_id=${i.scope.workspaceId}::uuid AND waba_id=${i.scope.wabaId} AND phone_number_id=${i.scope.phoneNumberId}
         AND trace_id=${i.traceId}::uuid AND attempt=${part.attempt}`;
       if (!matching) { results.push(held('ATTEMPT_SCOPE_MISMATCH')); break; }
+      if(existing.failed_at&&!existing.accepted_at){await settleConfirmedRefusal(db,existing,deps);await routes.release(i.scope,existing.route_token,'confirmed');}
       if (existing.accepted_at) {
         await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: part.id, trace_id: i.traceId, delivery_attempt: part.attempt,
           status: 'submitted_to_botpress', botpress_message_id: existing.provider_message_id, replayed: true, error_code: null });
@@ -182,10 +195,14 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
         const reason = confirmed ? error.code : 'WHATSAPP_SEND_UNCERTAIN';
         await db`UPDATE studyx_private.whatsapp_direct_attempts SET error_code=${reason},failed_at=CASE WHEN ${confirmed} THEN now() ELSE NULL END WHERE outbound_id=${part.id}::uuid`;
         // Conservative: confirmed refusals are terminal in this invocation. No blind automatic retry.
-        if (confirmed) disposition = 'confirmed';
+        if (confirmed) {
+          await settleConfirmedRefusal(db,(await prior(db,part.id))!,deps);
+          disposition = 'confirmed';
+        }
         results.push({ outboundId: part.id, outcome: confirmed ? 'failed' : 'uncertain', reason }); break;
       }
       await db`UPDATE studyx_private.whatsapp_direct_attempts SET provider_message_id=${response.providerMessageId},accepted_at=${response.acceptedAt}::timestamptz,error_code=NULL WHERE outbound_id=${part.id}::uuid`;
+      await db`UPDATE outbound_deliveries SET physical_send_completed_at=coalesce(physical_send_completed_at,clock_timestamp()) WHERE message_id=${part.id}::uuid AND attempt_count=${part.attempt}`;
       // Legacy field names describe the existing report contract, not the provider.
       await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: part.id, trace_id: i.traceId, delivery_attempt: part.attempt,
         status: 'submitted_to_botpress', botpress_message_id: response.providerMessageId, replayed: false, error_code: null });
@@ -231,13 +248,58 @@ export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps
       read_at=least(a.read_at,e.read_at),failed_at=least(a.failed_at,e.failed_at) FROM evidence e WHERE a.outbound_id=e.outbound_id RETURNING a.*`;
   for (const row of rows) {
     const at = row.delivered_at ?? row.read_at;
-    if (row.failed_at && !at) await db`UPDATE outbound_deliveries SET last_error_code='WHATSAPP_RECEIPT_FAILED'
-      WHERE message_id=${row.outbound_id}::uuid AND provider_message_id=${row.provider_message_id} AND state='submitted'`;
+    if (row.provider_message_id && (at || row.failed_at)) await applyWhatsAppReceiptToOrigin(db,row.outbound_id,row.attempt,row.provider_message_id,!!at);
     const [canonical] = await db`SELECT state FROM outbound_deliveries WHERE message_id=${row.outbound_id}::uuid`;
-    if (at && canonical?.state !== 'delivered') await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: row.outbound_id, trace_id: row.trace_id, delivery_attempt: row.attempt,
+    if (at && canonical && !['delivered','cancelled','dead_letter'].includes(String(canonical.state))) await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: row.outbound_id, trace_id: row.trace_id, delivery_attempt: row.attempt,
       status: 'delivered', botpress_message_id: row.provider_message_id, replayed: false, error_code: null, delivered_at: new Date(at).toISOString() });
+    const applied=row.read_at?'read':row.delivered_at?'delivered':row.failed_at?'failed':null;
+    if(applied)await db`UPDATE studyx_private.whatsapp_direct_attempts SET receipt_applied_status=${applied}
+      WHERE outbound_id=${row.outbound_id}::uuid AND attempt=${row.attempt} AND provider_message_id=${row.provider_message_id}
+        AND ${applied}=CASE WHEN read_at IS NOT NULL THEN 'read' WHEN delivered_at IS NOT NULL THEN 'delivered' WHEN failed_at IS NOT NULL THEN 'failed' END`;
   }
   return rows.length;
+}
+
+/** Bounded evidence repair only: never calls a channel or creates a send. */
+export async function recoverAcceptedWhatsAppEvidence(scope: WhatsAppScope,deps: DirectWhatsAppDeps={},limit=50):Promise<{reconciled:number}> {
+  const db=deps.db??sql;
+  const bound=Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:50));
+  // Canonical acceptance may commit before the asynchronous attempt projection.
+  await db`INSERT INTO studyx_private.whatsapp_direct_attempts(outbound_id,attempt,trace_id,workspace_id,waba_id,phone_number_id,
+    revision,route_token,destination,provider_message_id,accepted_at,started_at)
+    SELECT od.message_id,od.attempt_count,d.route_token,intent.workspace_id,intent.waba_id,intent.phone_number_id,
+      intent.revision,d.route_token,od.destination,od.provider_message_id,od.submitted_at,d.started_at
+    FROM studyx_private.whatsapp_async_dispatches d JOIN outbound_deliveries od
+      ON od.contact_id=d.contact_id AND od.idempotency_key=d.idempotency_key AND od.provider='whatsapp_cloud'
+      AND od.integration_id=${scope.wabaId+':'+scope.phoneNumberId} AND od.state IN ('submitted','delivered')
+      AND od.provider_message_id IS NOT NULL
+    JOIN studyx_private.whatsapp_send_intents intent ON intent.route_token=d.route_token AND intent.owner='meta'
+      AND intent.workspace_id=d.workspace_id AND intent.contact_id=d.contact_id
+    WHERE d.workspace_id=${scope.workspaceId}::uuid AND intent.waba_id=${scope.wabaId} AND intent.phone_number_id=${scope.phoneNumberId}
+      AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_direct_attempts a WHERE a.outbound_id=od.message_id)
+    ORDER BY d.started_at LIMIT ${bound} ON CONFLICT(outbound_id) DO NOTHING`;
+  const attempts=await db<Attempt[]>`SELECT a.* FROM studyx_private.whatsapp_direct_attempts a
+    JOIN outbound_deliveries od ON od.message_id=a.outbound_id AND od.attempt_count=a.attempt
+    WHERE a.workspace_id=${scope.workspaceId}::uuid AND a.waba_id=${scope.wabaId} AND a.phone_number_id=${scope.phoneNumberId}
+      AND a.accepted_at IS NOT NULL AND od.state NOT IN ('dead_letter','cancelled')
+      AND (od.state NOT IN ('submitted','delivered') OR od.physical_send_completed_at IS NULL
+        OR a.receipt_applied_status IS DISTINCT FROM CASE WHEN a.read_at IS NOT NULL THEN 'read' WHEN a.delivered_at IS NOT NULL THEN 'delivered' WHEN a.failed_at IS NOT NULL THEN 'failed' END
+        OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox i
+          WHERE i.workspace_id=a.workspace_id AND i.business_account_id=a.waba_id AND i.phone_number_id=a.phone_number_id
+            AND i.kind='status' AND i.message_id=a.provider_message_id AND i.payload->>'recipient_id'=regexp_replace(a.destination,'^\\+','')
+            AND i.occurred_at BETWEEN a.started_at-interval '5 minutes' AND clock_timestamp()+interval '5 minutes'
+            AND ((i.status='read' AND a.read_at IS NULL) OR (i.status='delivered' AND a.delivered_at IS NULL) OR (i.status='failed' AND a.failed_at IS NULL))))
+    ORDER BY a.started_at LIMIT ${bound}`;
+  for(const row of attempts){
+    const [canonical]=await db`SELECT state FROM outbound_deliveries WHERE message_id=${row.outbound_id}::uuid`;
+    if(canonical?.state!=='delivered')await (deps.recordReport??recordDeliveryReport)({outbound_id:row.outbound_id,trace_id:row.trace_id,
+      delivery_attempt:row.attempt,status:'submitted_to_botpress',botpress_message_id:row.provider_message_id,replayed:true,error_code:null});
+    await db`UPDATE outbound_deliveries SET physical_send_completed_at=coalesce(physical_send_completed_at,clock_timestamp())
+      WHERE message_id=${row.outbound_id}::uuid AND attempt_count=${row.attempt}`;
+    await reconcileDirectWhatsAppReceipts(scope,{...deps,db},undefined,{outboundId:row.outbound_id,attempt:row.attempt});
+    await (deps.routes??new PostgresWhatsAppRouteStore(db)).release(scope,row.route_token,'confirmed');
+  }
+  return {reconciled:attempts.length};
 }
 
 export { startWhatsAppTyping } from './whatsapp-cloud.channel';

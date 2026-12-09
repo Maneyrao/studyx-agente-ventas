@@ -135,7 +135,7 @@ async function completeJob(
 }
 
 export async function projectAgentAMemories(
-  input: { readonly limit?: number } = {},
+  input: { readonly limit?: number;readonly decision_id?:string;readonly created_after?:string } = {},
   deps: {
     readonly db?: DbClient;
     readonly log?: (event: string, fields: Record<string, unknown>) => void;
@@ -149,6 +149,8 @@ export async function projectAgentAMemories(
       SELECT decision_id, candidate_index
       FROM agent_a_memory_projection_jobs
       WHERE attempt_count < ${MAX_MEMORY_PROJECTION_ATTEMPTS}
+        AND (${input.decision_id??null}::uuid IS NULL OR decision_id=${input.decision_id??null}::uuid)
+        AND (${input.created_after??null}::timestamptz IS NULL OR created_at>=${input.created_after??null}::timestamptz)
         AND (
           (status IN ('pending', 'failed') AND available_at <= now())
           OR (status = 'processing' AND lease_until <= now())

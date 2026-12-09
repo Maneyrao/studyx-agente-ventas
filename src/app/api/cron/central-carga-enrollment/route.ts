@@ -1,3 +1,4 @@
+import { centralMessagingDiagnostic } from '@/features/observability/application/central-messaging-diagnostic';
 import { loadBotpressManagedMessagingConfig } from '@/lib/config';
 import { CentralCargaClient } from '@/features/fulfillment/central-carga/client';
 import { loadCentralCargaConfig } from '@/features/fulfillment/central-carga/config';
@@ -39,7 +40,9 @@ export async function GET(request: NextRequest) {
       if (!config.enabled) return NextResponse.json({ enabled: false });
       const client = new CentralCargaClient(config);
       const result = await client.getEnrollment(paymentId ?? randomUUID());
-      const managed = loadBotpressManagedMessagingConfig();
+      const {sql}=await import('@/lib/db/orchestrator');
+      const messaging=await centralMessagingDiagnostic(sql,paymentId);
+      const managed = messaging.provider==='legacy'||messaging.provider==='botpress' ? loadBotpressManagedMessagingConfig() : null;
       let botpressStatus: number | null = null;
       if (managed) {
         const response = await fetch(`${managed.apiUrl}/v1/chat/conversations`, {
@@ -49,7 +52,7 @@ export async function GET(request: NextRequest) {
       }
       return NextResponse.json({ enabled: true, environment: config.environment,
         sandbox_live_until: config.sandboxLiveUntil?.toISOString() ?? null,
-        central: result, botpress_status: botpressStatus, botpress_id: managed?.botId ?? null });
+        central: {kind:result.kind,...('code' in result?{code:result.code}:{})}, messaging,botpress_status:botpressStatus });
     }
     if (process.env.POST_SALE_ENABLED === 'true') return NextResponse.json(await runPostSalePipeline(paymentId));
     const totals = await runEnrollmentWorker({

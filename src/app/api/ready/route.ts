@@ -52,7 +52,7 @@ export async function GET() {
       ready: verdict.ready,
       trace_id: traceId,
       timestamp: new Date().toISOString(),
-      probes: verdict.probes,
+      probes: verdict.probes.map(probe=>({...probe,detail:probe.status==='ok'?null:'DEPENDENCY_UNAVAILABLE'})),
       failed_required: verdict.failed_required,
     },
     { status: verdict.http_status }

@@ -1,0 +1,79 @@
+{
+  "candidate": "c0eb045a0a5f0f793d4268b00df5e6ed55cc2c14",
+  "started_at": "2026-12-08T23:00:21.574Z",
+  "providers": "intercepted; external sockets blocked by preload",
+  "steps": [
+    {
+      "phase": "typecheck",
+      "command": "node_modules/typescript/bin/tsc --noEmit",
+      "exit_code": 2,
+      "duration_ms": 11277,
+      "log_sha256": "9098069f7ab504e721d0aa13b4e7d9b01db8ef5ecd0c4e052113d64a0932f878"
+    },
+    {
+      "phase": "portable-typecheck",
+      "command": "node_modules/typescript/bin/tsc --noEmit -p botpress-agent",
+      "exit_code": null,
+      "duration_ms": 39103,
+      "log_sha256": "1ac1fd1793c406797018e96a4694f5353704c581bbffd4969131db7d2b431e54"
+    },
+    {
+      "phase": "lint",
+      "command": "node_modules/eslint/bin/eslint.js . --max-warnings=0",
+      "exit_code": 1,
+      "duration_ms": 6787,
+      "log_sha256": "b69270c260c4169853a7e05a740b46cea40e8d53fd5ab907243158a2baa86527"
+    },
+    {
+      "phase": "unit",
+      "command": "node_modules/vitest/vitest.mjs run --config vitest.config.mts tests/unit/calls/call-consent.test.ts tests/unit/calls/call-context.test.ts tests/unit/calls/call-state.test.ts tests/unit/calls/dispatch-call.test.ts tests/unit/calls/dispatch-route-followup.test.ts tests/unit/calls/dispatch-route-provider.test.ts tests/unit/calls/post-call-followup.test.ts tests/unit/calls/record-call-event.test.ts tests/unit/calls/request-call-context.test.ts tests/unit/calls/retell-event-route.test.ts tests/unit/calls/retell-five-tools.test.ts tests/unit/calls/retell-post-call-analysis.test.ts tests/unit/calls/retell-tool-routes.test.ts tests/unit/calls/retell-tools.test.ts tests/unit/calls/retell-webhook.test.ts tests/unit/calls/telegram-webhook-route.test.ts tests/unit/calls/voice-promotion-contract-v4.test.ts tests/unit/conversation/agent-a-call-preference-boundary.test.ts tests/unit/conversation/agent-a-chat-followups.test.ts tests/unit/conversation/agent-turn-policy-v2.test.ts tests/unit/conversation/call-availability-stabilization.test.ts tests/unit/conversation/payment-link-claim.test.ts tests/unit/conversation/plannerless-natural-evidence-regression.test.ts tests/unit/conversation/prepare-agent-turn-v2.test.ts tests/unit/fulfillment/central-carga-contract.test.ts tests/unit/fulfillment/central-carga-cron.test.ts tests/unit/fulfillment/central-carga.test.ts tests/unit/fulfillment/post-sale-access-template.test.ts tests/unit/fulfillment/post-sale-dispatch-token.test.ts tests/unit/fulfillment/post-sale.test.ts tests/unit/messaging/botpress-managed-channel.test.ts tests/unit/messaging/channel-selection.test.ts tests/unit/messaging/controlled-whatsapp-repair.test.ts tests/unit/messaging/local-pilot-database.test.ts tests/unit/messaging/whatsapp-cloud-channel.test.ts tests/unit/messaging/whatsapp-direct-call-consent.test.ts tests/unit/messaging/whatsapp-direct-job.test.ts tests/unit/messaging/whatsapp-direct-media-providers.test.ts tests/unit/messaging/whatsapp-direct-media.test.ts tests/unit/messaging/whatsapp-direct-normalizer.test.ts tests/unit/messaging/whatsapp-direct-observability.test.ts tests/unit/messaging/whatsapp-direct-post-turn.test.ts tests/unit/messaging/whatsapp-direct-typing.test.ts tests/unit/messaging/whatsapp-inbox-drain-wait.test.ts tests/unit/messaging/whatsapp-inbox-wakeup.test.ts tests/unit/messaging/whatsapp-pilot-local-preload.test.ts tests/unit/messaging/whatsapp-preview-input.test.ts tests/unit/messaging/whatsapp-stabilization-policy.test.ts tests/unit/messaging/whatsapp-webhook.test.ts tests/unit/observability/ready-route.test.ts tests/unit/observability/whatsapp-direct-readiness.test.ts tests/unit/observability/whatsapp-scope-inspection.test.ts tests/unit/orchestration/memory-selection.test.ts tests/unit/orchestration/reconcile-orchestration-memory.test.ts tests/unit/orchestration/repair-exhausted-batch-route.test.ts tests/unit/orchestration/run-agent-a-turn.test.ts tests/unit/payments/no-session-advisory-locks.test.ts tests/unit/payments/payment-link-correlation.test.ts tests/unit/payments/payment-state.test.ts tests/unit/payments/stripe-checkout-provider.test.ts tests/unit/payments/stripe-webhook-route.test.ts tests/unit/prepare-meta-test-turn.test.ts tests/unit/projection/inbound-projection-strict.test.ts tests/unit/projection/projection-idempotency.test.ts tests/unit/projection/sheet-projection-trigger.test.ts tests/unit/promotions/commercial-followup-service.test.ts tests/unit/promotions/course-bonus-capability.test.ts tests/unit/promotions/direct-course-bonus-service.test.ts tests/unit/scripts/botpress-release-destination.test.ts tests/unit/scripts/botpress-release-provenance.test.ts tests/unit/scripts/release-manifest-agent-loop.test.ts tests/unit/scripts/release-manifest.test.ts tests/unit/scripts/release-provenance.test.ts tests/unit/scripts/whatsapp-release-readiness.test.ts tests/unit/services/embedding-worker-deadline.test.ts tests/unit/whatsapp-inbox-drain.test.ts --reporter=default --reporter=json --outputFile=/private/tmp/studyx-final-unit.json",
+      "exit_code": 0,
+      "duration_ms": 3336,
+      "log_sha256": "c0b72a3bed48a2027659dc793b04de282afe8779b4b87265bb03beab30a8975b",
+      "tests": {
+        "files": 76,
+        "total": 1307,
+        "passed": 1307,
+        "failed": 0,
+        "pending": 0
+      }
+    },
+    {
+      "phase": "integration",
+      "command": "node_modules/vitest/vitest.mjs run --config vitest.integration.config.mts tests/integration/agent-a-call-handoff.test.ts tests/integration/call-ledger-invariants.test.ts tests/integration/call-store.test.ts tests/integration/central-carga-enrollment-worker.test.ts tests/integration/channel-acceptance-receipt.test.ts tests/integration/course-program-delivery.test.ts tests/integration/delivery-attempt-fencing.test.ts tests/integration/direct-course-bonus-checkout.test.ts tests/integration/direct-course-bonus-voice.test.ts tests/integration/embedding-epoch-queues.test.ts tests/integration/embedding-workers.test.ts tests/integration/health-readiness.test.ts tests/integration/knowledge-projection.test.ts tests/integration/payments-canonical.test.ts tests/integration/post-call-followup.test.ts tests/integration/post-sale.test.ts tests/integration/reconcile-orchestration.test.ts tests/integration/retell-call-lifecycle.test.ts tests/integration/retell-five-tools-postgres.test.ts tests/integration/retell-managed-egress.test.ts tests/integration/selected-memories.test.ts tests/integration/stripe-webhook.test.ts tests/integration/whatsapp-continuation-progress.test.ts tests/integration/whatsapp-cron-authorization.test.ts tests/integration/whatsapp-deferred-promotion-acceptance.test.ts tests/integration/whatsapp-direct-call-continuation.test.ts tests/integration/whatsapp-direct-delivery.test.ts tests/integration/whatsapp-direct-drain-e2e.test.ts tests/integration/whatsapp-direct-followups.test.ts tests/integration/whatsapp-direct-media-normalization.test.ts tests/integration/whatsapp-direct-media-opt-out.test.ts tests/integration/whatsapp-direct-post-turn.test.ts tests/integration/whatsapp-direct-turn.test.ts tests/integration/whatsapp-inbox-drain-wait.test.ts tests/integration/whatsapp-inbox-recovery.test.ts tests/integration/whatsapp-operations.test.ts tests/integration/whatsapp-pilot-isolation.test.ts tests/integration/whatsapp-route-ownership.test.ts tests/integration/whatsapp-route-roundtrip.test.ts tests/integration/whatsapp-stabilization-recovery.test.ts tests/integration/whatsapp-thread-continuity.test.ts tests/integration/whatsapp-transient-media-recovery.test.ts tests/integration/whatsapp-turn-ownership.test.ts tests/integration/whatsapp-webhook-inbox.test.ts --reporter=default --reporter=json --outputFile=/private/tmp/studyx-final-integration.json",
+      "exit_code": 1,
+      "duration_ms": 109769,
+      "log_sha256": "692e7d62b6ef9956404ce6980fad0f884253647b0aeed15fa4205de2cc62d004",
+      "tests": {
+        "files": 44,
+        "total": 592,
+        "passed": 588,
+        "failed": 3,
+        "pending": 1
+      }
+    },
+    {
+      "phase": "preview",
+      "command": "node_modules/vitest/vitest.mjs run --config vitest.integration.config.mts tests/integration/meta-test-delivery.test.ts tests/integration/meta-test-phone-loop.test.ts tests/integration/prepare-meta-test-turn-recovery.test.ts tests/integration/restricted-meta-test-turn.test.ts tests/integration/whatsapp-emma-preview.test.ts tests/integration/whatsapp-meta-test-identity.test.ts --reporter=default --reporter=json --outputFile=/private/tmp/studyx-final-preview.json",
+      "exit_code": 1,
+      "duration_ms": 4866,
+      "log_sha256": "b3f0d13c7ce1aa2a84f92aae1d6eeee465ea08e8cbf729a3ccedad6fba4a2c10",
+      "tests": {
+        "files": 6,
+        "total": 20,
+        "passed": 11,
+        "failed": 9,
+        "pending": 0
+      }
+    },
+    {
+      "phase": "build",
+      "command": "npm run build",
+      "exit_code": 1,
+      "duration_ms": 27078,
+      "log_sha256": "eb6d72fa6c32f9827f799f54d1cdb68e796274facf4e974b0768cf698577afe9"
+    }
+  ],
+  "finished_at": "2026-12-08T23:03:43.813Z",
+  "failed_steps": 6
+}

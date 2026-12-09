@@ -4,11 +4,11 @@ import path from 'node:path';
 import ts from 'typescript';
 
 // Last reviewed application commit: natural sales brain v219 / prompt v130,
-// bounded call consent and post-call send fencing, preserving Meta and typing 9e15bfc.
+// direct Meta stabilization: scoped consent, receipts, recovery and maintenance.
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = '4f09ecba9045769864f9d6aa471c46597b2794af';
+export const BOT_RELEASE_BASE_SHA = '34dfa7a0cc5a626917749b13954d01a35b1da555';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v219';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v130';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';

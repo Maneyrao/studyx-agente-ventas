@@ -1,3 +1,4 @@
+import { reconcileDirectWhatsAppReceipts } from './whatsapp-direct-delivery';
 import type { WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
 import { isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import { ConfirmedChannelError } from '../ports/message-channel';
@@ -61,6 +62,34 @@ export function ownedWhatsAppIdentities(db: DbClient, route: OwnedWhatsAppRoute)
   };
 }
 export const ownedRouteHold = (reason: string): SendOutboundMessageResult => ({ outcome: 'rejected_by_policy', channel: null, providerMessageId: null, deliveryId: null, reason });
+/** Rebuild a missing attempt projection before applying any already-persisted receipt. */
+async function reconcileOwnedWhatsAppResult(db:DbClient,input:SendOutboundMessageInput,route:OwnedWhatsAppRoute,routeToken:string,result:SendOutboundMessageResult):Promise<SendOutboundMessageResult>{
+  if(route.owner!=='meta'||!result.deliveryId)return result;
+  const rows=await db<{outbound_id:string;attempt:number}[]>`INSERT INTO studyx_private.whatsapp_direct_attempts(outbound_id,attempt,trace_id,workspace_id,waba_id,phone_number_id,
+    revision,route_token,destination,provider_message_id,accepted_at,started_at)
+    SELECT od.message_id,od.attempt_count,${routeToken}::uuid,${route.scope.workspaceId}::uuid,${route.scope.wabaId},${route.scope.phoneNumberId},
+      intent.revision,${routeToken}::uuid,od.destination,od.provider_message_id,od.submitted_at,dispatch.started_at
+    FROM outbound_deliveries od JOIN studyx_private.whatsapp_async_dispatches dispatch
+      ON dispatch.workspace_id=${input.workspaceId}::uuid AND dispatch.contact_id=od.contact_id AND dispatch.idempotency_key=od.idempotency_key
+    JOIN studyx_private.whatsapp_send_intents intent ON intent.route_token=dispatch.route_token AND intent.owner='meta'
+      AND intent.workspace_id=dispatch.workspace_id AND intent.waba_id=${route.scope.wabaId} AND intent.phone_number_id=${route.scope.phoneNumberId}
+    WHERE od.id=${result.deliveryId}::uuid AND od.contact_id=${input.contactId}::uuid
+      AND od.idempotency_key=${input.idempotencyKey} AND od.integration_id=${route.scope.wabaId+':'+route.scope.phoneNumberId}
+      AND od.provider='whatsapp_cloud' AND od.state IN ('submitted','delivered') AND od.provider_message_id IS NOT NULL
+    ON CONFLICT(outbound_id) DO UPDATE SET outbound_id=excluded.outbound_id
+      WHERE whatsapp_direct_attempts.workspace_id=excluded.workspace_id AND whatsapp_direct_attempts.waba_id=excluded.waba_id
+        AND whatsapp_direct_attempts.phone_number_id=excluded.phone_number_id AND whatsapp_direct_attempts.attempt=excluded.attempt
+        AND whatsapp_direct_attempts.provider_message_id=excluded.provider_message_id
+    RETURNING outbound_id,attempt`;
+  for(const row of rows){
+    await db`UPDATE outbound_deliveries SET physical_send_completed_at=coalesce(physical_send_completed_at,clock_timestamp())
+      WHERE message_id=${row.outbound_id}::uuid AND attempt_count=${row.attempt}`;
+    await reconcileDirectWhatsAppReceipts(route.scope,{db},undefined,{outboundId:row.outbound_id,attempt:row.attempt});
+  }
+  const [settled]=await db<{result:SendOutboundMessageResult|null}[]>`SELECT result FROM studyx_private.whatsapp_async_dispatches
+    WHERE workspace_id=${input.workspaceId}::uuid AND contact_id=${input.contactId}::uuid AND idempotency_key=${input.idempotencyKey}`;
+  return settled?.result??result;
+}
 /** A durable logical effect key is shared across providers. Uncertain sends retain both fences. */
 export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutboundMessageInput, route: OwnedWhatsAppRoute,
   send: (onProviderFailure:(error:unknown)=>void) => Promise<SendOutboundMessageResult>,
@@ -77,18 +106,13 @@ export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutbound
       AND dispatch.idempotency_key=${input.idempotencyKey}
     ORDER BY (od.state IN ('submitted','delivered')) DESC NULLS LAST LIMIT 1`;
   if (recovery) {
-    if (recovery.result) { await routes.release(route.scope,recovery.route_token,'confirmed'); return recovery.result; }
+    if (recovery.result) { const result=await reconcileOwnedWhatsAppResult(db,input,route,recovery.route_token,recovery.result);await routes.release(route.scope,recovery.route_token,'confirmed');return result; }
     if (recovery.id && recovery.provider_message_id && ['submitted','delivered'].includes(recovery.state ?? '')) {
       const result:SendOutboundMessageResult={outcome:'sent',channel:'whatsapp',deliveryId:recovery.id,providerMessageId:recovery.provider_message_id,reason:null};
       await db`UPDATE studyx_private.whatsapp_async_dispatches SET result=${db.json({...result})},settled_at=clock_timestamp()
         WHERE workspace_id=${input.workspaceId}::uuid AND contact_id=${input.contactId}::uuid AND idempotency_key=${input.idempotencyKey}`;
-      if (route.owner === 'meta') await db`INSERT INTO studyx_private.whatsapp_direct_attempts(outbound_id,attempt,trace_id,workspace_id,waba_id,phone_number_id,
-        revision,route_token,destination,provider_message_id,accepted_at)
-        SELECT od.message_id,od.attempt_count,${recovery.route_token}::uuid,${route.scope.workspaceId}::uuid,${route.scope.wabaId},${route.scope.phoneNumberId},
-          ${route.revision},${recovery.route_token}::uuid,od.destination,od.provider_message_id,od.submitted_at
-        FROM outbound_deliveries od WHERE od.id=${recovery.id}::uuid AND od.provider='whatsapp_cloud' AND od.state IN ('submitted','delivered')
-        ON CONFLICT(outbound_id) DO NOTHING`;
-      await routes.release(route.scope,recovery.route_token,'confirmed'); return result;
+      const reconciled=await reconcileOwnedWhatsAppResult(db,input,route,recovery.route_token,result);
+      await routes.release(route.scope,recovery.route_token,'confirmed'); return reconciled;
     }
     if(recovery.confirmed_refusal && recovery.request_count<3 && recovery.retry_available_at) {
       if(new Date(recovery.retry_available_at).getTime()>Date.now()) return {outcome:'retryable',channel:'whatsapp',providerMessageId:null,deliveryId:recovery.id,reason:'CONFIRMED_RETRY_PENDING'};
@@ -126,7 +150,12 @@ export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutbound
     disposition = 'uncertain';
     let failure:unknown;
     await db`UPDATE studyx_private.whatsapp_async_dispatches SET request_count=request_count+1,confirmed_refusal=false,retry_available_at=NULL WHERE workspace_id=${input.workspaceId}::uuid AND contact_id=${input.contactId}::uuid AND idempotency_key=${input.idempotencyKey}`;
+    if(route.owner==='meta') await db`UPDATE outbound_deliveries SET physical_send_completed_at=NULL
+      WHERE contact_id=${input.contactId}::uuid AND idempotency_key=${input.idempotencyKey} AND provider='whatsapp_cloud'
+        AND state IN ('pending','leased','failed_retryable')`;
     const result = await send(error=>{failure=error;});
+    if(failure instanceof ConfirmedChannelError && !/^WHATSAPP_(?:5\d\d|408|131000)$/u.test(failure.code)) await db`UPDATE outbound_deliveries SET physical_send_completed_at=coalesce(physical_send_completed_at,clock_timestamp())
+      WHERE contact_id=${input.contactId}::uuid AND idempotency_key=${input.idempotencyKey} AND provider='whatsapp_cloud'`;
     if(result.outcome==='retryable' && failure instanceof ConfirmedChannelError && failure.kind==='transient'
       && /^WHATSAPP_(?:429|4|80007|130429|131056|131048)$/u.test(failure.code)) {
       const [retry]=await db<{request_count:number}[]>`UPDATE studyx_private.whatsapp_async_dispatches SET confirmed_refusal=true,
@@ -136,20 +165,13 @@ export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutbound
       if(retry.request_count<3) return result;
       result.outcome='permanent';result.reason='CONFIRMED_RETRY_EXHAUSTED';
     }
-    if (route.owner === 'meta' && result.outcome === 'sent' && result.deliveryId && result.providerMessageId) {
-      await db`INSERT INTO studyx_private.whatsapp_direct_attempts(outbound_id,attempt,trace_id,workspace_id,waba_id,phone_number_id,
-        revision,route_token,destination,provider_message_id,accepted_at)
-        SELECT od.message_id,od.attempt_count,${reservation.token}::uuid,${route.scope.workspaceId}::uuid,${route.scope.wabaId},${route.scope.phoneNumberId},
-          ${route.revision},${reservation.token}::uuid,od.destination,od.provider_message_id,od.submitted_at
-        FROM outbound_deliveries od WHERE od.id=${result.deliveryId}::uuid AND od.provider='whatsapp_cloud' AND od.state='submitted'
-        ON CONFLICT(outbound_id) DO NOTHING`;
-    }
     if (result.outcome !== 'retryable') {
       disposition = 'confirmed';
       // Result contains only identifiers and normalized codes; never audit credentials/content.
       await db`UPDATE studyx_private.whatsapp_async_dispatches SET result=${db.json({ ...result })},settled_at=clock_timestamp()
         WHERE workspace_id=${input.workspaceId}::uuid AND contact_id=${input.contactId}::uuid AND idempotency_key=${input.idempotencyKey}`;
     }
+    if(result.outcome==='sent'||result.reason==='WHATSAPP_RECEIPT_FAILED') return reconcileOwnedWhatsAppResult(db,input,route,reservation.token,result);
     return result;
   } finally { await routes.release(route.scope, reservation.token, disposition); }
 }

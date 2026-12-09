@@ -1,4 +1,5 @@
 
+import { createDirectTurnTimingRecorder } from './whatsapp-direct-observability'
 import { sql } from '@/lib/db/orchestrator'
 
 import { withSerializableTransaction } from '@/lib/db/transaction'
@@ -31,6 +32,7 @@ import { CommitDecisionResponseSchema, type ClaimedTurn } from '../../../../botp
 import type { AgentATurnPorts } from '@/features/orchestration/application/run-agent-a-turn'
 
 import type { WhatsAppInboxJob } from '../ports/whatsapp-inbox-jobs'
+import { persistDirectRecoveryFeedback, readDirectRecoveryFeedback } from './whatsapp-direct-recovery-feedback'
 
 
 /** Channel adapter only: no commercial interpretation, reduced context or pilot restrictions. */
@@ -45,8 +47,15 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
   }));
   const signal = AbortSignal.timeout(Math.max(1, Math.min(40_000,
     (job.deadlineAt ?? Date.now() + 52_000) - Date.now() - 12_000)));
+  const [ingress] = await sql<{latest_received_at:Date|null}[]>`SELECT max(received_at) AS latest_received_at
+    FROM studyx_private.whatsapp_webhook_inbox WHERE workspace_id=${job.scope.workspaceId}::uuid
+      AND business_account_id=${job.scope.wabaId} AND phone_number_id=${job.scope.phoneNumberId}
+      AND direct_batch_id=${owned.batch.id}::uuid AND kind='message'`;
+  const timings:Record<string,number> = ingress?.latest_received_at
+    ? {ingress_to_turn_ms:Math.max(0,Date.now()-new Date(ingress.latest_received_at).getTime())} : {};
+  const recorder=createDirectTurnTimingRecorder(job,timings);
   const step: AgentATurnPorts['step'] = Object.assign(
-    async <T>(_name: string, run: () => Promise<T>): Promise<T> => run(),
+    async <T>(name: string, run: () => Promise<T>): Promise<T> => { signal.throwIfAborted();return recorder.step(name,run); },
     { sleep: async (_name: string, ms: number): Promise<void> => {
       signal.throwIfAborted();
       await new Promise<void>((resolve, reject) => {
@@ -57,8 +66,8 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
     } },
   );
   return {
-    owned, state, journal, step, timings: {}, occurredAtMs: Date.parse(owned.context.batch_messages[0]?.occurred_at ?? ''),
-    input: { trace_id: job.captureId },
+    owned, state, journal, step, timings, occurredAtMs: Date.parse(owned.context.batch_messages[0]?.occurred_at ?? ''),
+    input: { trace_id: job.captureId, recovery_feedback: await readDirectRecoveryFeedback(sql,job,owned) },
     configuration: {
       automationEnabled: true, requestTimeoutMs: 8000, agentAAdvisorName: process.env.AGENT_A_ADVISOR_NAME ?? 'Emma',
       agentAPlannerlessV2Enabled: process.env.AGENT_A_PLANNERLESS_V2 === 'true',
@@ -69,7 +78,7 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
     signal, client: undefined, workflow: { id: job.token },
     execute: async () => { throw new Error('MANAGED_PROVIDER_NOT_CONFIGURED'); },
     DecisionExit: undefined, ComposerExit: undefined,
-    emitTimings: () => {},
+    emitTimings: () => recorder.emit(),
     commitDecisionUnobserved: {
       async execute({ input }) {
         try {
@@ -112,6 +121,13 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
     }) },
     // A recovery is resumed by this signed capture's durable job, never a fabricated Botpress workflow.
     getOrCreateEvidenceWorkflow: async () => undefined,
+    persistRecoveryFeedback: feedback => withSerializableTransaction(async db => {
+      if (!await ownsWhatsAppTurnRoute(db,{workspaceId:job.scope.workspaceId,phoneNumberId:job.scope.phoneNumberId,
+        provider:'whatsapp_cloud',integrationId:`${job.scope.wabaId}:${job.scope.phoneNumberId}`,expected:transport_ownership}))
+        throw new Error('WHATSAPP_ROUTE_NOT_OWNER');
+      await assertFreshWhatsAppInbound(db,{scope:job.scope,sourceTurnId:owned.turn_id});
+      await persistDirectRecoveryFeedback(db,owned,feedback);
+    }),
   };
 }
 

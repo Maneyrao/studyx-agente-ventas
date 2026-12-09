@@ -445,6 +445,7 @@ export interface AgentATurnPorts {
   scheduleTurnRecovery: ActionPort<{ batch_id: string; claim_token: string; trace_id: string; reason_code: string }, {
     outcome: 'scheduled' | 'exhausted' | 'superseded' | 'not_owner' | 'already_decided'; attempt: number; delay_ms: number }>
   getOrCreateEvidenceWorkflow: (client: unknown, input: Record<string, unknown>) => Promise<unknown>
+  persistRecoveryFeedback?: (feedback: RecoveryFeedbackV1) => Promise<void>
   generateDeepSeek?: typeof defaultGenerateDeepSeek
   emitTimings: () => void
   log?: (event: string, fields: Record<string, unknown>) => void
@@ -1909,6 +1910,12 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         const recoveryCause = turnDiagnostics?.failure_codes.map((code) => code.split(':', 1)[0]!).find(
           (code) => /^[A-Z0-9_]{1,128}$/u.test(code),
         ) ?? 'AGENT_A_CONTINUATION_REJECTED'
+        if (latestRejection && agentABrainContext && ports.persistRecoveryFeedback) {
+          await ports.persistRecoveryFeedback({ batch_id:owned.batch.id,conversation_id:owned.batch.conversation_id,
+            turn_id:owned.turn_id,selected_offering_code:agentABrainContext.commercial_state.selected_offering_code,
+            rejection:{...latestRejection,authorized_alternatives:{fact_ids:[],actions:['none'],
+              missing_information:owned.action_requirements?.find(entry=>entry.action==='send_payment_link'&&!entry.ready)?.missing??[]}} });
+        }
         const recovery = await step('schedule-rejected-turn-recovery-v1', () =>
           scheduleTurnRecovery.execute({ client, input: {
             batch_id: owned.batch.id,

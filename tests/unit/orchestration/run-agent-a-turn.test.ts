@@ -209,6 +209,20 @@ function fixture(channel: 'botpress' | 'direct') {
   return { ports, commits, contexts, events, receipt };
 }
 describe('one portable Agent A motor', () => {
+  it('persists structured rejection feedback before releasing the claim for another direct job', async () => {
+    const f = fixture('direct');
+    f.ports.persistRecoveryFeedback=vi.fn(async()=>{});
+    vi.mocked(f.ports.commitDecisionUnobserved.execute).mockRejectedValue(new StudyxHttpError('DECISION_REJECTED',false,422,1,
+      {reason:'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION',subjects:['price'],violations:[]}));
+    vi.mocked(f.ports.scheduleTurnRecovery.execute).mockResolvedValue({outcome:'scheduled',attempt:1,delay_ms:2000});
+    await runAgentATurn(f.ports);
+    expect(f.ports.persistRecoveryFeedback).toHaveBeenCalledWith(expect.objectContaining({batch_id:UUID,turn_id:UUID,
+      rejection:expect.objectContaining({rejections:expect.arrayContaining([{code:'FACT_VALUE_MISMATCH',subject:'price'}])})}));
+    expect(vi.mocked(f.ports.persistRecoveryFeedback).mock.invocationCallOrder[0])
+      .toBeLessThan(vi.mocked(f.ports.scheduleTurnRecovery.execute).mock.invocationCallOrder[0]!);
+    const stored=vi.mocked(f.ports.persistRecoveryFeedback).mock.calls[0]![0];
+    expect(stored.rejection.authorized_alternatives).toMatchObject({fact_ids:[],actions:['none']});
+  });
   it('replays the identical full context/proposal across both channel ports', async () => {
     const botpress = fixture('botpress'), direct = fixture('direct');
     const first = await runAgentATurn(botpress.ports), second = await runAgentATurn(direct.ports);

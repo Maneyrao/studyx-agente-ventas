@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const home = path.join(root, '.local-evidence', 'meta-test-pg'),
   data = path.join(home, 'data');
@@ -13,8 +13,11 @@ const sock = path.join(
   os.tmpdir().length > 45 ? '/tmp' : os.tmpdir(),
   'sx-meta-' + createHash('sha256').update(root).digest('hex').slice(0, 10),
 );
-const port = '55583',
-  name = 'studyx_whatsapp_preview';
+const port = process.env.META_TEST_PG_PORT || '55583',
+  name = process.env.META_TEST_DB_NAME || 'studyx_whatsapp_preview';
+if (!['55583', '55432', '55433', '55434', '55435'].includes(port)
+  || !/^(studyx_whatsapp_preview|studyx_pilot_[a-z_]+)$/.test(name))
+  throw new Error('Explicit disposable local database and approved loopback port required');
 const bin =
   process.env.META_TEST_PG_BIN ||
   (fs.existsSync('/opt/homebrew/opt/postgresql@17/bin/initdb') ? '/opt/homebrew/opt/postgresql@17/bin' : '');
@@ -120,11 +123,24 @@ for (const file of files) {
   );
   psql(name, ['-c', `INSERT INTO meta_test_setup.applied VALUES ('${file}')`]);
 }
-for (const f of ['meta-test-queue', 'meta-test-delivery', 'meta-test-catalog'])
-  psql(name, ['-f', 'scripts/sql/' + f + '.sql']);
+if (name === 'studyx_whatsapp_preview') {
+  for (const f of ['meta-test-queue', 'meta-test-delivery', 'meta-test-catalog'])
+    psql(name, ['-f', 'scripts/sql/' + f + '.sql']);
+}
+const markerFile=path.join(home,`database-marker-${name}`);
+if (!fs.existsSync(markerFile)) fs.writeFileSync(markerFile,randomUUID()+'\n',{flag:'wx',mode:0o600});
+const marker=fs.readFileSync(markerFile,'utf8').trim();
+if (!/^[0-9a-f-]{36}$/i.test(marker)) throw new Error('Invalid local database marker');
+psql(name,[],`CREATE TABLE IF NOT EXISTS meta_test_setup.identity(database_name text PRIMARY KEY,marker uuid NOT NULL,synthetic_credentials boolean NOT NULL CHECK(synthetic_credentials));
+  INSERT INTO meta_test_setup.identity VALUES(current_database(),'${marker}',true) ON CONFLICT(database_name) DO NOTHING;
+  GRANT USAGE ON SCHEMA meta_test_setup TO orchestrator_role;
+  GRANT SELECT ON meta_test_setup.identity TO orchestrator_role;`);
 const appKey = fs.existsSync(runtime)
   ? new URL(fs.readFileSync(runtime, 'utf8').trim()).password
   : randomBytes(32).toString('hex');
+if (!/^[a-f0-9]{64}$/i.test(appKey)) throw new Error('Local synthetic application credential required');
+if (psql(name,['-c',`SELECT marker='${marker}'::uuid FROM meta_test_setup.identity WHERE database_name=current_database()`]).trim()!=='t')
+  throw new Error('Local database marker mismatch');
 psql(name, [], `ALTER ROLE orchestrator_role LOGIN PASSWORD '${appKey}';`);
 fs.writeFileSync(runtime, `postgresql://orchestrator_role:${appKey}@127.0.0.1:${port}/${name}\n`, { mode: 0o600 });
 console.log('Base local preparada para el número de prueba. No se conectó a Meta.');

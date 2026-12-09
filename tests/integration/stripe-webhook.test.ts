@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
-import { afterAll, describe, expect, it } from 'vitest';
+import { NextRequest } from 'next/server';
+import { sql } from '@/lib/db/orchestrator';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { reservePayment } from '@/features/payments/application/reserve-payment';
 import { createCheckout } from '@/features/payments/application/create-checkout';
@@ -13,7 +15,11 @@ import {
 
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
-afterAll(async () => db?.end());
+afterAll(async () => { await db?.end();await sql.end(); });
+const deferredWebhookWork=vi.hoisted(()=>[] as Array<()=>Promise<void>>);
+vi.mock('next/server',async importOriginal=>({
+  ...await importOriginal<typeof import('next/server')>(),after:(work:()=>Promise<void>)=>{deferredWebhookWork.push(work);},
+}));
 
 const WEBHOOK_SECRET = 'whsec_test_secret_for_vitest';
 const stripe = new Stripe('sk_test_dummy_key_never_used_for_network');
@@ -131,6 +137,30 @@ async function fulfillmentCount(paymentId: string) {
 }
 
 run('stripe payment webhook', () => {
+  it('verifies raw signed HTTP callbacks and keeps one fulfillment after replay and out-of-order expiry', async () => {
+    const fixture=await pendingPaymentFixture();
+    vi.stubEnv('STRIPE_WEBHOOK_SECRET',WEBHOOK_SECRET);
+    vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('UNEXPECTED_EXTERNAL_TRANSPORT');}));
+    try {
+      const {POST}=await import('@/app/api/webhooks/payments/stripe/route');
+      const callback=async(payload:string,signature=signed(payload))=>POST(new NextRequest('http://localhost/api/webhooks/payments/stripe',{
+        method:'POST',headers:{'stripe-signature':signature,'content-type':'application/json'},body:payload,
+      }));
+      const paid=sessionEvent({type:'checkout.session.completed',...fixture});
+      expect((await callback(paid,signed(paid+' '))).status).toBe(400);
+      expect(await paymentStatus(fixture.paymentId)).toBe('pending');
+      expect(await fulfillmentCount(fixture.paymentId)).toBe(0);
+      expect((await callback(paid)).status).toBe(200);
+      expect((await callback(paid)).status).toBe(200);
+      const expired=sessionEvent({type:'checkout.session.expired',...fixture,paymentStatus:'unpaid'});
+      expect((await callback(expired)).status).toBe(200);
+      expect(await paymentStatus(fixture.paymentId)).toBe('paid');
+      expect(await fulfillmentCount(fixture.paymentId)).toBe(1);
+      expect(deferredWebhookWork.length).toBeGreaterThan(0);
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await db!`SELECT id FROM central_enrollments WHERE payment_id=${fixture.paymentId}::uuid`).toHaveLength(0);
+    } finally {vi.unstubAllEnvs();vi.unstubAllGlobals();deferredWebhookWork.length=0;}
+  });
   it.each([
     ['monthly_12', 3000, 'subscription'],
     ['monthly_6', 6000, 'subscription'],

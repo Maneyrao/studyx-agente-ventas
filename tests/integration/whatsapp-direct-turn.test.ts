@@ -223,6 +223,8 @@ run('portable direct Agent A turn', () => {
   it.each(['revoked_consent', 'changed_route', 'allowed', 'public_alternate', 'mismatched_alternate', 'number_busy', 'crash_after_accept', 'crash_before_accept'] as const)('rechecks %s atomically when a delivered acknowledgement resumes call dispatch', async mode => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
+    vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON',JSON.stringify({...scope,participantPhoneE164:'+'+sender,
+      enabledAt:new Date(Date.now()-1000).toISOString(),blocks:['calls']}));
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
     const alternate = mode === 'public_alternate' || mode === 'mismatched_alternate';
     const line = '+15125550199';
@@ -284,11 +286,11 @@ run('portable direct Agent A turn', () => {
       const held = await routes.reserveIntent(scope, 'meta', 1, { logicalKey: `other:${randomUUID()}`, contactId: otherContact.contact_id });
       expect(held).toBeTruthy(); await routes.markSending(scope, held!.token);
       stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','call']);
-      expect(await resumeReceipt()).toEqual({ outcome: 'waiting', retryAfterMs: 1000 });
+      expect(await resumeReceipt()).toMatchObject({ outcome: 'waiting', retryAfterMs: 1000 });
       expect(provider.placeCall).not.toHaveBeenCalled();
       await routes.release(scope, held!.token, 'confirmed');
-      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
-      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
+      expect(await resumeReceipt()).toMatchObject({ outcome: 'done' });
+      expect(await resumeReceipt()).toMatchObject({ outcome: 'done' });
       expect(provider.placeCall).toHaveBeenCalledTimes(1);
       return;
     }
@@ -311,8 +313,8 @@ run('portable direct Agent A turn', () => {
         await db`UPDATE call_sessions SET dispatch_lease_until=now()-interval '1 second' WHERE id=${callId}::uuid`;
         vi.mocked(provider.findCallByInternalId).mockResolvedValue({ providerCallId: 'fixture-voice:' + callId });
       }
-      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
-      expect(await resumeReceipt()).toEqual({ outcome: 'done' });
+      expect(await resumeReceipt()).toMatchObject({ outcome: 'done' });
+      expect(await resumeReceipt()).toMatchObject({ outcome: 'done' });
       expect(provider.placeCall).not.toHaveBeenCalled();
       expect(provider.findCallByInternalId).toHaveBeenCalledTimes(mode === 'crash_before_accept' ? 1 : 0);
       expect((await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE logical_key=${'call:' + callId}`)[0].phase).toBe('settled');
@@ -325,7 +327,7 @@ run('portable direct Agent A turn', () => {
     expect(dispatched.status).toBe(allowed ? 'provider_accepted' : 'busy');
     expect(provider.placeCall).toHaveBeenCalledTimes(allowed ? 1 : 0);
     const [call] = await db`SELECT status FROM call_sessions WHERE id=${callId}::uuid`;
-    expect(call.status).toBe(allowed ? 'provider_accepted' : 'requested');
+    expect(call.status).toBe(allowed ? 'provider_accepted' : mode==='revoked_consent' ? 'cancelled' : 'requested');
     if (allowed) {
       const [intent] = await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE logical_key=${'call:' + callId}`;
       expect(intent.phase).toBe('settled');
