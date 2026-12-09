@@ -1,5 +1,7 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
+import { recoverRetellCalls } from '@/features/calls/adapters/retell-recovery';
+import { PostgresPostCallFollowupStore } from '@/features/calls/adapters/postgres-post-call-followup-store';
 import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store';
 import { mapRetellLifecycleEvent } from '@/features/calls/adapters/retell-lifecycle';
 import { recordCallEvent } from '@/features/calls/application/record-call-event';
@@ -19,6 +21,7 @@ const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
 afterAll(async () => db?.end());
 
 async function fixture(input: {
+  ageSeconds?: number;
   provider?: 'retell' | 'telegram_sandbox';
   providerCallId?: string | null;
   status?: CallStatus;
@@ -60,12 +63,12 @@ async function fixture(input: {
     INSERT INTO call_sessions (
       id, source_turn_id, contact_id, conversation_id, workspace_id, provider, provider_call_id,
       request_idempotency_key, status, consent_source_message_id, context_snapshot,
-      context_hash, prompt_version
+      context_hash, prompt_version, requested_at
     ) VALUES (
       ${callId}::uuid, ${messages[0].id}::uuid, ${contacts[0].id}::uuid,
       ${conversations[0].id}::uuid, ${workspaces[0].id}::uuid, ${provider}, ${providerCallId}, ${`voice-call:${callId}`},
       ${status}, ${messages[0].id}::uuid, ${db!.json(context)},
-      decode(${hashCallContext(context)}, 'hex'), 'agent-b-v1'
+      decode(${hashCallContext(context)}, 'hex'), 'agent-b-v1', now() - make_interval(secs => ${input.ageSeconds ?? 0})
     )
   `;
   return {
@@ -508,5 +511,117 @@ run('Retell call lifecycle persistence', () => {
     expect(events).toHaveLength(3);
     expect(JSON.stringify(events)).not.toContain('transcript');
     expect(JSON.stringify(events)).not.toContain('recording');
+  });
+});
+
+run('Retell Get Call recovery', () => {
+  async function setup(status: CallStatus = 'in_progress') {
+    const providerCallId = 'call_' + randomUUID();
+    const ids = await fixture({ providerCallId, status, ageSeconds: 1800 });
+    const [workspace] = await db!`SELECT w.slug FROM workspaces w JOIN call_sessions cs ON cs.workspace_id=w.id WHERE cs.id=${ids.callId}`;
+    const call = { ...wrapper('call_ended', providerCallId, ids).call,
+      call_status: 'ended', start_timestamp: Date.now()-200000, end_timestamp: Date.now()-10000 };
+    const sweep = (value: unknown) => recoverRetellCalls(db!, workspace.slug, 'test', async () => Response.json(value));
+    const again = () => db!`UPDATE call_sessions SET retell_recheck_at=NULL WHERE id=${ids.callId}`;
+    const state = async () => (await db!`SELECT status,analysis_status,completed_at FROM call_sessions WHERE id=${ids.callId}`)[0];
+    return { ids, call, slug: workspace.slug, sweep, again, state };
+  }
+
+  it('claims once, closes at the provider time and later recovers the analysis without a stale message', async () => {
+    const { ids, call, slug, sweep, again, state } = await setup();
+    const peers = openIndependentLocalTestDatabases(2);
+    let reads = 0;
+    try {
+      await Promise.all(peers.map(peer => recoverRetellCalls(peer, slug, 'test', async (url, init) => {
+        expect(String(url)).toBe('https://api.retellai.com/v2/get-call/' + call.call_id);
+        expect(init?.method).toBe('GET');
+        reads++;
+        return Response.json({ ...call, call_analysis: {} });
+      })));
+    } finally { await Promise.all(peers.map(peer => peer.end())); }
+    expect(reads).toBe(1);
+    expect(await state()).toMatchObject({status:'completed',analysis_status:'pending',completed_at:new Date(call.end_timestamp)});
+    await again();
+    expect(await sweep(call)).toMatchObject({analyzed:1});
+    expect((await state()).analysis_status).toBe('completed');
+    await again();
+    expect((await sweep(call)).analyzed).toBe(0);
+    const store = new PostgresPostCallFollowupStore(db!);
+    expect(await store.listPendingFollowups({call_id:ids.callId,grace_seconds:0,limit:1})).toHaveLength(0);
+    expect(await store.revalidateFollowup({call_id:ids.callId,trace_id:randomUUID()})).toMatchObject({conversation_resumed:true});
+  });
+
+  it('keeps an ongoing call open and can recover its missing start', async () => {
+    const { call, sweep, state } = await setup('provider_accepted');
+    expect((await sweep({...call,call_status:'ongoing'})).started).toBe(1);
+    expect(await state()).toMatchObject({status:'in_progress',completed_at:null});
+  });
+
+  it('keeps an old recovered voicemail out of the follow-up queue', async () => {
+    const { call, sweep, ids, state } = await setup();
+    expect((await sweep({...call,start_timestamp:Date.now()-1300000,end_timestamp:Date.now()-1200000,
+      disconnection_reason:'voicemail_reached',call_analysis:null})).closed).toBe(1);
+    expect((await state()).status).toBe('no_answer');
+    expect(await new PostgresPostCallFollowupStore(db!).listPendingFollowups({
+      call_id:ids.callId,grace_seconds:0,limit:1})).toHaveLength(0);
+  });
+
+  it('recovers a fresh missed call and preserves the normal follow-up path', async () => {
+    const { call, sweep, ids } = await setup();
+    await db!`SELECT pg_sleep(0.01)`;
+    expect((await sweep({...call,end_timestamp:Date.now(),disconnection_reason:'dial_no_answer',call_analysis:null})).closed).toBe(1);
+    expect(await new PostgresPostCallFollowupStore(db!).listPendingFollowups({
+      call_id:ids.callId,grace_seconds:0,limit:1})).toHaveLength(1);
+  });
+
+  it('rejects wrong identities, incomplete evidence and backwards time', async () => {
+    const { call, sweep, again, state } = await setup();
+    for (const patch of [{call_id:'call_other'}, {metadata:{lead_id:randomUUID()}}, {end_timestamp:null},
+      {end_timestamp:call.start_timestamp-1}, {disconnection_reason:''}, {call_status:'unknown'}]) {
+      expect((await sweep({...call,...patch})).invalid).toBe(1);
+      await again();
+    }
+    expect((await state()).status).toBe('in_progress');
+  });
+
+  it('does not close on auth, rate limit, missing call or provider errors', async () => {
+    const { slug, again, state } = await setup();
+    for (const status of [401,404,429,503]) {
+      const result = await recoverRetellCalls(db!,slug,'test',async () => new Response(null,{status}));
+      expect(result).toMatchObject({errors:1,providerStatus:status});
+      await again();
+    }
+    expect((await state()).status).toBe('in_progress');
+  });
+
+  it('protects accepted calls against the timeout sweep while polling', async () => {
+    const { call, ids, slug, state } = await setup('provider_accepted');
+    await db!`UPDATE call_sessions SET provider_accepted_at = requested_at WHERE id = ${ids.callId}`;
+    const result = await recoverRetellCalls(db!,slug,'test',async () => {
+      await new PostgresPostCallFollowupStore(db!).expireStaleAcceptedCalls({timeout_seconds:900});
+      expect((await state()).status).toBe('provider_accepted');
+      return Response.json(call);
+    });
+    expect(result).toMatchObject({analyzed:1,errors:0});
+    expect((await state()).status).toBe('completed');
+  });
+
+  it('converges when the real webhook commits while GET is in flight', async () => {
+    const { call, ids, slug, state } = await setup();
+    call.start_timestamp = Date.now()-1300000;
+    call.end_timestamp = Date.now()-1200000;
+    const calls = new PostgresCallStore(db!);
+    const result = await recoverRetellCalls(db!,slug,'test',async () => {
+      const res = await handleXendraRelayedRetellWebhook(new Request('http://localhost/retell/eventos',{
+        method:'POST',headers:{'content-type':'application/json','x-studyx-event':'call_ended',
+          'x-studyx-orchestrator-secret':'test'},body:JSON.stringify({event:'call_ended',call}),
+      }),{calls,orchestratorSecret:'test'});
+      expect(res.status).toBe(204);
+      return Response.json(call);
+    });
+    expect(result).toMatchObject({analyzed:1,errors:0});
+    expect((await state()).completed_at).toEqual(new Date(call.end_timestamp));
+    const rows = await db!`SELECT event_type FROM call_events WHERE call_id=${ids.callId} ORDER BY sequence`;
+    expect(rows.map(r=>r.event_type)).toEqual(['ended','analyzed']);
   });
 });
