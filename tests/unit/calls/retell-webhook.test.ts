@@ -19,7 +19,7 @@ const internalCallId = randomUUID();
 const contactId = randomUUID();
 const conversationId = randomUUID();
 const providerCallId = 'call_retell_fixture_1';
-const expectedBodyLimit = 256 * 1_024;
+const expectedBodyLimit = 4 * 1_024 * 1_024;
 const orchestratorSecret = 'xendra-relay-test-secret';
 
 function wrapper(event: 'call_started' | 'call_ended' | 'call_analyzed') {
@@ -297,7 +297,7 @@ describe('Retell webhook application boundary', () => {
 
   it('enforces the streamed byte cap when Content-Length lies about a chunked body', async () => {
     const deps = dependencies();
-    const chunks = ['x'.repeat(128 * 1_024), 'x'.repeat(128 * 1_024), 'x'];
+    const chunks = ['x'.repeat(expectedBodyLimit / 2), 'x'.repeat(expectedBodyLimit / 2), 'x'];
     const rawBody = chunks.join('');
     const response = await handleRetellWebhook(streamedRequest({
       chunks,

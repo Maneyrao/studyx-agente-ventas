@@ -36,10 +36,12 @@ type XendraRelayDependencies = {
 };
 
 /**
- * Retell lifecycle fields are small; 256 KiB leaves room for provider metadata
- * while bounding callbacks that include transcripts or unrelated call data.
+ * Retell lifecycle fields are small, but call_ended/call_analyzed arrive verbatim
+ * through Xendra with transcript_object and word timings: a 20-minute call was
+ * ~340 KiB and got HTTP 413, and Xendra does not retry. 4 MiB stays below the
+ * Vercel 4.5 MB request limit while still bounding the body.
  */
-export const RETELL_WEBHOOK_MAX_BODY_BYTES = 256 * 1_024;
+export const RETELL_WEBHOOK_MAX_BODY_BYTES = 4 * 1_024 * 1_024;
 
 type BoundedBody =
   | { readonly status: 'ok'; readonly bytes: Uint8Array }
