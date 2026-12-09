@@ -21,11 +21,19 @@ const files = sources(SRC);
 const read = (path: string) => readFileSync(path, 'utf8');
 const DIRECT_SERVICE = 'src/features/promotions/application/direct-course-bonus-service.ts';
 
+// Only the SET clause mutates the version. WHERE can compare it for concurrency control.
+const versionAssignment = /\bSET\b(?:(?!\bWHERE\b)[^;\x60])*\boffer_version\s*=/iu;
+
 describe('promotion package writers', () => {
-  it('only the direct bonus service appends a direct bonus or bumps offer_version', () => {
+  it('distinguishes version updates from optimistic concurrency checks', () => {
+    expect('UPDATE promotion_offers SET status = $1 WHERE id = $2 AND offer_version = $3').not.toMatch(versionAssignment);
+    expect('UPDATE promotion_offers SET status = $1, offer_version = offer_version + 1 WHERE id = $2').toMatch(versionAssignment);
+  });
+
+  it('only the direct bonus service appends a direct bonus and no writer directly bumps offer_version', () => {
     const appenders = files.filter(path => read(path).includes('append_direct_course_bonus('));
     expect(appenders).toEqual([DIRECT_SERVICE]);
-    const bumpers = files.filter(path => /SET[^;`]*\boffer_version\s*=/u.test(read(path)));
+    const bumpers = files.filter(path => versionAssignment.test(read(path)));
     expect(bumpers).toEqual([]);
   });
 
@@ -36,7 +44,7 @@ describe('promotion package writers', () => {
   ])('%s never appends a direct-mode bonus nor touches offer_version', path => {
     const text = read(path);
     expect(text).not.toContain('append_direct_course_bonus');
-    expect(text).not.toMatch(/SET[^;`]*\boffer_version\s*=/u);
+    expect(text).not.toMatch(versionAssignment);
     expect(text).not.toMatch(/INSERT INTO promotion_offers[^;]*package_mode\s*,?[^;]*'direct'/u);
     expect(text).not.toMatch(/package_mode\s*=\s*'direct'[^;]*INSERT INTO promotion_offer_bonus_offerings/u);
   });
