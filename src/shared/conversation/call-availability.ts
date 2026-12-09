@@ -1,4 +1,4 @@
-import { classifyBatchSalesSignal } from '@/features/orchestration/domain/sales-signal';
+import { classifyBatchSalesSignal } from '../../features/orchestration/domain/sales-signal';
 
 /** Only the persisted availability checkpoint gives this bounded reply meaning. */
 export function confirmsCurrentCallAvailability(texts: readonly string[], pending: boolean): boolean {
@@ -18,4 +18,31 @@ export const IMMEDIATE_CALL_REQUEST_LIFETIME_MS = 3 * 60 * 1000;
 export function immediateCallRequestIsCurrent(requestedAt: Date | string, now = Date.now()): boolean {
   const age = now - new Date(requestedAt).getTime();
   return Number.isFinite(age) && age >= 0 && age <= IMMEDIATE_CALL_REQUEST_LIFETIME_MS;
+}
+
+// A factual repair can preserve consent, but a rejected call cannot grant itself permission.
+export function canInterpretAvailability(rejection?: {
+  rejections: readonly {subject:string; code:string}[];
+  authorized_alternatives: {actions: readonly string[]};
+}): boolean {
+  return !rejection || (rejection.authorized_alternatives.actions.includes('request_call_now')
+    && !rejection.rejections.some(r => r.subject === 'request_call_now' || r.subject.startsWith('call')
+      || r.code === 'ACTION_NOT_AUTHORIZED'));
+}
+
+/** Only an exact current reply can support the interpretation. A trailing
+ * acknowledgement cannot become the source or erase a prior confirmation. */
+export function matchesCurrentAvailabilityEvidence(
+  messages: readonly {id: string; text: string}[],
+  evidence?: {source_message_id: string; source_quote: string},
+): boolean {
+  if (!evidence) return false;
+  const index = messages.findIndex(m => m.id === evidence.source_message_id);
+  const source = messages[index]?.text.trim();
+  if (!source || source !== evidence.source_quote.trim() || isCallConsentAcknowledgement(source)
+    || source.includes('@') || !messages.slice(index+1).every(m => isCallConsentAcknowledgement(m.text))) return false;
+  return messages.every(({text}) => {
+    const signal = classifyBatchSalesSignal([text], {pendingCallReply:true});
+    return signal.type !== 'call_decline' && signal.type !== 'opt_out';
+  });
 }

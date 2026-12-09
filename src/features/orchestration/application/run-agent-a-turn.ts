@@ -381,7 +381,7 @@ function backendCommitTurnRejectionV1(input: {
   }
   if ((input.context.catalog.test_payment_options?.length ?? 0) > 0) actions.push('send_test_payment_link')
   if (sendableProgramCodesV1(input.context).length > 0) actions.push('send_course_program')
-  if (input.context.capabilities.may_request_call_now) actions.push('request_call_now')
+  if (input.context.capabilities.may_request_call_now || input.context.capabilities.call_execution?.next_step === 'interpret_availability') actions.push('request_call_now')
   const ladderPending = detailedSubjects.includes('direct_bonus:ladder_step_pending')
   const rejectedActions = new Set(mapped.flatMap((reason) => (
     reason.code === 'ACTION_NOT_AUTHORIZED' ? [reason.subject] : []

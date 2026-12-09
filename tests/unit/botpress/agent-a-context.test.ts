@@ -381,7 +381,7 @@ describe('buildAgentAContextV1', () => {
     });
   });
 
-  it.each(['Sí, ahora puedo atender', 'sii dale'])('authorizes dispatch after the checkpoint with current availability: %s', (text) => {
+  it.each(['Sí, ahora puedo atender', 'sii dale', 'Así es'])('authorizes dispatch after the checkpoint with current availability: %s', (text) => {
     const claimed = claimedTurn();
     claimed.context.batch_messages[0] = {
       ...claimed.context.batch_messages[0]!,
@@ -401,6 +401,29 @@ describe('buildAgentAContextV1', () => {
     expect(context.capabilities.call_execution).toEqual({
       next_step: 'dispatch_authorized',
       request_call_now_authorized: true,
+    });
+  });
+
+  it.each(['si obvio','puedo'])('asks for interpretation without granting unconditional permission: %s', (text) => {
+    const claimed = claimedTurn();
+    claimed.context.batch_messages[0] = {
+      ...claimed.context.batch_messages[0]!,
+      content: text,
+    };
+    claimed.conversation_state_v1 = {
+      ...claimed.conversation_state_v1!,
+      call_preference: 'call',
+      call_offer_status: 'accepted',
+      awaiting_reply: 'call_or_chat',
+    };
+    claimed.call_intake_readiness = { status: 'ready', requirements: [] };
+    claimed.sales_context.allowed_actions = [];
+
+    const context = buildAgentAContextV1(claimed)!;
+
+    expect(context.capabilities.call_execution).toEqual({
+      next_step: 'interpret_availability',
+      request_call_now_authorized: false,
     });
   });
 

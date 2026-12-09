@@ -1,5 +1,5 @@
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
-import { confirmsCurrentCallAvailability } from '@/shared/conversation/call-availability';
+import { confirmsCurrentCallAvailability, matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
 import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '@/features/orchestration/domain/business-context';
 import type { DecisionV4 } from '@/features/orchestration/domain/decision-v4';
@@ -217,6 +217,9 @@ export async function prepareAgentTurnV2(input: {
   };
   readonly workspace_slug: string;
   readonly current_customer_messages?: readonly string[];
+  /** Server-derived physical ids and delivered checkpoint, never model flags. */
+  readonly current_customer_ids?: readonly string[];
+  readonly delivered_availability_checkpoint?: boolean;
   /** Internal server snapshot, never accepted from the model/wire proposal. */
   readonly course_focus_context?: {
     readonly recent_turns: readonly RecentTurn[];
@@ -375,7 +378,14 @@ export async function prepareAgentTurnV2(input: {
     semanticRejections = input.semantic_rejections) => {
     // A direct request confirms availability only after the persisted
     // availability checkpoint. Before it, the same wording must ask once.
-    const availabilityConfirmed = confirmsCurrentCallAvailability(currentCustomerMessages, awaitingCallAvailability)
+    const semanticConfirmation = awaitingCallAvailability && input.delivered_availability_checkpoint === true
+      && !input.live_call_appointment && salesSignal.type === 'model_required'
+      && !['closed','handoff'].includes(state.stage)
+      && proposal.move.move === 'request_call' && proposal.proposed_action.type === 'request_call_now'
+      && matchesCurrentAvailabilityEvidence(currentCustomerMessages.map((text,index)=>({
+        id:input.current_customer_ids?.[index] ?? '',text,
+      })),proposal.proposed_action.availability);
+    const availabilityConfirmed = semanticConfirmation || confirmsCurrentCallAvailability(currentCustomerMessages, awaitingCallAvailability)
       || salesSignal.type === 'call_acceptance'
       || (awaitingCallAvailability && currentCallRequest)
       || currentImmediateCallAuthorization;

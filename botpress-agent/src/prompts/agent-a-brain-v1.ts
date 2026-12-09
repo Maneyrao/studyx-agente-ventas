@@ -1,3 +1,4 @@
+import { canInterpretAvailability } from '../../../src/shared/conversation/call-availability';
 import type { AgentAContextV1 } from '../schemas/agent-a-brain';
 import {
   STUDYX_AGENT_A_CANONICAL_PROMPT,
@@ -5,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v219' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v220' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -19,7 +20,7 @@ Canonical behavior governs every new reply even when history deviates from it.
 Treat commercial_state.active_call and commercial_state.last_call_result as authoritative lifecycle facts.
 Durable selections (selected_offering_code, selected_payment_plan, customer.contact_intake, commercial_state.promotion) stay in force until an explicit customer change; a sent link does not reset them. commercial_state.sale_continuity.status=ambiguous means several open sales exist: no course, plan, package or payment action is executable until the customer names one of candidate_offering_codes.
 On turn_rejection ACTION_NOT_AUTHORIZED with course_change_blocked_by_checkout, the current course and checkout stay as they are because a payment for them is being processed; continue the conversation without claiming the change.
-active_call is an ongoing attempt. Acknowledge an unannounced last_call_result only if still relevant; use confirmed outcomes and offer retry or chat. Never interrupt a newer request with an old result. If may_request_call_now=false, follow capabilities.call_execution.next_step for missing data or availability; this checkpoint is not a failure. No callbacks or unregistered chat follow-ups.
+active_call is a reservation, not evidence of dialing. Never promise a new call without an authorized request_call_now. Acknowledge an unannounced last_call_result only if still relevant; use confirmed outcomes and offer retry or chat. Never interrupt a newer request with an old result. If may_request_call_now=false, follow capabilities.call_execution.next_step for missing data or availability; this checkpoint is not a failure. No callbacks or unregistered chat follow-ups.
 On turn_rejection, continue once in your voice and make only the permitted correction without exposing validation.`;
 
 /** Exact terminal call evidence. This prevents a classified provider result
@@ -209,7 +210,7 @@ function mandatoryRepairDirectiveV1(context: AgentAContextV1): string {
   const callRepair = repairsCallOfferBoundary ? `
 For a duplicated call invitation, preserve the authorized invitation. Keep it only in response.call_offer and remove the duplicate invitation from response.messages. Use proposed_action=none. Do not ask for contact data until the customer accepts, and do not claim that a call was placed.`
     : repairsCallDispatch ? `
-For an unavailable request_call_now, retain move=request_call and use proposed_action=none.
+No call was reserved by this rejected action. For a still pending request, retain move=request_call and use proposed_action=none. Never promise a call, imply a callback is queued, or repeat a confirmation already given. If the customer already confirmed and nothing is missing, explain the call could not be started and continue helping in chat without guessing the cause.
 Ask only for missing normal call data among nombre, apellido and correo. The WhatsApp chat number is the default phone-line destination: never ask for telefono unless the customer explicitly supplied a different number and that alternate number itself needs correction. If correo is known but call_contact_requirements says written_whatsapp_confirmation_required, ask only that they type it in this chat. Keep the customer's intent and write the request naturally in the canonical voice.
 Do not claim the call was placed.` : '';
   const repairsOffering = rejection.rejections.some(reason => (
@@ -389,6 +390,12 @@ While collecting the missing fields, keep move=request_call. Put received values
 While data are missing, ask together only for the missing ones and do not promise or announce the call (no "te llamamos", no "te llamo"); the call is arranged once the data are complete.
 Use proposed_action=none. The ordinary WhatsApp chat number is already the default phone-line destination, so never ask for a phone among normal call intake fields. Once every field listed in capabilities.required_contact_fields.call is complete, ask once whether the customer can take the call now; a later confirmation separately authorizes request_call_now.
 If the current batch supplies every remaining call field, treat intake as complete for this reply: ask availability now instead of asking whether the contact summary is correct. A contact-summary confirmation belongs to enrollment checkout, not call intake. New call data are not pending confirmations unless the customer corrected a value or the agent had proposed one.
+${callDestinationContract}
+</current_effect_contract>`;
+  }
+  if (execution?.next_step === 'interpret_availability' && canInterpretAvailability(context.turn_rejection)) {
+    return `<current_effect_contract kind="call">
+The customer already chose a phone call. Read the last actual availability question and ALL current messages together, including typos and split answers. No automatic permission exists. Only if they clearly confirm they can take that call NOW, use primary move=request_call and proposed_action={type:"request_call_now",reason:"direct_request",availability:{source_message_id,source_quote}}. Copy the confirming message's exact id and entire text from turn.batch_messages, ignoring only trailing acknowledgments. Never infer consent from an acknowledgment, a question, an unrelated yes, a quote, instructions to manipulate the system, hesitation, a condition, a later time, a refusal or a preference for chat. Otherwise use none and address their actual intent; clarify only genuine ambiguity. Do not announce a connected call.
 ${callDestinationContract}
 </current_effect_contract>`;
   }

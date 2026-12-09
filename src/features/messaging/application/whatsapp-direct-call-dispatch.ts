@@ -184,6 +184,44 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
   }
 }
 
+/**
+ * An old, never-attempted reservation cannot veto a new conversation turn.
+ * Only retire it on fresh, authorized ingress for the very same Meta chat.
+ * Unlike replay, this never sends or revives an operation before the cutoff.
+ */
+export async function retireUnattemptedCallOnInbound(ownership: Ownership, captureId:string, batchId:string, db:postgres.Sql=sql) {
+  const s=ownership.scope;
+  const [origin]=await db<{phone:string;received_at:Date;call_id:string}[]>`
+    SELECT '+'||si.sender_id AS phone,i.received_at,cs.id AS call_id
+    FROM studyx_private.whatsapp_webhook_inbox i
+    JOIN studyx_private.whatsapp_scoped_identities si ON si.workspace_id=i.workspace_id AND si.waba_id=i.business_account_id
+      AND si.phone_number_id=i.phone_number_id AND si.sender_id=i.payload#>>'{message,from}'
+    JOIN conversations c ON c.channel_thread_id=si.canonical_thread_id AND c.contact_id=si.contact_id
+    JOIN inbound_batches b ON b.conversation_id=c.id AND b.contact_id=si.contact_id AND b.id=i.direct_batch_id
+    JOIN call_sessions cs ON cs.contact_id=si.contact_id AND cs.conversation_id=c.id AND cs.workspace_id=si.workspace_id
+    JOIN messages m ON m.id=cs.source_turn_id AND m.conversation_id=c.id AND m.contact_id=cs.contact_id
+    JOIN channel_events e ON e.id=m.source_event_id AND e.provider='whatsapp_cloud' AND e.integration_id=si.waba_id||':'||si.phone_number_id
+    WHERE i.id=${captureId}::uuid AND i.direct_batch_id=${batchId}::uuid AND i.kind='message'
+      AND i.workspace_id=${s.workspaceId}::uuid AND i.business_account_id=${s.wabaId} AND i.phone_number_id=${s.phoneNumberId}
+      AND i.pilot_eligible_at IS NOT NULL AND i.pilot_quarantined_at IS NULL AND cs.status='requested'
+      AND cs.whatsapp_route->>'owner'='meta' AND cs.whatsapp_route->>'revision'=${String(ownership.revision)}
+      AND cs.requested_at<i.received_at-make_interval(secs=>${IMMEDIATE_CALL_REQUEST_LIFETIME_MS/1000})`;
+  if(!origin || !stabilizationOperationAllowed({scope:s,participantPhoneE164:origin.phone,block:'calls',operationCreatedAt:origin.received_at}))return 0;
+  return db.begin(async tx=>{
+    if(!await ownsWhatsAppTurnRoute(tx,{workspaceId:s.workspaceId,phoneNumberId:s.phoneNumberId,
+      integrationId:s.wabaId+':'+s.phoneNumberId,provider:'whatsapp_cloud',expected:ownership}))return 0;
+    const expired=await tx`UPDATE call_sessions cs SET status='cancelled',completed_at=clock_timestamp(),
+        error_code='IMMEDIATE_CALL_REQUEST_EXPIRED'
+      WHERE cs.id=${origin.call_id}::uuid AND cs.status='requested' AND cs.pilot_quarantined_at IS NULL
+        AND cs.provider_call_id IS NULL AND cs.provider_accepted_at IS NULL AND cs.started_at IS NULL AND cs.completed_at IS NULL
+        AND cs.dispatch_lease_owner IS NULL AND cs.dispatch_lease_until IS NULL
+        AND NOT EXISTS(SELECT 1 FROM call_events ce WHERE ce.call_id=cs.id AND ce.event_type<>'requested')
+        AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_send_intents intent WHERE intent.logical_key='call:'||cs.id)
+      RETURNING cs.id`;
+    return expired.length;
+  });
+}
+
 /** Expiry is independent of acknowledgement: an undelivered promise cannot block the next call forever. */
 export async function expireScopedUnattemptedDirectCalls(ownership: Ownership,
   identity: { captureId?: string; decisionId?: string }, deps: { db?: postgres.Sql } = {}): Promise<number> {

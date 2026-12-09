@@ -14,6 +14,8 @@ describe('call dispatch claim (shared by backend and Botpress)', () => {
 
   it.each([
     ['Dale, te llamamos.', true],
+    ['Quedo atenta para llamarte en un momento y hablamos con calma.',true],
+    ['Quedo atenta para llamarte en un momento si confirmás.',false],
     ['Y si puedes, te llamo.', false],
     ['¿Te llamo ahora?', false],
     ['No te llamo hasta que confirmes.', false],

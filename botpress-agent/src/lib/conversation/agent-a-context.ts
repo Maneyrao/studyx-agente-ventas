@@ -1,3 +1,4 @@
+import { confirmsCurrentCallAvailability } from '../../../../src/shared/conversation/call-availability';
 import {
   AgentAContextV1Schema,
   type AgentAContextV1,
@@ -681,6 +682,7 @@ export function buildAgentAContextV1(
   // "sí, llamame" confirms current availability too. The same words before
   // that checkpoint remain only a request and still require the question.
   const availabilityConfirmed = currentSalesSignal.type === 'call_acceptance'
+    || confirmsCurrentCallAvailability(currentLogicalMessages.map(m=>m.content), awaitingCallAvailability)
     || (awaitingCallAvailability && currentSalesSignal.type === 'direct_call_request');
   const currentTurnChoosesChat = supportsChatPreferenceV1(
     currentLogicalMessages.map((message) => message.content).join('\n'),
@@ -699,14 +701,19 @@ export function buildAgentAContextV1(
     ))
     && !['handoff', 'closed'].includes(effectiveStage)
     && callIntakeReadiness?.status === 'ready';
+  const interpretAvailability = awaitingCallAvailability && callIntentRemainsActive && currentLogicalMessages.some(m => !m.content.includes('@'))
+    && claimed.policy.may_respond && !claimed.contact.blocked && claimed.sales_context.active_call === null
+    && inputCapability.status === 'understood' && currentSalesSignal.type === 'model_required'
+    && !['handoff','closed'].includes(effectiveStage) && callIntakeReadiness?.status === 'ready';
   const callExecutionNextStep = mayRequestCallNow
     ? 'dispatch_authorized' as const
-    : callIntentRemainsActive
+    : interpretAvailability ? 'interpret_availability' as const
+    : claimed.sales_context.active_call === null && callIntentRemainsActive
       && (currentCallRequest
         || (!claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))
       && requiredContactFields.call.length > 0
       ? 'collect_contact_details' as const
-      : callIntentRemainsActive && (currentCallRequest || awaitingCallAvailability)
+      : claimed.sales_context.active_call === null && callIntentRemainsActive && (currentCallRequest || awaitingCallAvailability)
         ? 'confirm_availability' as const
         : 'none' as const;
 
@@ -759,7 +766,7 @@ export function buildAgentAContextV1(
     missing_data: intakeMissing,
     next_allowed_effects: [
       ...(mayOfferCall ? ['offer_call'] : []),
-      ...(mayRequestCallNow ? ['request_call_now'] : []),
+      ...(mayRequestCallNow ? ['request_call_now'] : interpretAvailability ? ['request_call_now_requires_availability_evidence'] : []),
       ...(claimed.policy.may_respond && paymentOptions.length > 0 ? ['present_payment_options'] : []),
       ...(hasReadableCurrentInput && maySendPaymentLink ? ['send_payment_link'] : []),
       // Only a current backend permission can reopen an unpaid checkout; it remains a capability, not an order.
