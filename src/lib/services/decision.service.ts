@@ -1002,7 +1002,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
                   AND cs.conversation_id=s.conversation_id AND cs.requested_at>=d.created_at)
             ) AS valid`;
           deliveredCheckpoint = proof?.valid === true;
-          if (deliveredCheckpoint && matchesCurrentAvailabilityEvidence(
+          if (matchesCurrentAvailabilityEvidence(
             currentMessages.map(m => ({id:m.id,text:m.content})),agentTurnProposal.proposed_action.availability,
           )) availabilitySourceId = agentTurnProposal.proposed_action.availability.source_message_id;
         }
@@ -1848,6 +1848,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         messages: await db<Array<{ id: string; content: string }>>`
           SELECT id, content FROM agent_intervention_inbound_v1(${turn.id}::uuid)`,
       }) : [];
+    const proposal = validatedInput.agent_turn_v2?.proposal;
+    const preservedCallId = preparedAgentTurn && !preparedAgentTurn.action_rejection
+      && !validatedInput.agent_turn_v2?.conversation_only && decision.kind === 'reply'
+      && proposal?.proposed_action.type === 'none' && !proposal.call_destination && !proposal.confirmed_phone
+      && !proposal.profile_updates?.some(update => update.field === 'telefono')
+      && !proposal.move.vetoes.includes('call')
+      && ![proposal.move.move, ...proposal.move.secondary_moves].some(move => move === 'decline_call' || move === 'continue_by_chat')
+      ? proposal.preserved_call_id ?? null : null;
     const inserted = await db<Array<{ id: string }>>`
       INSERT INTO agent_decisions (
         turn_id,
@@ -1870,6 +1878,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         payload_hash,
         diagnostics,
         negotiation_observations,
+        preserved_call_id,
         already_said
       )
       VALUES (
@@ -1893,6 +1902,10 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         decode(${payloadHash}, 'hex'),
         ${jsonbParam(db, actualDiagnostics)},
         ${jsonbParam(db, negotiationObservations.length ? negotiationObservations : null)},
+        (SELECT cs.id FROM call_sessions cs WHERE cs.id=${preservedCallId}::uuid
+          AND cs.contact_id=${turn.contact_id}::uuid AND cs.conversation_id=${turn.conversation_id}::uuid
+          AND cs.workspace_id=${preparedAgentWorkspaceId}::uuid AND cs.status IN ('requested','dispatching')
+          AND cs.provider_call_id IS NULL AND cs.source_turn_id<>${turn.id}::uuid),
         ${validatedInput.agent_turn_v2?.proposal.turn_reasoning?.already_said?.trim().slice(0, 400) || null}
       )
       RETURNING id
@@ -1948,12 +1961,13 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         const consentMessages = await db<Array<{ id: string; content: string }>>`
           SELECT id, content FROM agent_intervention_inbound_v1(${turn.id}::uuid)
         `;
-        const authorizedSourceIndex = preparedPipeline || preparedAgentTurn
+        const authorizedSourceIndex = preparedPipeline && !availabilitySourceId
           ? selectAuthorizedVoiceConsentSourceIndex({
               mode: decision.business_action.reason,
               texts: consentMessages.map((message) => message.content),
             })
           : -1;
+        if (preparedAgentTurn && !availabilitySourceId) throw new DecisionPolicyError('CALL_CONFIRMATION_REQUIRED');
         callRequest = await reserveCallForDecision(db, {
           turn_id: validatedInput.turn_id,
           trace_id: validatedInput.trace_id,

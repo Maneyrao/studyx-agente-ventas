@@ -26,7 +26,7 @@ export function canInterpretAvailability(rejection?: {
   authorized_alternatives: {actions: readonly string[]};
 }): boolean {
   return !rejection || (rejection.authorized_alternatives.actions.includes('request_call_now')
-    && !rejection.rejections.some(r => r.subject === 'request_call_now' || r.subject.startsWith('call')
+    && !rejection.rejections.some(r => r.subject === 'request_call_now' || (r.subject.startsWith('call') && r.subject !== 'call_in_progress')
       || r.code === 'ACTION_NOT_AUTHORIZED'));
 }
 
@@ -39,10 +39,13 @@ export function matchesCurrentAvailabilityEvidence(
   if (!evidence) return false;
   const index = messages.findIndex(m => m.id === evidence.source_message_id);
   const source = messages[index]?.text.trim();
-  if (!source || source !== evidence.source_quote.trim() || isCallConsentAcknowledgement(source)
-    || source.includes('@') || !messages.slice(index+1).every(m => isCallConsentAcknowledgement(m.text))) return false;
+  if (!source || source !== evidence.source_quote.trim() || isCallConsentAcknowledgement(source)) return false;
   return messages.every(({text}) => {
     const signal = classifyBatchSalesSignal([text], {pendingCallReply:true});
     return signal.type !== 'call_decline' && signal.type !== 'opt_out';
   });
+}
+
+export function interpretsCall(step?: string): boolean {
+  return step === 'interpret_availability' || step === 'interpret_immediate';
 }

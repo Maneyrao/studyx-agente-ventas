@@ -5856,7 +5856,7 @@ describe('processInboundTurn hot path', () => {
     });
   });
 
-  it('executes a direct call reply after the persisted availability checkpoint', async () => {
+  it('does not synthesize a call after a provider error and a model reply without a call', async () => {
     const claimed = claimedResponse() as unknown as ClaimedTurn;
     claimed.features = {
       agent_loop_v3_mode: 'off',
@@ -5897,8 +5897,7 @@ describe('processInboundTurn hot path', () => {
     expect(actionSpies.commit.mock.calls[0]?.[0]?.input).toMatchObject({
       conversation_pipeline_v1: null,
       agent_turn_v2: { schema_version: 2, proposal: {
-        response: { messages: ['Perfecto, te llamo ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        proposed_action: { type: 'none' },
       } },
     });
   });
@@ -5956,7 +5955,7 @@ describe('processInboundTurn hot path', () => {
     });
   });
 
-  it('keeps the availability checkpoint when a plain direct call request meets a provider outage', async () => {
+  it('does not create a call or issue a promise during a provider outage', async () => {
     const claimed = claimedResponse() as unknown as ClaimedTurn;
     claimed.features = {
       agent_loop_v3_mode: 'off',
@@ -5994,13 +5993,8 @@ describe('processInboundTurn hot path', () => {
 
     expect(actionSpies.plan).not.toHaveBeenCalled();
     expect(actionSpies.agentABrainDeepSeek).toHaveBeenCalled();
-    expect(actionSpies.commit.mock.calls[0]?.[0]?.input).toMatchObject({
-      conversation_pipeline_v1: null,
-      agent_turn_v2: { schema_version: 2, proposal: {
-        response: { messages: [expect.stringMatching(/puedes atender ahora\?/i)] },
-        proposed_action: { type: 'none' },
-      } },
-    });
+    expect(actionSpies.commit).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(actionSpies.commit.mock.calls[0]?.[0]?.input)).not.toMatch(/request_call_now|te llamo ahora/i);
   });
 
   it.each(['authored', 'missing_action', 'false_progress'] as const)('uses Agent A confirmation and backend consent for availability: %s', async (variant) => {
@@ -6025,7 +6019,8 @@ describe('processInboundTurn hot path', () => {
       call_offer_count: 0, awaiting_reply: 'call_or_chat', version: 4,
     };
     actionSpies.claim.mockResolvedValue(claimed);
-    const authored = 'Dale, dejamos pedida la llamada para seguir con tu consulta.';
+    const authored = variant === 'missing_action' ? '¿Querés que sigamos por acá?' : 'Dale, te llamo ahora.';
+    const evidence = { kind: 'availability_reply', source_message_id: claimed.context.batch_messages[0].id, source_quote: 'si dale' };
     let requests = 0;
     actionSpies.agentABrainDeepSeek.mockImplementation(async ({ context }) => {
       requests += 1;
@@ -6035,7 +6030,7 @@ describe('processInboundTurn hot path', () => {
         move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
         response: { messages: [needsRepair && variant === 'false_progress' ? 'La asesora ya está llamando.' : authored], call_offer: null },
         proposed_action: needsRepair && variant === 'missing_action' ? { type: 'none' }
-          : { type: 'request_call_now', reason: 'direct_request' },
+          : { type: 'request_call_now', reason: 'direct_request', availability: evidence },
         used_fact_ids: [], used_memory_ids: [], memory_candidates: [], profile_updates: [], profile_requests: [],
         repair_of: context.turn_rejection ? { rejection_id: context.turn_rejection.rejection_id, attempt: 1 } : null,
       }, provider: 'deepseek-direct', model: 'recorded-test-provider', latency_ms: 1, attempt_count: 1 };
@@ -6054,7 +6049,7 @@ describe('processInboundTurn hot path', () => {
       signal: new AbortController().signal, workflow: { id: 'workflow-test' },
     });
 
-    expect(actionSpies.agentABrainDeepSeek).toHaveBeenCalledTimes(variant === 'authored' ? 1 : 2);
+    expect(actionSpies.agentABrainDeepSeek).toHaveBeenCalledTimes(variant === 'false_progress' ? 2 : 1);
     expect(actionSpies.commit.mock.calls[0]?.[0]?.input).toMatchObject({
       conversation_pipeline_v1: null,
       agent_turn_v2: {
@@ -6062,7 +6057,7 @@ describe('processInboundTurn hot path', () => {
         proposal: {
           move: { move: 'request_call' },
           response: { messages: [authored] },
-          proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+          proposed_action: variant === 'missing_action' ? { type: 'none' } : { type: 'request_call_now', reason: 'direct_request', availability: evidence },
         },
       },
     });

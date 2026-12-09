@@ -3,13 +3,13 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 
-// Last reviewed application commit: natural sales brain v220 / prompt v130,
+// Last reviewed application commit: natural sales brain v221 / prompt v130,
 // direct Meta stabilization: scoped consent, receipts, recovery and maintenance.
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
 export const BOT_RELEASE_BASE_SHA = 'eb1cddadeada88197f4d79c5380164147ac18eee';
-export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v220';
+export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v221';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v130';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
 export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([

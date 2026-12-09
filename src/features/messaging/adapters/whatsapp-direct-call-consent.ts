@@ -1,16 +1,19 @@
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
-import { isCallConsentAcknowledgement } from '@/shared/conversation/call-availability';
+import { classifyBatchSalesSignal } from '@/features/orchestration/domain/sales-signal';
 
-type LaterCallInput = { interpreted: boolean; text: string | null; message_type: string | null;
+type LaterCallInput = { preserved: boolean; interpreted: boolean; text: string | null; message_type: string | null;
   call_preference: string | null; call_offer_status: string | null };
 
-/** A later input pauses a reservation until interpretation; only a harmless ack preserves it. */
+/** A later input pauses a reservation until interpretation; Emma must explicitly preserve this exact reservation. */
 export function laterInputsPreserveCallConsent(inputs: readonly LaterCallInput[]): 'fresh' | 'waiting' | 'blocked' {
   if (inputs.some(input => !input.interpreted)) return 'waiting';
-  return inputs.every(input => input.message_type === 'text' && input.text !== null
-    && isCallConsentAcknowledgement(input.text) && input.call_preference === 'call'
-    && input.call_offer_status === 'accepted') ? 'fresh' : 'blocked';
+  return inputs.every(input => {
+    if (!input.preserved || input.message_type !== 'text' || !input.text
+      || input.call_preference !== 'call' || input.call_offer_status !== 'accepted') return false;
+    const signal = classifyBatchSalesSignal([input.text], { pendingCallReply: true });
+    return signal.type !== 'call_decline' && signal.type !== 'opt_out';
+  }) ? 'fresh' : 'blocked';
 }
 
 /** Call-specific freshness. The stricter general turn fence remains unchanged. Call under route lock. */
@@ -32,9 +35,12 @@ export async function inspectDirectCallConsent(db: DbClient, scope: WhatsAppScop
   const newer = await db<LaterCallInput[]>`
     SELECT (ad.id IS NOT NULL AND se.id IS NOT NULL) AS interpreted,
       i.payload#>>'{message,text,body}' AS text,i.payload#>>'{message,type}' AS message_type,
-      se.call_preference,se.call_offer_status
+      se.call_preference,se.call_offer_status,
+      EXISTS (SELECT 1 FROM call_sessions cs WHERE cs.id=ad.preserved_call_id
+        AND cs.source_turn_id=${sourceTurnId}::uuid AND cs.workspace_id=i.workspace_id
+        AND cs.contact_id=ad.contact_id AND cs.conversation_id=ad.conversation_id) AS preserved
     FROM studyx_private.whatsapp_webhook_inbox i
-    LEFT JOIN LATERAL (SELECT ad.id,ad.turn_id,m.contact_id,m.conversation_id
+    LEFT JOIN LATERAL (SELECT ad.id,ad.turn_id,ad.preserved_call_id,m.contact_id,m.conversation_id
       FROM messages m JOIN agent_decisions ad ON ad.turn_id=m.id
       WHERE m.batch_id=i.direct_batch_id AND m.direction='inbound' LIMIT 1) ad ON true
     LEFT JOIN conversation_sales_context_state_events_v1 se ON se.source_turn_id=ad.turn_id

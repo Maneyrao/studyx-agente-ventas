@@ -89,11 +89,11 @@ describe('current availability checkpoint', () => {
     const result = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: texts, semantic_rejections: 'advisory',
+      current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: texts, semantic_rejections: 'advisory',
       proposal: proposal({
         move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
         response: { messages: ['Seguimos con lo acordado.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request', availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: texts[0] } },
       }),
     }, {
       state_store: store(state(pending ? { call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' } : {})),

@@ -1,4 +1,3 @@
-import { confirmsCurrentCallAvailability } from '../../../../src/shared/conversation/call-availability';
 import {
   AgentAContextV1Schema,
   type AgentAContextV1,
@@ -6,7 +5,6 @@ import {
 import type { ClaimedTurn } from '../../schemas/contracts';
 import type { ConversationMoveV1 } from '../../schemas/conversation-pipeline';
 import {
-  batchHasImmediateCallRequestV1,
   classifyBatchSalesSignal,
 } from '../../../../src/features/orchestration/domain/sales-signal';
 import { supportsChatPreferenceV1 } from './channel-preference-evidence';
@@ -625,9 +623,6 @@ export function buildAgentAContextV1(
     { pendingCallReply: !claimed.chat_followup?.reply_is_chat_only && effectiveAwaitingReply === 'call_or_chat' },
   );
   const currentCallRequest = currentSalesSignal.type === 'direct_call_request';
-  const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(
-    currentLogicalMessages.map((message) => message.content),
-  );
   const inputCapability = inputCapabilityV1(claimed);
   const hasReadableCurrentInput = inputCapability.status !== 'unreadable';
   const previousAgentReplies = previousAgentRepliesV1(claimed);
@@ -678,12 +673,6 @@ export function buildAgentAContextV1(
   const awaitingCallAvailability = !claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call'
     && effectiveCallOfferStatus === 'accepted'
     && effectiveAwaitingReply === 'call_or_chat';
-  // Once the durable checkpoint was actually asked, a natural reply such as
-  // "sí, llamame" confirms current availability too. The same words before
-  // that checkpoint remain only a request and still require the question.
-  const availabilityConfirmed = currentSalesSignal.type === 'call_acceptance'
-    || confirmsCurrentCallAvailability(currentLogicalMessages.map(m=>m.content), awaitingCallAvailability)
-    || (awaitingCallAvailability && currentSalesSignal.type === 'direct_call_request');
   const currentTurnChoosesChat = supportsChatPreferenceV1(
     currentLogicalMessages.map((message) => message.content).join('\n'),
     awaitingCallAvailability,
@@ -691,23 +680,14 @@ export function buildAgentAContextV1(
   const callIntentRemainsActive = currentSalesSignal.type !== 'call_decline'
     && currentSalesSignal.type !== 'opt_out'
     && !currentTurnChoosesChat;
-  const mayRequestCallNow = claimed.policy.may_respond
-    && hasReadableCurrentInput
-    && !claimed.contact.blocked
-    && claimed.sales_context.active_call === null
-    && (currentImmediateCallAuthorization || (
-      awaitingCallAvailability
-      && availabilityConfirmed
-    ))
-    && !['handoff', 'closed'].includes(effectiveStage)
-    && callIntakeReadiness?.status === 'ready';
-  const interpretAvailability = awaitingCallAvailability && callIntentRemainsActive && currentLogicalMessages.some(m => !m.content.includes('@'))
+  // The capability only permits Emma to submit evidence. No text preauthorizes a dial.
+  const mayRequestCallNow = false;
+  const interpretAvailability = callIntentRemainsActive && currentLogicalMessages.length > 0
     && claimed.policy.may_respond && !claimed.contact.blocked && claimed.sales_context.active_call === null
-    && inputCapability.status === 'understood' && currentSalesSignal.type === 'model_required'
+    && inputCapability.status === 'understood'
     && !['handoff','closed'].includes(effectiveStage) && callIntakeReadiness?.status === 'ready';
-  const callExecutionNextStep = mayRequestCallNow
-    ? 'dispatch_authorized' as const
-    : interpretAvailability ? 'interpret_availability' as const
+  const callExecutionNextStep = interpretAvailability
+    ? awaitingCallAvailability ? 'interpret_availability' as const : 'interpret_immediate' as const
     : claimed.sales_context.active_call === null && callIntentRemainsActive
       && (currentCallRequest
         || (!claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))

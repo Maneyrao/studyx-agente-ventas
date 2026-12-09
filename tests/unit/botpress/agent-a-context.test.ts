@@ -317,7 +317,7 @@ describe('buildAgentAContextV1', () => {
     const context = buildAgentAContextV1(claimed)!;
 
     expect(context.capabilities.call_execution).toEqual({
-      next_step: 'confirm_availability',
+      next_step: 'interpret_availability',
       request_call_now_authorized: false,
     });
   });
@@ -381,7 +381,7 @@ describe('buildAgentAContextV1', () => {
     });
   });
 
-  it.each(['Sí, ahora puedo atender', 'sii dale', 'Así es'])('authorizes dispatch after the checkpoint with current availability: %s', (text) => {
+  it.each(['Sí, ahora puedo atender', 'sii dale', 'Así es'])('lets Emma decide after the checkpoint with current availability: %s', (text) => {
     const claimed = claimedTurn();
     claimed.context.batch_messages[0] = {
       ...claimed.context.batch_messages[0]!,
@@ -399,8 +399,17 @@ describe('buildAgentAContextV1', () => {
     const context = buildAgentAContextV1(claimed)!;
 
     expect(context.capabilities.call_execution).toEqual({
-      next_step: 'dispatch_authorized',
-      request_call_now_authorized: true,
+      next_step: 'interpret_availability',
+      request_call_now_authorized: false,
+    });
+  });
+
+  it.each(['Marcame ya mismo que estoy libre', 'Llamame ahora', 'Quiero más info'])('exposes the same capability without deciding the customer intent: %s', text => {
+    const claimed = claimedTurn();
+    claimed.context.batch_messages[0].content = text;
+    claimed.call_intake_readiness = { status: 'ready', requirements: [] };
+    expect(buildAgentAContextV1(claimed)!.capabilities.call_execution).toEqual({
+      next_step: 'interpret_immediate', request_call_now_authorized: false,
     });
   });
 
@@ -2635,7 +2644,8 @@ it.each([
 
   const context = buildAgentAContextV1(claimed)!;
 
-  expect(context.capabilities.may_request_call_now).toBe(true);
+  expect(context.capabilities.may_request_call_now).toBe(false);
+  expect(context.capabilities.call_execution?.next_step).toBe('interpret_availability');
 });
 
 it('does not authorize a semantic availability path after a later call refusal', () => {

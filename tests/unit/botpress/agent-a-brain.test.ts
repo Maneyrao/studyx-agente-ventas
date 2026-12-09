@@ -460,6 +460,30 @@ describe('Agent A Brain V1', () => {
     )).toBe(true);
   });
 
+  it.each(['direct', 'wrong_source', 'withdrawn', 'wrong_mode', 'no_evidence'])('grounds Emma’s immediate call decision: %s', variant => {
+    const current = context();
+    const id = '00000000-0000-4000-8000-0000000000c1';
+    const other = '00000000-0000-4000-8000-0000000000c2';
+    const text = 'Marcame ya mismo que estoy libre';
+    current.turn.batch_messages = [{ id, text }, { id: other, text: variant === 'withdrawn' ? 'mejor no' : 'por lo del curso' }];
+    current.capabilities.may_request_call_now = false;
+    current.capabilities.call_execution = { next_step: 'interpret_immediate', request_call_now_authorized: false };
+    const parsed = parseAgentATurnProposalV1(proposal({
+      move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+      response: { messages: ['Te llamo ahora.'], call_offer: null },
+      proposed_action: { type: 'request_call_now', reason: 'direct_request',
+        ...(variant === 'no_evidence' ? {} : { availability: {
+          kind: variant === 'wrong_mode' ? 'availability_reply' as const : 'immediate_request' as const,
+          source_message_id: variant === 'wrong_source' ? other : id, source_quote: text,
+        } }),
+      },
+    }), current);
+    expect(BackendProposalSchema.parse(parsed).proposed_action).toEqual(parsed.proposed_action);
+    const errors = validateAgentATurnProposalV1({ proposal: parsed, context: current, planned_fact_ids: parsed.used_fact_ids, rejection_id: other });
+    expect(errors?.rejections.some(r => r.subject === 'request_call_now') ?? false).toBe(variant !== 'direct');
+    expect(buildAgentABrainInstructionsV1(current)).toContain('immediate_request');
+  });
+
   it.each(['repair','revoked','ack','forged','negative','no_checkpoint'])('checks contextual availability evidence: %s', variant => {
     const current = context();
     const id = '00000000-0000-4000-8000-0000000000c1';

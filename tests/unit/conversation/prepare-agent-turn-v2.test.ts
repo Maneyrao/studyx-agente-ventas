@@ -77,11 +77,11 @@ describe('appointment authority through the normal call path', () => {
     const result = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: texts, live_call_appointment: live, semantic_rejections: 'advisory',
+      current_customer_ids: [ids.turn], current_customer_messages: texts, live_call_appointment: live, semantic_rejections: 'advisory',
       proposal: proposal({
         move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
         response: { messages: ['Seguimos con lo que charlamos.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request', availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: texts[0] } },
       }),
     }, { state_store: store(state()), contact_intake: completeIntake, now: () => Date.parse(index.as_of) });
     expect(result.decision.business_action?.type ?? null).toBe(expected);
@@ -118,11 +118,11 @@ describe('chat follow-up does not borrow call consent', () => {
   it.each([['sí', null], ['llámame ahora', 'request_call_now']] as const)(
     'does not use old phone consent when answering a delivered chat follow-up: %s', async (text, expected) => {
       const result = await prepareAgentTurnV2({
-        ...base, current_customer_messages: [text], reply_to_chat_followup: true,
+        ...base, current_customer_ids: [ids.turn], current_customer_messages: [text], reply_to_chat_followup: true,
         proposal: proposal({
           move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
           response: { messages: ['Seguimos con el temario.'] },
-          proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+          proposed_action: { type: 'request_call_now', reason: 'direct_request', availability: { kind: text === 'sí' ? 'availability_reply' : 'immediate_request', source_message_id: ids.turn, source_quote: text } },
         }),
       }, deps);
       expect(result.decision.business_action?.type ?? null).toBe(expected);
@@ -1320,13 +1320,13 @@ describe('prepareAgentTurnV2', () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: ['Llamame ahora'],
+      current_customer_ids: [ids.turn], current_customer_messages: ['Llamame ahora'],
       proposal: proposal({
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99,
         },
         response: { messages: ['Perfecto, te llamo ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request', availability: { kind: 'immediate_request', source_message_id: ids.turn, source_quote: 'Llamame ahora' } },
         call_destination: callDestination,
       }),
     }, {
@@ -1409,11 +1409,11 @@ describe('prepareAgentTurnV2', () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: [text],
+      current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: [text],
       proposal: proposal({
         move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99 },
         response: { messages: ['Perfecto, te llamamos ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'accepted_offer' },
+        proposed_action: { type: 'request_call_now', reason: 'accepted_offer', availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: text } },
       }),
     }, {
       state_store: store(state({
@@ -1494,11 +1494,11 @@ describe('prepareAgentTurnV2', () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: ['Mi correo es matia@example.test y ahora puedo atender'],
+      current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: ['Mi correo es matia@example.test y ahora puedo atender'],
       proposal: proposal({
         move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99 },
         response: { messages: ['Perfecto, te llamamos ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'accepted_offer' },
+        proposed_action: { type: 'request_call_now', reason: 'accepted_offer', availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: 'Mi correo es matia@example.test y ahora puedo atender' } },
         profile_updates: [{
           field: 'correo', operation: 'set', value: 'matia@example.test',
           source_message_id: '10000000-0000-4000-8000-000000000099',
@@ -1573,13 +1573,13 @@ describe('prepareAgentTurnV2', () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_messages: [text],
+      current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: [text],
       proposal: proposal({
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.98,
         },
         response: { messages: ['Dale, te llamamos ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request', availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: text } },
       }),
     }, {
       state_store: store(state({
