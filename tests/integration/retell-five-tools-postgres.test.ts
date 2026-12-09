@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PostgresRetellOrchestrationStore } from '@/features/calls/adapters/postgres-retell-orchestration-store';
+import { hasRetellStripePayment } from '@/features/calls/adapters/retell-action-receipts';
 import { hashCallContext } from '@/features/calls/domain/call-context';
 import { runEnrollmentWorker } from '@/features/fulfillment/central-carga/worker';
 import type { CentralCargaConfig } from '@/features/fulfillment/central-carga/config';
@@ -136,6 +137,29 @@ async function callFixture(input: {
 }
 
 run('Retell five tools PostgreSQL adapter', () => {
+  it('requires a Stripe paid event for the exact voice package and call', async () => {
+    const ids = await callFixture();
+    const [bonus] = await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
+      VALUES (${ids.workspaceId},'voice_bonus_one','Voice Bonus One','course','active','Bonus','free') RETURNING code`;
+    const store = new PostgresRetellOrchestrationStore(db!, {
+      paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/voice-pack-v4' },
+      sendOutbound: sender().send,
+    });
+    await expect(store.requestAgentAPaymentLink({callId: ids.callId, contactId: ids.contactId,
+      conversationId: ids.conversationId, workspaceSlug: ids.workspaceSlug, course: 'retell_course',
+      paymentPlan: 'monthly_12', promotionalCourses: [bonus.code]})).resolves.toMatchObject({sent:true});
+    const [payment] = await db!`INSERT INTO payments (workspace_id,contact_id,offering_id,amount,currency,status,
+      provider,environment,checkout_mode,idempotency_key,paid_at,source_conversation_id,voice_checkout_package_id)
+      SELECT workspace_id,contact_id,offering_id,amount,currency,'paid','stripe','test',checkout_mode,
+        ${randomUUID()},now(),source_conversation_id,voice_checkout_package_id FROM payments
+      WHERE workspace_id=${ids.workspaceId} AND voice_checkout_package_id IS NOT NULL RETURNING id`;
+    expect(await hasRetellStripePayment(db!, ids.callId)).toBe(false);
+    await db!`INSERT INTO payment_events(payment_id,provider,provider_event_id,event_type)
+      VALUES (${payment.id},'stripe',${randomUUID()},'checkout_completed_paid')`;
+    expect(await hasRetellStripePayment(db!, ids.callId)).toBe(true);
+    expect(await hasRetellStripePayment(db!, ids.callId, {workspaceId:ids.workspaceId, contactId:randomUUID()})).toBe(false);
+  });
+
   it('seals an Agent B v4 pack while charging only one course and preserves it on resend', async () => {
     const ids = await callFixture();
     const bonuses = await db!<Array<{ id: string; code: string }>>`

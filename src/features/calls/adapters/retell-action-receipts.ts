@@ -76,3 +76,42 @@ export async function loadRetellActionReceipts(
     followupScheduled: rows[0]?.followup_scheduled === true,
   };
 }
+
+/** Only a successful Stripe event for this call's own checkout proves payment. */
+export async function hasRetellStripePayment(
+  db: SqlExecutor,
+  callId: string,
+  scope?: { workspaceId: string; contactId: string },
+): Promise<boolean> {
+  const [row] = await db<Array<{ verified: boolean }>>`
+    SELECT EXISTS (
+      SELECT 1 FROM call_sessions cs
+      JOIN payments p ON p.workspace_id = cs.workspace_id AND p.contact_id = cs.contact_id
+      WHERE cs.id = ${callId}::uuid AND cs.provider = 'retell'
+        AND (${scope?.workspaceId ?? null}::uuid IS NULL OR cs.workspace_id = ${scope?.workspaceId ?? null}::uuid)
+        AND (${scope?.contactId ?? null}::uuid IS NULL OR cs.contact_id = ${scope?.contactId ?? null}::uuid)
+        AND p.provider = 'stripe' AND p.status = 'paid'
+        AND EXISTS (
+          SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.provider = 'stripe'
+            AND e.event_type IN ('checkout_completed_paid', 'async_payment_succeeded')
+        )
+        AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions retired WHERE retired.payment_id = p.id)
+        AND (
+          (p.voice_checkout_package_id IS NULL AND (
+            (p.idempotency_key LIKE 'retell:payment:' || cs.id::text || ':%'
+              AND (p.source_conversation_id IS NULL OR p.source_conversation_id = cs.conversation_id))
+            OR (p.idempotency_key = 'retell-payment-link:' || cs.workspace_id::text || ':' || cs.id::text
+              AND p.source_conversation_id = cs.conversation_id)
+          ))
+          OR EXISTS (
+            SELECT 1 FROM voice_checkout_packages_v4 package
+            WHERE package.id = p.voice_checkout_package_id AND package.call_id = cs.id
+              AND package.workspace_id = cs.workspace_id AND package.contact_id = cs.contact_id
+              AND package.conversation_id = cs.conversation_id AND p.source_conversation_id = cs.conversation_id
+              AND package.paid_offering_id = p.offering_id
+          )
+        )
+    ) AS verified
+  `;
+  return row?.verified === true;
+}

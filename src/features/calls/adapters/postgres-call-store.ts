@@ -16,7 +16,7 @@ import { loadBusinessWorkspaceConfig, loadSheetsProjectionConfig } from '@/lib/c
 import { resolveRetellProjectionTarget } from '../domain/retell-final-review-policy';
 import { applyStructuredVoiceContactProfileV1, contactProfileValuesV1, isAgentOwnedContactProfileV1,
   loadContactProfileV1, type StoredContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
-import { loadRetellActionReceipts } from './retell-action-receipts';
+import { hasRetellStripePayment, loadRetellActionReceipts } from './retell-action-receipts';
 
 export { resolveRetellProjectionTarget } from '../domain/retell-final-review-policy';
 
@@ -863,19 +863,14 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
         : projection.status;
       let canonicalResult = projection.result;
       if (canonicalResult === 'venta_confirmada') {
-        const payment = await tx<Array<{ exists: boolean }>>`
-          SELECT EXISTS (
-            SELECT 1 FROM payments
-            WHERE workspace_id = (SELECT workspace_id FROM call_sessions WHERE id = ${callId}::uuid)
-              AND contact_id = (SELECT contact_id FROM call_sessions WHERE id = ${callId}::uuid)
-              AND status = 'paid'
-              AND (
-                ${sessions[0].provider} <> 'retell'
-                OR idempotency_key LIKE ${`retell:payment:${callId}:%`}
-              )
-          ) AS exists
-        `;
-        if (!payment[0]?.exists) canonicalResult = null;
+        const paid = sessions[0].provider === 'retell'
+          ? await hasRetellStripePayment(tx, callId)
+          : (await tx`
+              SELECT 1 FROM payments p JOIN call_sessions cs
+                ON cs.workspace_id = p.workspace_id AND cs.contact_id = p.contact_id
+              WHERE cs.id = ${callId}::uuid AND p.status = 'paid' LIMIT 1
+            `).length > 0;
+        if (!paid) canonicalResult = null;
       }
       if (canonicalResult === 'link_enviado_sin_pago') {
         const receipts = await loadRetellActionReceipts(tx, callId);

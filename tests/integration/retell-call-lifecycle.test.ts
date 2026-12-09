@@ -527,6 +527,34 @@ run('Retell Get Call recovery', () => {
     return { ids, call, slug: workspace.slug, sweep, again, state };
   }
 
+  it.each(['webhook', 'recovery'])('keeps analysis but rejects an invented sale via %s', async source => {
+    const { ids, call, sweep, state } = await setup();
+    Object.assign(call.call_analysis.custom_analysis_data, {
+      resultado: 'venta_confirmada', pago_confirmado: true, email_capturado: 'Ya lo compartió por WhatsApp',
+    });
+    if (source === 'recovery') {
+      expect((await sweep(call)).analyzed).toBe(1);
+    } else {
+      const calls = new PostgresCallStore(db!);
+      for (const event of ['call_ended', 'call_analyzed']) {
+        const response = await handleXendraRelayedRetellWebhook(new Request('http://localhost/retell/eventos', {
+          method: 'POST', headers: { 'content-type': 'application/json', 'x-studyx-event': event,
+            'x-studyx-orchestrator-secret': 'test' }, body: JSON.stringify({event, call}),
+        }), { calls, orchestratorSecret: 'test' });
+        expect(response.status).toBe(204);
+      }
+    }
+    expect((await state()).analysis_status).toBe('completed');
+    const [row] = await db!`SELECT cs.result, cs.workspace_id, e.payload->'analysis' AS analysis
+      FROM call_sessions cs JOIN call_events e ON e.call_id=cs.id
+      WHERE cs.id=${ids.callId} AND e.event_type='analyzed'`;
+    expect(row.analysis).not.toHaveProperty('email_capturado');
+    expect(row.analysis.pago_confirmado).toBe(true);
+    expect(row.result).toBeNull();
+    const store = new PostgresPostCallFollowupStore(db!);
+    expect(await store.hasVerifiedPayment(ids.contactId, row.workspace_id, ids.callId, 'retell')).toBe(false);
+  });
+
   it('claims once, closes at the provider time and later recovers the analysis without a stale message', async () => {
     const { ids, call, slug, sweep, again, state } = await setup();
     const peers = openIndependentLocalTestDatabases(2);

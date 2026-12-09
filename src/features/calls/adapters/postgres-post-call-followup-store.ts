@@ -11,7 +11,7 @@ import type { PostCallFollowupStore, TerminalCallForFollowup } from '../ports/po
 import { synthesizeCallResultTurn } from '../application/synthesize-call-result-turn';
 import { withSerializableTransactionOn } from '@/lib/db/transaction';
 import { copyNamesCourseV1 } from '@/shared/conversation/course-bonus-claim';
-import { loadRetellActionReceipts } from './retell-action-receipts';
+import { hasRetellStripePayment, loadRetellActionReceipts } from './retell-action-receipts';
 
 const TERMINAL_STATUSES: readonly CallStatus[] = [
   'completed',
@@ -115,6 +115,9 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       interest_level: mergedAnalysis.nivel_interes ?? null,
     } : null;
     const reportedResult = mergedAnalysis?.result ?? mergedAnalysis?.resultado ?? null;
+    // A model claim must never reach Emma as backend-verified payment evidence.
+    const unverifiedSale = reportedResult === 'venta_confirmada'
+      && !(await this.hasVerifiedPayment(call.contact_id, call.workspace_id, call.call_id, call.provider));
     const summary = [narrativeAnalysis?.summary, narrativeAnalysis?.pending_commitment]
       .filter(Boolean).join('\n');
     const catalog = summary ? await this.db<{ display_name: string }[]>`
@@ -142,11 +145,11 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       call_context: { course_interest: row.course_interest, conversation_summary: row.conversation_summary },
       // Keep normal call context, but do not give the ordinary message a raw
       // multi-course recap that it could replay without the voice commitment.
-      analysis: !recapCommitted && narrativeAnalysis && discussedCourses.length > 1
+      analysis: narrativeAnalysis && (unverifiedSale || (!recapCommitted && discussedCourses.length > 1))
         ? { ...narrativeAnalysis, summary: null, pending_commitment: null }
         : narrativeAnalysis,
       operational_status: {
-        reported_result: reportedResult,
+        reported_result: unverifiedSale ? null : reportedResult,
         payment_link: receipts.paymentLinkSent ? 'sent' : 'not_sent',
         followup: receipts.followupScheduled ? 'scheduled' : 'not_scheduled',
       },
@@ -496,6 +499,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
   }
 
   async hasVerifiedPayment(contactId: string, workspaceId: string, callId: string, provider: 'telegram_sandbox' | 'retell'): Promise<boolean> {
+    if (provider === 'retell') return hasRetellStripePayment(this.db, callId, { workspaceId, contactId });
     const rows = await this.db<Array<{ exists: boolean }>>`
       SELECT EXISTS (
         SELECT 1
@@ -503,7 +507,6 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         WHERE contact_id = ${contactId}::uuid
           AND workspace_id = ${workspaceId}::uuid
           AND status = 'paid'
-          AND (${provider} <> 'retell' OR idempotency_key LIKE ${`retell:payment:${callId}:%`})
       ) AS exists
     `;
     return rows[0]?.exists ?? false;
