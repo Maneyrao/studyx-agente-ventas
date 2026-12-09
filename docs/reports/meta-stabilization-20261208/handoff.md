@@ -1,3 +1,7 @@
+# Actualización del 9/12 — habilitación general
+
+La rama incorpora ahora la opción de abrir los cuatro bloques a participantes verificados de la misma línea pública. La entrega del 8/12 que sigue es histórica. **Aplicar también la octava migración `20261209010001_whatsapp_public_media_recovery.sql`** tras las siete anteriores. Primero probar el 4497. Luego reemplazar el participante por `"mode":"public"` con fecha de apertura nueva en la variable de estabilización. Conservar el selector comercial. [Procedimiento vigente, permisos y reversión](../../runbooks/studyx-meta-sigma.md#apertura-del-piloto-y-de-toda-la-línea-por-bloque).
+
 # Handoff — estabilización WhatsApp 4375
 
 Entrega documental del 8/12/2026. Rama `codex/meta-integracion-4375`, candidato verificado `82dd583`, base `7e8ae7d`. Se conservan **brain 219 y prompt 130**, con planner comercial apagado. [Paridad A–I](../studyx-meta-parity.md), [runbook Sigma](../../runbooks/studyx-meta-sigma.md), [plan original](inputs/StudyX-plan-integral-Meta-4375-Codex.md).

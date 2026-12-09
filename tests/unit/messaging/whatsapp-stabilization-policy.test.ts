@@ -19,4 +19,29 @@ describe('scoped stabilization opening', () => {
       expect(stabilizationOperationAllowed(operation, { STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON: raw })).toBe(false);
     }
   });
+  it('opens only the configured public line, blocks, real participants and new operations', () => {
+    const opening = { ...scope, mode:'public', enabledAt:policy.enabledAt, blocks:['calls','commerce','post_turn','media_recovery'] };
+    const channel = { ...scope, mode:'public', allowedEffects:['turn','call','message','media','projection'] };
+    const active = {
+      STUDYX_WHATSAPP_DIRECT_ENABLED:'true', STUDYX_WHATSAPP_PUBLIC_ENABLED:'true',
+      STUDYX_WHATSAPP_PILOT_SCOPE_JSON:JSON.stringify(channel),
+      STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON:JSON.stringify(opening),
+    };
+    for (const participantPhoneE164 of ['+15550000001','+5491100000002']) {
+      for (const block of ['calls','commerce','post_turn','media_recovery'] as const)
+        expect(stabilizationOperationAllowed({...operation,participantPhoneE164,block},active)).toBe(true);
+    }
+    for (const participantPhoneE164 of ['+99912345678','*','', '12345678'])
+      expect(stabilizationOperationAllowed({...operation,participantPhoneE164},active)).toBe(false);
+    for (const patch of [{workspaceId:'00000000-0000-4000-8000-000000000002'},{phoneNumberId:'789'},{wabaId:'999'}])
+      expect(stabilizationOperationAllowed({...operation,scope:{...scope,...patch}},active)).toBe(false);
+    expect(stabilizationOperationAllowed({...operation,operationCreatedAt:new Date(0)},active)).toBe(false);
+    for (const changed of [
+      {STUDYX_WHATSAPP_PUBLIC_ENABLED:'false'}, {STUDYX_WHATSAPP_DIRECT_ENABLED:'false'},
+      {STUDYX_WHATSAPP_PILOT_SCOPE_JSON:JSON.stringify({...channel,phoneNumberId:'789'})},
+      {STUDYX_WHATSAPP_PILOT_SCOPE_JSON:JSON.stringify({...channel,allowedEffects:['turn','message']})},
+      {STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON:JSON.stringify({...opening,blocks:['commerce']})},
+      {STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON:JSON.stringify({...opening,participantPhoneE164:policy.participantPhoneE164})},
+    ]) expect(stabilizationOperationAllowed(operation,{...active,...changed})).toBe(false);
+  });
 });

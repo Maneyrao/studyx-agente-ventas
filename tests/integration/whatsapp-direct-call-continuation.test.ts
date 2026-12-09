@@ -1,3 +1,4 @@
+import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID, randomInt } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -91,7 +92,8 @@ run('direct call continuation through the receipt handler', () => {
     expect(reserved).toMatchObject({status:'requested',source_turn_id:confirmation.turnId,consent_source_message_id:confirmation.turnId});
     expect(voice.placeCall).not.toHaveBeenCalled();
   });
-  it.each(['allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken','no_ack_sent','no_ack_failed','historical_no_ack','uncertain_no_ack','backdated_decline_pending'] as const)('resumes exact acknowledged reservation: %s', async mode => {
+  it.each(['public','allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken','no_ack_sent','no_ack_failed','historical_no_ack','uncertain_no_ack','backdated_decline_pending'] as const)('resumes exact acknowledged reservation: %s', async variant => {
+    const mode = variant === 'public' ? 'allowed' : variant;
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
@@ -111,6 +113,7 @@ run('direct call continuation through the receipt handler', () => {
         ${workspaceId}::uuid,null,null)`;
     vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope, participantPhoneE164: '+'+sender,
       enabledAt: new Date(Date.now()-(['expired','no_ack_sent','no_ack_failed','uncertain_no_ack'].includes(mode) ? 600000 : 60000)).toISOString(), blocks: ['calls'] }));
+    if (variant === 'public') openPublicStabilizationFixture();
     const traceId = randomUUID();
     const committed = await commitAgentDecision({ turn_id: origin.turnId, trace_id: traceId, supports_multi_outbound: true,
       supports_send_fencing: true, transport_ownership: { scope, revision: 1 },

@@ -12,3 +12,14 @@ export function stubWhatsAppPilotFixture(scope: WhatsAppScope, participantPhoneE
     ...scope, participantPhoneE164, allowedEffects,
   }));
 }
+
+/** Promote both selectors independently, keeping the fixture's effect list and cutoff. */
+export function openPublicStabilizationFixture() {
+  vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
+  vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED', 'true');
+  for (const name of ['STUDYX_WHATSAPP_PILOT_SCOPE_JSON','STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON']) {
+    const config = JSON.parse(process.env[name]!);
+    delete config.participantPhoneE164;
+    vi.stubEnv(name, JSON.stringify({ ...config, mode: 'public' }));
+  }
+}

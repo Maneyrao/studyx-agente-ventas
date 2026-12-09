@@ -1,3 +1,4 @@
+import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomInt, randomUUID } from 'node:crypto';
 import { afterAll,afterEach,beforeEach,describe,expect,it,vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -101,8 +102,10 @@ async function fixture(purchase=false){
   return {identity,scope,offer,next,cap,accept,receipt,capture,status,deadAudio,requestAgain};
 }
 run('signed Meta customer acceptance before delivery receipt',()=>{
-  it('commits the original customer intent without sealing or adding gifts, and revalidates on read',async()=>{
-    const f=await fixture();expect(await f.cap()).toMatchObject({may_accept_offer:true,may_send_promoted_payment:false});
+  it.each([false,true])('revalidates the original acceptance on read, public=%s',async publicLine=>{
+    const f=await fixture();
+    if(publicLine) openPublicStabilizationFixture();
+    expect(await f.cap()).toMatchObject({may_accept_offer:true,may_send_promoted_payment:false});
     const result=await f.accept();expect(result.status).toBe('committed');
     expect((await db!`SELECT status,pending_acceptance_turn_id,offer_version FROM promotion_offers WHERE id=${f.offer.offer_id}::uuid`)[0]).toMatchObject({status:'offered',pending_acceptance_turn_id:f.next.turnId,offer_version:1});
     const captureId=await f.receipt();

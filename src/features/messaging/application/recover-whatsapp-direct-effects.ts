@@ -30,13 +30,16 @@ export async function recoverDirectWhatsAppEffects(options: { deadlineAt?: numbe
   }
   const opening=loadWhatsAppStabilizationScope();
   if(!opening||opening.workspaceId!==scope.workspaceId||opening.wabaId!==scope.wabaId||opening.phoneNumberId!==scope.phoneNumberId)return counts;
+  const publicLine='mode' in opening;
+  const participant=publicLine?null:opening.participantPhoneE164;
   const decisions=await sql<Array<{decision_id:string}>>`SELECT candidate.decision_id FROM (
     SELECT DISTINCT ad.id AS decision_id
     FROM call_sessions cs JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id
     JOIN conversations c ON c.id=cs.conversation_id AND c.contact_id=cs.contact_id
     JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id AND si.contact_id=cs.contact_id
     WHERE ${opening.blocks.includes('calls')} AND si.workspace_id=${scope.workspaceId}::uuid AND si.waba_id=${scope.wabaId} AND si.phone_number_id=${scope.phoneNumberId}
-      AND '+'||si.sender_id=${opening.participantPhoneE164} AND cs.requested_at>=${opening.enabledAt}::timestamptz
+      AND (${publicLine} OR '+'||si.sender_id=${participant}::text)
+      AND si.sender_id ~ '^[1-9][0-9]{7,14}$' AND si.sender_id NOT LIKE '999%' AND cs.pilot_quarantined_at IS NULL AND cs.requested_at>=${opening.enabledAt}::timestamptz
       AND cs.status IN ('requested','dispatching','dispatch_ambiguous')
     UNION
     SELECT DISTINCT part.decision_id FROM promotion_offers o
@@ -45,7 +48,9 @@ export async function recoverDirectWhatsAppEffects(options: { deadlineAt?: numbe
     WHERE ${opening.blocks.includes('commerce')} AND o.workspace_id=${scope.workspaceId}::uuid AND o.status='offered' AND o.pending_acceptance_turn_id IS NOT NULL
       AND o.pending_acceptance_scope->>'wabaId'=${scope.wabaId} AND o.pending_acceptance_scope->>'phoneNumberId'=${scope.phoneNumberId}
       AND o.pending_acceptance_scope->>'revision'=${String(route.revision)}
-      AND o.pending_acceptance_scope->>'participantPhoneE164'=${opening.participantPhoneE164}
+      AND (${publicLine} OR o.pending_acceptance_scope->>'participantPhoneE164'=${participant}::text)
+      AND o.pending_acceptance_scope->>'participantPhoneE164' ~ '^[+][1-9][0-9]{7,14}$'
+      AND o.pending_acceptance_scope->>'participantPhoneE164' NOT LIKE '+999%'
       AND o.created_at>=${opening.enabledAt}::timestamptz) candidate
     LEFT JOIN studyx_private.whatsapp_continuation_checks checkpoint ON checkpoint.workspace_id=${scope.workspaceId}::uuid
       AND checkpoint.waba_id=${scope.wabaId} AND checkpoint.phone_number_id=${scope.phoneNumberId}

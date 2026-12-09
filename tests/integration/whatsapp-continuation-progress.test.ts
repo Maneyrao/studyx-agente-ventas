@@ -1,3 +1,4 @@
+import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomInt,randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { afterAll,afterEach,describe,expect,it,vi } from 'vitest';
@@ -20,8 +21,8 @@ const db=process.env.TEST_DATABASE_URL?openLocalTestDatabase():null;
 afterAll(async()=>{await db?.end();await sql.end();});
 afterEach(()=>{vi.restoreAllMocks();vi.unstubAllEnvs();vi.unstubAllGlobals();});
 
-/** One participant, one active call and one real offered commerce cycle: two UNION candidates. */
-async function fixture(){
+/** One or two participants on the same line, one active call and one real offered commerce cycle: two UNION candidates. */
+async function fixture(publicLine=false){
   const slug='continuation-progress-'+randomUUID(),sender='1512'+randomInt(100000000,999999999);
   const enabledAt=new Date(Date.now()-10000).toISOString();
   const [workspace]=await db!`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Continuation progress fixture') RETURNING id`;
@@ -33,21 +34,24 @@ async function fixture(){
   const blocks=(value:string[])=>vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON',JSON.stringify({...scope,participantPhoneE164:'+'+sender,enabledAt,blocks:value}));
   blocks(['calls','commerce']);
   vi.stubGlobal('fetch',vi.fn(async()=>{throw new Error('UNEXPECTED_EXTERNAL_TRANSPORT');}));
-  async function capture(text:string){
+  if(publicLine) openPublicStabilizationFixture();
+  async function capture(text:string,from=sender){
     const id='wamid.'+randomUUID();
-    await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[{kind:'message',message_id:id,status:'',occurred_at:new Date().toISOString(),payload:{message:{id,from:sender,type:'text',text:{body:text}}}}],db!);
+    await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[{kind:'message',message_id:id,status:'',occurred_at:new Date().toISOString(),payload:{message:{id,from,type:'text',text:{body:text}}}}],db!);
     const [row]=await db!`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;
     return ingestDirectWhatsAppCapture(String(row.id),scope,1);
   }
-  const callSource=await capture('Llámame ahora');await answerTurn(db!,callSource.turnId);
-  const [contact]=await db!`SELECT contact_id FROM messages WHERE id=${callSource.turnId}::uuid`;
+  const callSource=await capture('Llámame ahora',publicLine?'1513'+sender.slice(4):sender);await answerTurn(db!,callSource.turnId);
+  const [caller]=await db!`SELECT contact_id FROM messages WHERE id=${callSource.turnId}::uuid`;
   const callId=randomUUID(),context={call_id:callId,nombre_lead:'',curso_interes:'Ecommerce',pais:'',email_lead:'',resumen_whatsapp:'Llamada autorizada.',prompt_version:'agent-b-v1'};
   await db!`INSERT INTO call_sessions(id,source_turn_id,contact_id,conversation_id,provider,request_idempotency_key,status,consent_source_message_id,context_snapshot,context_hash,prompt_version,workspace_id)
-    VALUES(${callId}::uuid,${callSource.turnId}::uuid,${contact.contact_id},${callSource.conversationId}::uuid,'telegram_sandbox',${'voice-call:'+callId},'requested',${callSource.turnId}::uuid,${db!.json(context)},decode(${hashCallContext(context)},'hex'),'agent-b-v1',${workspace.id})`;
+    VALUES(${callId}::uuid,${callSource.turnId}::uuid,${caller.contact_id},${callSource.conversationId}::uuid,'telegram_sandbox',${'voice-call:'+callId},'requested',${callSource.turnId}::uuid,${db!.json(context)},decode(${hashCallContext(context)},'hex'),'agent-b-v1',${workspace.id})`;
   await db!`INSERT INTO offerings(workspace_id,code,display_name,description,offering_type,status,price_type,price_amount,currency,billing_interval)
     VALUES(${workspace.id},'introduccion_ecommerce','Introducción al Ecommerce','Curso','course','active','fixed',360,'USD','annual'),
       (${workspace.id},'fotografia_celulares_tiendas_online','Fotografía con celulares','Curso','course','active','fixed',360,'USD','annual')`;
   const source=await capture('Me parece muy caro');
+  const [contact]=await db!`SELECT contact_id FROM messages WHERE id=${source.turnId}::uuid`;
+  if(publicLine) expect(contact.contact_id).not.toBe(caller.contact_id);
   const identity={workspace_id:scope.workspaceId,contact_id:String(contact.contact_id),conversation_id:source.conversationId,paid_offering_code:'introduccion_ecommerce'};
   await db!`INSERT INTO conversation_sales_context_states_v1(workspace_id,contact_id,conversation_id,selected_offering_code)
     VALUES(${workspace.id},${contact.contact_id},${source.conversationId}::uuid,'introduccion_ecommerce')`;
@@ -75,8 +79,8 @@ function limitOne(){
   return vi.spyOn(recovery,'recoverDirectWhatsAppEffects').mockImplementation(options=>original({...options,limit:1}));
 }
 run('continuation recovery scan progress through the cron',()=>{
-  it('rotates more candidates than the pass limit even when the first remains uncertain',async()=>{
-    const f=await fixture(),seen:string[]=[];
+  it.each([false,true])('rotates calls and commerce under the scan limit, public=%s',async publicLine=>{
+    const f=await fixture(publicLine),seen:string[]=[];
     const next=vi.spyOn(continuation,'continueAcknowledgedWhatsAppEffects').mockImplementation(async(_scope,identity)=>{seen.push(identity.decisionId!);return {outcome:'waiting' as const,resumed:0,waiting:true,retryAfterMs:1000};});
     const wired=limitOne();
     expect(await cron()).toMatchObject({continued:1,waiting:1});

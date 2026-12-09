@@ -200,8 +200,8 @@ export async function expireScopedUnattemptedDirectCalls(ownership: Ownership,
       JOIN conversations c ON c.id=cs.conversation_id AND c.contact_id=cs.contact_id
       JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
         AND si.contact_id=c.contact_id AND si.workspace_id=${s.workspaceId}::uuid
-        AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
-      WHERE cs.status='requested' AND cs.provider_call_id IS NULL AND cs.dispatch_lease_owner IS NULL AND cs.dispatch_lease_until IS NULL
+        AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId} AND '+'||si.sender_id=contact.phone
+      WHERE cs.pilot_quarantined_at IS NULL AND cs.status='requested' AND cs.provider_call_id IS NULL AND cs.dispatch_lease_owner IS NULL AND cs.dispatch_lease_until IS NULL
         AND cs.requested_at<clock_timestamp()-make_interval(secs=>${IMMEDIATE_CALL_REQUEST_LIFETIME_MS/1000})
         AND (ad.id=${identity.decisionId ?? null}::uuid OR EXISTS(
           SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
@@ -240,8 +240,8 @@ export async function resumeAcknowledgedDirectCalls(ownership: Ownership, deps: 
     JOIN messages origin ON origin.id=ad.turn_id JOIN conversations c ON c.id=origin.conversation_id
     JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
       AND si.contact_id=c.contact_id AND si.workspace_id=${s.workspaceId}::uuid
-      AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
-    WHERE (ad.id=${deps.decisionId ?? null}::uuid OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
+      AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId} AND '+'||si.sender_id=contact.phone
+    WHERE cs.pilot_quarantined_at IS NULL AND cs.contact_id=c.contact_id AND cs.conversation_id=c.id AND (ad.id=${deps.decisionId ?? null}::uuid OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
       JOIN studyx_private.whatsapp_direct_attempts a ON a.provider_message_id=e.message_id
         AND a.workspace_id=e.workspace_id AND a.waba_id=e.business_account_id AND a.phone_number_id=e.phone_number_id
       JOIN agent_decision_outbound_parts p ON p.message_id=a.outbound_id

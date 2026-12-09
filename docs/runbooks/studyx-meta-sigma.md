@@ -37,9 +37,9 @@ El comando imprime función, presencia, coherencia y código del bloqueo. No car
 
 Con un `payment_id` explícito el probe de Central valida el vínculo a la conversación del mismo ámbito. Una ruta Meta no consulta Botpress para decidir si puede emitir. Un vínculo ambiguo produce retención. Un GET de Central tampoco prueba permisos de POST.
 
-## Apertura por participante y por bloque
+## Apertura del piloto y de toda la línea por bloque
 
-`STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON` es independiente del selector comercial vigente. Configurar un solo participante verificado (la prueba del 4497) y únicamente los bloques que se abren. Mantener vacío si no se abre ninguno. La identidad procede del contacto y del ingreso verificados por el proveedor, no del perfil declarado ni del modelo.
+`STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON` es independiente del selector comercial vigente. Para el piloto configurar un solo participante verificado (la prueba del 4497) y únicamente los bloques que se abren. Mantener vacío si no se abre ninguno. La identidad procede del contacto y del ingreso verificados por el proveedor, no del perfil declarado ni del modelo.
 
 ```json
 {
@@ -51,6 +51,15 @@ Con un `payment_id` explícito el probe de Central valida el vínculo a la conve
   "blocks": ["calls", "commerce", "post_turn", "media_recovery"]
 }
 ```
+
+### Habilitación general del 4375 (9 de diciembre)
+
+1. Antes del despliegue aplicar y registrar las migraciones faltantes de `20261208010001` a `20261208010007` y después `20261209010001_whatsapp_public_media_recovery.sql`. Son ocho en total respecto de `7e8ae7d`. Verificar con el rol de la aplicación el esquema y los permisos desde `/api/ready/whatsapp`.
+2. Validar primero el ejemplo anterior con el 4497. El selector de entrada público permanece igual. Conservar la ruta de Meta, suscripción, número, credenciales y revisión vigentes. No tocar el 7602.
+3. Para abrir las mejoras al resto, en **STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON** reemplazar el campo `participantPhoneE164` por `"mode":"public"`. Nunca enviar ambos ni usar asteriscos. Copiar workspaceId, wabaId y phoneNumberId del selector público del 4375. Fijar `enabledAt` al instante nuevo de apertura en UTC, sin retrocederlo. Coordinar el corte sin llamadas o entregas del piloto en curso. No usar la fecha del piloto. Si se agrega un bloque después, renovar el corte para que no alcance operaciones históricas.
+4. Requiere DIRECT y PUBLIC habilitados, `STUDYX_WHATSAPP_PILOT_SCOPE_JSON` público coincidente y permiso `turn`. Conservar los permisos existentes. Revisar `call` para llamadas, `message` para aceptación de promociones, `media` para recuperar adjuntos y `projection` y `followup` para CRM/memoria y seguimientos respectivamente. Cada efecto mantiene sus propias autorizaciones. No habilitar pagos ni altas por ampliar el alcance.
+5. Redesplegar Sigma y verificar SHA, `stabilization_mode` (pilot/public/closed), `stabilization_blocks`, comprobación `stabilization_scope`, dueño Meta, revisión y ejecución de whatsapp-recovery, whatsapp-commercial-followups y call-appointments. Un HTTP 200 por sí solo no acredita que los bloques opcionales estén activos. Validar con operaciones nuevas de dos contactos autorizados, comprobando recibos, una sola llamada consentida, audio seguido de texto, promoción y seguimiento sin cruces. Verificar postventa únicamente con pagos y Central de prueba aislados.
+6. Para contener un incidente retirar el bloque afectado o vaciar la variable de estabilización y redesplegar. Para volver al piloto restaurar el formato por participante con fecha nueva. Esto detiene continuaciones nuevas, no revierte efectos externos ni apaga la recepción normal del canal. No reproducir trabajos antiguos.
 
 Los marcadores del ejemplo deben sustituirse por datos reales mediante el operador. Una operación anterior a `enabledAt` o posterior al reloj actual queda fuera. Registrar evidencia histórica sigue permitido; un recibo no es autorización genérica. Cada consumidor revalida su bloque, participante y operación exacta. No existe un bloque `receipts`: la evidencia siempre se registra y la autorización pertenece al efecto que quiera continuarla. La apertura no ejecuta el historial. `STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION`, opcional, permite detectar una revisión distinta de la esperada por el despliegue.
 

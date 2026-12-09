@@ -1,3 +1,4 @@
+import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { NextRequest } from 'next/server';
 import { GET as dispatchBonusCron } from '@/app/api/cron/whatsapp-commercial-followups/route';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
@@ -109,7 +110,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
     expect(fetcher).toHaveBeenCalledTimes(refused?3:2);
     expect(JSON.parse(String(fetcher.mock.calls[1]?.[1]?.body)).to).toBe(f.sender);
   });
-  it('cron processes only the exact Meta pilot and leaves a due Botpress offer untouched on replay', async () => {
+  it.each([false,true])('cron leaves history and Botpress untouched on replay, public=%s', async publicLine => {
     vi.stubEnv('CENTRAL_CARGA_BONUS_ENABLED', 'true');
     vi.stubEnv('CRON_SECRET', 'fixture-cron-selector');
     vi.stubEnv('AGENT_A_ADVISOR_NAME', 'Emma');
@@ -148,6 +149,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
     await db`UPDATE course_bonus_followups SET due_at=now()-interval '1 day' WHERE id IN (${mainId}::uuid,${foreignId}::uuid)`;
     vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', mainPolicy);
     vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON',JSON.stringify({...main.scope,participantPhoneE164:'+'+main.sender,enabledAt:new Date(Date.now()-60000).toISOString(),blocks:['post_turn']}));
+    if(publicLine) openPublicStabilizationFixture();
     vi.stubEnv('WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID', main.scope.wabaId);
     vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID', main.scope.phoneNumberId);
     const [historical]=await db`INSERT INTO course_bonus_followups(offer_id,kind,due_at,status,idempotency_key,created_at,whatsapp_route)
@@ -192,6 +194,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
         if(fixtureFollowupIds.length) await db`UPDATE course_bonus_followups SET status='cancelled'
           WHERE id=ANY(${fixtureFollowupIds}::uuid[]) AND status='pending'`;
       } finally {
+      vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED','false');
       vi.stubEnv('BOTPRESS_MANAGED_EGRESS_TOKEN', previousManagedToken);
       vi.stubEnv('BOTPRESS_MANAGED_EGRESS_BOT_ID', previousManagedBotId);
       }

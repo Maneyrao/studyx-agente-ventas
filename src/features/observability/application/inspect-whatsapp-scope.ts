@@ -1,6 +1,6 @@
 import type postgres from 'postgres';
 import {z} from 'zod';
-import {loadWhatsAppStabilizationScope} from '@/features/messaging/domain/whatsapp-stabilization-policy';
+import {loadWhatsAppStabilizationScope,matchesStabilizationParticipant} from '@/features/messaging/domain/whatsapp-stabilization-policy';
 const schema=z.object({workspaceId:z.string().uuid(),wabaId:z.string().regex(/^\d+$/u),phoneNumberId:z.string().regex(/^\d+$/u),
  revision:z.number().int().positive(),from:z.string().datetime({offset:true}),until:z.string().datetime({offset:true}),
  captureId:z.string().uuid().optional(),decisionId:z.string().uuid().optional(),expectedCount:z.number().int().min(0).max(100).optional()}).strict();
@@ -105,10 +105,10 @@ export async function inspectWhatsAppScope(db:postgres.Sql,raw:WhatsAppInspectio
   return {mode:'read_only',scope:{workspaceId:p.workspaceId,wabaId:p.wabaId,phoneNumberId:p.phoneNumberId,revision:p.revision},
     from:p.from,until:p.until,route:{owner:route.owner,revision:Number(route.revision),uncertain:route.uncertain},
     inbox,jobs,turns,delivery,partialDelivery,calls,materials,identities,crm,memory,
-    stabilization_opened_at:opening?.enabledAt??null,
+    stabilization_mode:opening?('mode' in opening?'public':'pilot'):'closed',stabilization_opened_at:opening?.enabledAt??null,
     recovery_dry_run:candidates.map(row=>({decision_id:row.decision_id,capture_id:row.capture_id,accepted:row.accepted,
       within_new_participant_scope:!!opening&&opening.workspaceId===p.workspaceId&&opening.wabaId===p.wabaId
-        &&opening.phoneNumberId===p.phoneNumberId&&opening.participantPhoneE164===row.phone
+        &&opening.phoneNumberId===p.phoneNumberId&&matchesStabilizationParticipant(opening,row.phone)
         &&new Date(row.created_at).getTime()>=Date.parse(opening.enabledAt)&&new Date(row.created_at).getTime()<=Date.now(),
       effect_capabilities_not_evaluated:true,
       action:'review_exact_identity_no_execution'}))};

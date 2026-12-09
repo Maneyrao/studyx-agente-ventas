@@ -13,6 +13,13 @@ describe('actual direct channel readiness',()=>{
   expect(inspectWhatsAppDirectEnvironment({...env,WHATSAPP_CLOUD_PHONE_NUMBER_ID:'203'}).ready).toBe(false);
   expect(inspectWhatsAppDirectEnvironment(env).checks.find(c=>c.name==='stabilization_scope')?.ready).toBe(false);
  });
+ it('distinguishes the public scope from a pilot and a future opening',()=>{
+  const opening={workspaceId:scope.workspaceId,wabaId:'101',phoneNumberId:'202',blocks:['commerce'],enabledAt:new Date(0).toISOString()};
+  const inspect=(patch:Record<string,string>)=>inspectWhatsAppDirectEnvironment({...env,STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON:JSON.stringify({...opening,...patch})});
+  expect(inspect({mode:'public'}).stabilizationMode).toBe('public');
+  expect(inspect({participantPhoneE164:'+15550000000'}).stabilizationMode).toBe('pilot');
+  expect(inspect({mode:'public',enabledAt:new Date(Date.now()+60000).toISOString()}).stabilizationMode).toBe('closed');
+ });
  it('reports names and codes without secret values',()=>{
   const report=inspectWhatsAppDirectEnvironment(env);
   expect(JSON.stringify(report.checks)).not.toMatch(/private-key|private-db|private-secret|private-token/);

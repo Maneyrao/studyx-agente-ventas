@@ -29,5 +29,5 @@ export function inspectWhatsAppDirectEnvironment(env:Readonly<Record<string,stri
  check('post_sale',false,env.POST_SALE_ENABLED==='true'&&central&&present(['POST_SALE_CAMPUS_URL','CENTRAL_CARGA_INITIAL_PASSWORD','POST_SALE_ADMIN_EMAIL']),'POST_SALE_CONFIGURATION_NOT_READY',env.POST_SALE_ENABLED==='true');
  check('sheets',false,present(['GOOGLE_SHEETS_CLIENT_EMAIL','GOOGLE_SHEETS_PRIVATE_KEY','GOOGLE_SHEETS_SPREADSHEET_ID','GOOGLE_SHEETS_TAB_NAME']),'SHEETS_CONFIGURATION_MISSING');
  check('memory_embeddings',false,present(['GEMINI_API_KEY']),'MEMORY_EMBEDDING_CONFIGURATION_MISSING');
- return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,scope,stabilizationBlocks:stabilization?.blocks??[]};
+ return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,scope,stabilizationMode:stabilization&&checks.some(c=>c.name==='stabilization_scope'&&c.ready)?('mode' in stabilization?'public':'pilot'):'closed',stabilizationBlocks:stabilization?.blocks??[]};
 }

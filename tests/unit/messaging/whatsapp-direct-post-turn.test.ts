@@ -19,6 +19,20 @@ function fixture(){
   return {db,tasks,schedule,flush,project,embed,deps:{db:db as unknown as DbClient,schedule,flush,project,embed}};
 }
 describe('scoped direct post-turn maintenance',()=>{
+  it('revalidates public projection permissions before the callback',async()=>{
+    const f=fixture();
+    vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED','true');
+    const grant=(allowedEffects:string[])=>vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON',JSON.stringify({...scope,mode:'public',allowedEffects}));
+    grant(['turn','projection','followup']);
+    vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON',JSON.stringify({...scope,mode:'public',enabledAt:new Date(Date.now()-60000).toISOString(),blocks:['post_turn']}));
+    await scheduleDirectPostTurnMaintenance(job,turn,f.deps);
+    expect(f.schedule).toHaveBeenCalledOnce();
+    grant(['turn','followup']);
+    await f.tasks[0]();
+    expect(f.flush).not.toHaveBeenCalled();
+    expect(f.project).not.toHaveBeenCalled();
+    expect(f.embed).not.toHaveBeenCalled();
+  });
   it('schedules derived work after the turn without waiting for provider acceptance or its own queues',async()=>{
     const f=fixture();await scheduleDirectPostTurnMaintenance(job,turn,f.deps);
     expect(f.schedule).toHaveBeenCalledOnce();expect(f.flush).not.toHaveBeenCalled();expect(f.project).not.toHaveBeenCalled();

@@ -20,6 +20,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
       ('public.claim_sheet_projection_rows(text,integer,integer,jsonb)'),
       ('public.claim_memory_embeddings(text,integer,integer,jsonb)'),
       ('studyx_private.whatsapp_defer_transient_media(uuid,text,text,bigint,jsonb)'),
+      ('studyx_private.whatsapp_public_media_policy(jsonb)'),
       ('studyx_private.whatsapp_continuation_touch(uuid,text,text,bigint,uuid)'),
       ('studyx_private.whatsapp_deferred_media_current(uuid,uuid,text,text,bigint,jsonb)')),
     columns(schema_name,table_name,column_name) AS (VALUES
@@ -59,5 +60,5 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
    add('direct_route',owner==='meta'&&(!expected||Number(expected)===revision),'DIRECT_ROUTE_OWNER_OR_REVISION_MISMATCH');
   }else add('direct_route',false,'CHANNEL_SCOPE_MISMATCH');
  }catch{add('direct_database',false,'DIRECT_DATABASE_UNAVAILABLE');}
- return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stabilization_blocks:configuration.stabilizationBlocks};
+ return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stabilization_mode:configuration.stabilizationMode,stabilization_blocks:configuration.stabilizationBlocks};
 }

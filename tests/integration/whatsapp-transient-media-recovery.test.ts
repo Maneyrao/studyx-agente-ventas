@@ -1,3 +1,4 @@
+import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import {randomInt,randomUUID} from 'node:crypto';
 import {afterAll,afterEach,describe,it,expect,vi} from 'vitest';
 import {openIndependentLocalTestDatabases} from '../helpers/db';
@@ -148,8 +149,10 @@ run('transient media followed by supported text',()=>{
      WHERE i.id=ANY(${[f.old,text]}::uuid[]) AND m.direction='inbound'`;
    expect(contents.map(row=>row.content)).toEqual(expect.arrayContaining(['Quiero consultar esto\n[imagen_no_interpretada]','Lo importante es el certificado']));
  });
- it('binds the earliest received supported successor while two consumers can still take another chat',async()=>{
-   const f=await fixture('audio',undefined,true);await f.drain();
+ it.each([false,true])('binds the earliest supported successor without crossing chats, public=%s',async publicLine=>{
+   const f=await fixture('audio',undefined,true);
+   if(publicLine) openPublicStabilizationFixture();
+   await f.drain();
    const first=await f.capture({type:'interactive',interactive:{type:'list_reply',list_reply:{id:'first',title:'Primera respuesta'}}},f.sender,new Date(Date.now()-86400000).toISOString());
    await f.capture({type:'text',text:{body:'Segunda respuesta'}});
    const other=await f.capture({type:'text',text:{body:'Quiero consultar un curso'}},'1513'+randomInt(10000000,99999999));
