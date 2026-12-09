@@ -215,5 +215,5 @@ it.each([
       call_offer_status: status, awaiting_reply: awaiting } });
   const capabilities = buildAgentAContextV1(current, null)!.capabilities;
   expect(capabilities.may_request_call_now).toBe(false);
-  if (permitted) expect(capabilities.call_execution.next_step).toBe('interpret_availability');
+  if (permitted) expect(capabilities.call_execution?.next_step).toBe('interpret_availability');
 });
