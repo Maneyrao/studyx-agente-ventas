@@ -178,7 +178,9 @@ async function markAwaitingCallAvailability(turnId: string) {
   `;
 }
 
-function commitPreparedAvailabilityCall(turnId: string, response = CONFIRMATION, revocation?: 'repair' | 'operational') {
+async function commitPreparedAvailabilityCall(turnId: string, response = CONFIRMATION, revocation?: 'repair' | 'operational' | 'ask') {
+  const [source] = await db!`SELECT content FROM messages WHERE id=${turnId}::uuid`;
+  const revoked = revocation === 'repair' || revocation === 'operational';
   return commitAgentDecision({
     turn_id: turnId,
     trace_id: randomUUID(),
@@ -187,15 +189,16 @@ function commitPreparedAvailabilityCall(turnId: string, response = CONFIRMATION,
     conversation_pipeline_v1: null,
     agent_turn_v2: {
       schema_version: 2,
-      ...(revocation ? { conversation_only: true } : {}),
+      ...(revoked ? { conversation_only: true } : {}),
       ...(revocation === 'operational' ? { operational_continuity: 'call_consent_revoked' } : {}),
       proposal: {
         schema_version: 1,
         move: {
-          schema_version: 1, move: revocation ? 'decline_call' : 'request_call', secondary_moves: [], vetoes: [], confidence: 1,
+          schema_version: 1, move: revoked ? 'decline_call' : 'request_call', secondary_moves: [], vetoes: [], confidence: 1,
         },
         response: { messages: [response], call_offer: null },
-        proposed_action: revocation ? { type: 'none' } : { type: 'request_call_now', reason: 'direct_request' },
+        proposed_action: revocation ? { type: 'none' } : { type: 'request_call_now', reason: 'direct_request',
+          availability: { kind: 'availability_reply', source_message_id: turnId, source_quote: source.content } },
         used_fact_ids: [], used_memory_ids: [], memory_candidates: [],
         profile_updates: [], profile_requests: [], repair_of: null,
       },
@@ -350,9 +353,18 @@ run('agent a call handoff — reservation', () => {
 
   it.each(['Sí, dale', 'sii dale'])('the Agent Turn availability path reserves once and points at the exact affirmative message: %s', async (text) => {
     const identity = newIdentity();
+    const request = await seedTurn(identity, 'Quiero una llamada');
+    const [batch] = await db!`UPDATE inbound_batches SET due_at=now()-interval '1 second'
+      WHERE id=(SELECT batch_id FROM messages WHERE id=${request}::uuid) RETURNING id`;
+    const [claim] = await db!`SELECT * FROM claim_inbound_batch(${batch.id}::uuid,'call-question',120000)`;
+    const question = await commitPreparedAvailabilityCall(request, '¿Podés atender ahora?', 'ask');
+    await db!`UPDATE outbound_deliveries SET state='submitted', submitted_at=clock_timestamp()
+      WHERE message_id=${question.outbound!.id}::uuid`;
+    await db!`UPDATE outbound_deliveries SET state='delivered', delivered_at=clock_timestamp()
+      WHERE message_id=${question.outbound!.id}::uuid`;
+    await db!`SELECT * FROM complete_inbound_batch(${batch.id}::uuid,${claim.claim_token}::uuid)`;
     const acceptanceTurn = await seedTurn(identity, text);
     await seedTurn(identity, 'gracias');
-    await markAwaitingCallAvailability(acceptanceTurn);
 
     const committed = await commitPreparedAvailabilityCall(acceptanceTurn);
     expect(committed.status).toBe('committed');

@@ -667,6 +667,7 @@ export const ClaimedTurnSchema = z.object({
   }).strict().optional(),
   contact_profile: ContactProfileContextV1Schema.nullable().optional(),
   payment_verification: z.object({
+    unpaid_link_for_call: z.literal(true).optional(),
     status: z.enum([
       'reserved', 'creating_checkout', 'creation_ambiguous', 'pending',
       'paid', 'failed', 'expired', 'refunded',

@@ -220,7 +220,7 @@ export function evaluateCallOfferTurnPolicyV1(input: {
   }
   if ((!completedHistoricalCall && context.commercial_state.stage === 'handoff')
       || context.commercial_state.stage === 'closed'
-      || context.commercial_state.stage === 'payment_link_sent'
+      || (context.commercial_state.stage === 'payment_link_sent' && !context.capabilities.may_offer_call)
       || context.commercial_state.payment_reported) {
     return { offer_required: false, offer_allowed: false, reason: 'HANDOFF_OR_CLOSED', customer_signal: customerSignal };
   }

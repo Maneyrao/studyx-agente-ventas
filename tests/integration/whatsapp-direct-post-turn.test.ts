@@ -1,3 +1,4 @@
+import { recoverWhatsAppLead } from '@/features/messaging/application/recover-whatsapp-lead';
 import { randomInt,randomUUID } from 'node:crypto';
 import { afterAll,afterEach,describe,expect,it,vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -16,7 +17,7 @@ import type { PostTurnMaintenanceScope } from '@/lib/services/post-turn-maintena
 const run=process.env.TEST_DATABASE_URL?describe:describe.skip;
 const db=process.env.TEST_DATABASE_URL?openLocalTestDatabase():null;
 afterAll(async()=>{await db?.end();await sql.end();});afterEach(()=>{vi.unstubAllEnvs();vi.unstubAllGlobals();});
-async function fixture(){
+async function fixture(burst=false){
   const slug='post-turn-'+randomUUID(),sender='1512'+randomInt(100000000,999999999),enabledAt=new Date(Date.now()-1000).toISOString();
   const [workspace]=await db!`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Post-turn fixture') RETURNING id`;
   const scope={workspaceId:String(workspace.id),wabaId:'123456789',phoneNumberId:'234567890'};
@@ -33,6 +34,11 @@ async function fixture(){
     return {...await ingestDirectWhatsAppCapture(String(row.id),scope,1),captureId:String(row.id)};
   }
   const source=await capture({source_url:'https://example.test/ad?utm_campaign=Equipo%20Norte&utm_content=video-1',source_id:'ad-1',ctwa_clid:'click-first'});
+  if (burst) {
+    const second=await capture();
+    expect(second.batchId).toBe(source.batchId);
+    expect(second.turnId).not.toBe(source.turnId);
+  }
   const [contact]=await db!`SELECT contact_id FROM conversations WHERE id=${source.conversationId}::uuid`;
   const traceId=randomUUID();
   const committed=await commitAgentDecision({turn_id:source.turnId,trace_id:traceId,supports_multi_outbound:true,supports_send_fencing:true,
@@ -44,6 +50,46 @@ async function fixture(){
   return {scope,queueScope,job,source,traceId,committed,capture,contactId:String(contact.contact_id),sender};
 }
 run('direct post-turn scoped maintenance and attribution',()=>{
+  it('uses the signed turn when two conversations share one Meta identity',async()=>{
+    const f=await fixture();
+    await db!`INSERT INTO conversations(contact_id,channel,channel_thread_id,status)
+      SELECT contact_id,channel,channel_thread_id,'closed' FROM conversations WHERE id=${f.source.conversationId}`;
+    const key=leadProjectionKey(f.scope.workspaceId,f.contactId);
+    const [before]=await db!`SELECT source_key FROM sheet_projection_rows WHERE projection_key=${key}`;
+    expect(before.source_key).toBe('agent-a-turn:'+f.source.turnId);
+    const updateRow=vi.fn().mockResolvedValue(undefined);
+    expect(await flushSheetProjections({worker_id:'two-chats',scope:f.queueScope,limit:1},{sql:db!,provider:{updateRow}}))
+      .toMatchObject({completed:1});
+    expect(updateRow).toHaveBeenCalledOnce();
+  });
+
+  it.each([false,true])('previews one held row, rechecks permissions and queues once (burst %s)',async burst=>{
+    const f=await fixture(burst);
+    const key=leadProjectionKey(f.scope.workspaceId,f.contactId);
+    await db!`UPDATE sheet_projection_rows SET source_key=NULL,pilot_quarantined_at=now(),
+      pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE projection_key=${key}`;
+    const recover=(apply?:string)=>recoverWhatsAppLead(db!,'+'+f.sender,apply);
+    vi.stubEnv('GOOGLE_SHEETS_TAB_NAME','Another tab');
+    await expect(recover()).rejects.toThrow('CRM_EXACT_TARGET_REQUIRED');
+    vi.stubEnv('GOOGLE_SHEETS_TAB_NAME','Leads');
+    await db!`UPDATE sheet_projection_rows SET lease_until=now()+interval '1 minute' WHERE projection_key=${key}`;
+    await expect(recover()).rejects.toThrow('CRM_EXACT_TARGET_REQUIRED');
+    await db!`UPDATE sheet_projection_rows SET lease_until=NULL WHERE projection_key=${key}`;
+    const preview=await recover();
+    expect(preview.mode).toBe('preview');
+    await expect(recoverWhatsAppLead(db!,'+14155550198')).rejects.toThrow('CRM_EXACT_TARGET_REQUIRED');
+    stubWhatsAppPilotFixture(f.scope,'+'+f.sender,['turn','message']);
+    await expect(recover(preview.fingerprint)).rejects.toThrow('CRM_SCOPE_DENIED');
+    stubWhatsAppPilotFixture(f.scope,'+'+f.sender,['turn','message','projection']);
+    await db!`UPDATE sheet_projection_rows SET updated_at=now() WHERE projection_key=${key}`;
+    await expect(recover(preview.fingerprint)).rejects.toThrow('CRM_PREVIEW_CHANGED');
+    expect((await db!`SELECT pilot_quarantine_reason FROM sheet_projection_rows WHERE projection_key=${key}`)[0].pilot_quarantine_reason).toBe('PILOT_SCOPE_DENIED');
+    const fresh=await recover();
+    expect(await recover(fresh.fingerprint)).toEqual({mode:'queued'});
+    await expect(recover(fresh.fingerprint)).rejects.toThrow('CRM_EXACT_TARGET_REQUIRED');
+    expect((await db!`SELECT state,source_key,pilot_quarantined_at FROM sheet_projection_rows WHERE projection_key=${key}`)[0])
+      .toMatchObject({state:'pending',source_key:'agent-a-turn:'+f.source.turnId,pilot_quarantined_at:null});
+  });
   it('preserves first/last attribution and writes the same scoped CRM row with a simulated provider',async()=>{
     const f=await fixture();await f.capture({source_url:'https://example.test/return?utm_campaign=Retorno&utm_content=video-2',source_id:'ad-2',ctwa_clid:'click-last'});
     const [membership]=await db!`SELECT metadata->'attribution' AS attribution FROM workspace_contacts WHERE workspace_id=${f.scope.workspaceId}::uuid AND contact_id=${f.contactId}::uuid`;

@@ -195,6 +195,11 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       return { batchId: persisted.batch_id };
     },
     async claim(job, batchId, onClaimed) {
+      const { loadWhatsAppStabilizationScope } = await import('../domain/whatsapp-stabilization-policy');
+      if (loadWhatsAppStabilizationScope()?.blocks.includes('calls')) {
+        const { retireUnattemptedCallOnInbound } = await import('./whatsapp-direct-call-dispatch');
+        await retireUnattemptedCallOnInbound({scope:job.scope,revision:job.expectedRevision},job.captureId,batchId,sql);
+      }
       const { claimConfiguredBatch } = await import('@/features/orchestration/application/claim-configured-batch');
       return claimConfiguredBatch({ batch_id: batchId, trace_id: job.captureId, claimed_by: `whatsapp-direct:${job.token}` }, onClaimed);
     },

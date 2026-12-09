@@ -297,6 +297,7 @@ export const AgentAContextV1Schema = z.object({
     awaiting_reply: z.enum(['none', 'area_choice', 'course_choice', 'call_or_chat', 'payment_plan', 'payment_confirmation', 'contact_details']),
     payment_reported: z.boolean(),
     payment_verification: z.object({
+      unpaid_link_for_call: z.literal(true).optional(),
       status: z.enum([
         'reserved', 'creating_checkout', 'creation_ambiguous', 'pending',
         'paid', 'failed', 'expired', 'refunded',
@@ -466,7 +467,7 @@ export const AgentAContextV1Schema = z.object({
       reason: z.enum(['missing', 'written_whatsapp_confirmation_required']),
     }).strict()).optional(),
     call_execution: z.object({
-      next_step: z.enum(['none', 'collect_contact_details', 'confirm_availability', 'dispatch_authorized']),
+      next_step: z.enum(['none', 'collect_contact_details', 'confirm_availability', 'interpret_availability', 'interpret_immediate', 'dispatch_authorized']),
       request_call_now_authorized: z.boolean(),
     }).strict().optional(),
     /** Payment-link requirements still missing, with the full canonical options (owner 2026-11-18). */
@@ -487,6 +488,7 @@ export const AgentAProposedActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
   z.object({
     type: z.literal('request_call_now'),
+    availability: z.object({kind:z.enum(['immediate_request','availability_reply']).optional(),source_message_id:z.string().uuid(),source_quote:z.string().trim().min(1).max(4096)}).strict().optional(),
     reason: z.enum(['direct_request', 'accepted_offer']),
   }).strict(),
   z.object({
@@ -569,6 +571,7 @@ export const AgentATurnProposalV1Schema = z.object({
     call_offer: CallOfferMessageSchema.nullable().optional(),
   }).strict(),
   proposed_action: AgentAProposedActionSchema,
+  preserved_call_id: z.string().uuid().nullable().optional(),
   call_destination: CallDestinationV1Schema.nullable().optional(),
   chat_followup: ChatFollowupProposalSchema.nullable().optional(),
   // Legacy wire omission stays empty; roles are never inferred from prose or actions.

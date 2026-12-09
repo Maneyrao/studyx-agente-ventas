@@ -286,7 +286,8 @@ describe('one portable Agent A motor', () => {
         } else if (kind === 'alternate_call_destination') {
           current.content = 'Llámame ahora al +5491169004498'; value.move.move = 'request_call';
           value.call_destination = { phone_e164: '+5491169004498', source_message_id: current.id, source_quote: current.content };
-          value.proposed_action = { type: 'request_call_now', reason: 'direct_request' };
+          value.proposed_action = { type: 'request_call_now', reason: 'direct_request',
+            availability: { kind: 'immediate_request', source_message_id: current.id, source_quote: current.content } };
           value.response.messages = ['Te llamo ahora a ese número.'];
         } else {
           f.ports.commitDecisionUnobserved.execute = vi.fn<AgentATurnPorts['commitDecisionUnobserved']['execute']>(async ({ input }) => {

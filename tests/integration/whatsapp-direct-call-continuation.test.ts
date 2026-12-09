@@ -1,3 +1,4 @@
+import { retireUnattemptedCallOnInbound } from '@/features/messaging/application/whatsapp-direct-call-dispatch';
 import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID, randomInt } from 'node:crypto';
@@ -49,7 +50,7 @@ run('direct call continuation through the receipt handler', () => {
     await new PostgresWhatsAppRouteStore(db).create({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, 'meta');
   });
   afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
-  it('reserves an immediate call through ingress and decision commit after así es', async () => {
+  it.each(['Llamame ahora por favor','Marcame ya mismo que estoy libre','Llamame ahora','Así es','puedo','si obvio','gracias','sin entrega','vencida','fuente ajena'])('reserves an immediate call after a delivered availability question: %s', async reply => {
     const sender = `1512${randomInt(10000000, 99999999)}`;
     const scope = { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId };
     stubWhatsAppPilotFixture(scope,'+'+sender,['turn','message','call','followup']);
@@ -60,7 +61,8 @@ run('direct call continuation through the receipt handler', () => {
       const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;
       return ingestDirectWhatsAppCapture(capture.id,scope,1);
     };
-    const intake = await captureText('Quiero hablar. Soy Ana Pérez, mi correo es ana@example.test');
+    const afterLink = reply==='Llamame ahora por favor';
+    const intake = await captureText(afterLink ? 'Me sigue pareciendo caro. Soy Ana Pérez, mi correo es ana@example.test' : 'Quiero hablar. Soy Ana Pérez, mi correo es ana@example.test');
     const [member] = await db`SELECT contact_id,batch_id FROM messages WHERE id=${intake.turnId}::uuid`;
     await db`UPDATE inbound_batches SET due_at=now()-interval '1 second' WHERE id=${member.batch_id}::uuid`;
     const [claim] = await db`SELECT * FROM claim_inbound_batch(${member.batch_id}::uuid,'availability-fixture',120000)`;
@@ -71,28 +73,92 @@ run('direct call continuation through the receipt handler', () => {
         { field:'apellido',value:'Pérez',operation:'set',source_message_id:intake.turnId,source_quote:'Pérez' },
         { field:'correo',value:'ana@example.test',operation:'set',source_message_id:intake.turnId,source_quote:'ana@example.test' },
       ] }));
-    const commit = async (turnId: string, dispatch: boolean) => commitAgentDecision({ turn_id:turnId,trace_id:randomUUID(),
+    if (afterLink) {
+      await db`INSERT INTO conversation_sales_context_states_v1
+        (workspace_id,conversation_id,contact_id,selected_offering_code,selected_payment_plan,stage)
+        VALUES (${workspaceId},${intake.conversationId},${member.contact_id},'ingles_1','monthly_12','payment_link_sent')
+        ON CONFLICT(workspace_id,conversation_id) DO UPDATE SET selected_offering_code='ingles_1',
+          selected_payment_plan='monthly_12',stage='payment_link_sent'`;
+      await db`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,
+        environment,checkout_mode,idempotency_key,plan_code,source_conversation_id,checkout_url)
+        SELECT workspace_id,${member.contact_id},id,30,'USD','reserved','stripe','test','subscription',
+          ${randomUUID()},'monthly_12',${intake.conversationId},'https://example.test/12' FROM offerings
+          WHERE workspace_id=${workspaceId} AND code='ingles_1'`;
+    }
+    const direct = afterLink || reply === 'Marcame ya mismo que estoy libre';
+    let earlier: string | undefined;
+    const firstTrace = randomUUID(), secondTrace = randomUUID();
+    const commit = async (turnId: string, dispatch: boolean) => commitAgentDecision({ turn_id:turnId,trace_id:dispatch ? secondTrace : firstTrace,
       supports_multi_outbound:true,supports_send_fencing:true,transport_ownership:{scope,revision:1},
       agent_turn_v2:{ schema_version:2,proposal:{ schema_version:1,
-        move:{schema_version:1,move:'request_call',secondary_moves:[],vetoes:[],confidence:1},
-        response:{messages:[dispatch ? 'Te llamamos ahora.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
-        proposed_action: dispatch ? {type:'request_call_now',reason:'direct_request'} : {type:'none'},
+        move:{schema_version:1,move:afterLink && !dispatch ? 'price_objection' : direct && !dispatch ? 'provide_contact_details' : 'request_call',secondary_moves:[],vetoes:[],confidence:1},
+        response:afterLink && !dispatch ? {messages:['Si querés, te llamo y lo vemos juntos.'],call_offer:'Si querés, te llamo y lo vemos juntos.'} : {messages:[dispatch ? 'Te llamamos ahora.' : direct ? 'Gracias por los datos.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
+        proposed_action: dispatch ? {type:'request_call_now',reason:'direct_request', availability:{kind:direct || reply==='Llamame ahora' ? 'immediate_request' : 'availability_reply',source_message_id:earlier ?? turnId,source_quote:earlier || ['sin entrega','vencida'].includes(reply) ? 'si obvio' : reply}} : {type:'none'},
         used_fact_ids:[],used_memory_ids:[],memory_candidates:[],profile_updates:[],profile_requests:[],repair_of:null,
       } },
       decision:{schema_version:4,intent:'commercial',kind:'reply',response:'Puedes atender si te llamamos ahora?',response_type:'commercial_reply',
         business_action:null,memory_candidates:[],missing_information:[],next_state:'waiting_user',reason_code:'INFORMATION',confidence:1,retrieval_used:null},
       model:{provider:'deepseek-direct',model:'fixture',prompt_version:'fixture'},
     });
-    await commit(intake.turnId,false);
+    const committed=await commit(intake.turnId,false);
+    voice.placeCall.mockReset().mockResolvedValue({providerCallId:'fixture-'+randomUUID(),acceptedAt:new Date().toISOString()});
+    vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope, participantPhoneE164:'+'+sender,
+      enabledAt:new Date(Date.now()-60000).toISOString(),blocks:['calls'] }));
+    const deliver = async (committed:Awaited<ReturnType<typeof commit>>,traceId:string) => {
+      const outboundProviderId = `wamid.ack.${randomUUID()}`;
+      const channel: WhatsAppMediaChannel = { provider: 'whatsapp_cloud', channel: 'whatsapp', integrationId: `${scope.wabaId}:${scope.phoneNumberId}`,
+        maxTextLength: 4096, sendText: vi.fn().mockResolvedValueOnce({ providerMessageId: outboundProviderId, acceptedAt: new Date().toISOString() }),
+        sendImage: vi.fn(), sendDocument: vi.fn(), signalTyping: vi.fn() };
+      await sendAuthorizedWhatsAppParts({ scope, revision: 1, traceId,
+        parts: (committed.outbounds ?? []).map(part => ({ id: part.id, attempt: part.delivery_attempt })) }, { db, channel });
+      await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'status',
+        message_id: outboundProviderId, status: 'delivered', occurred_at: new Date().toISOString(), payload: { id: outboundProviderId, status: 'delivered', recipient_id: sender } }], db);
+      const [receipt] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${outboundProviderId} AND status='delivered'`;
+      await processStatus({captureId:receipt.id,scope,expectedRevision:1,kind:'status',token:randomUUID(),
+        attempts:1,decisionId:null,deadlineAt:Date.now()+45000});
+    };
+    if(reply!=='sin entrega') await deliver(committed,firstTrace);
+    if(afterLink){
+      const [state]=await db`SELECT stage,selected_offering_code,selected_payment_plan,call_offer_count,awaiting_reply
+        FROM conversation_sales_context_states_v1 WHERE conversation_id=${intake.conversationId}`;
+      expect(state).toMatchObject({stage:'payment_link_sent',selected_offering_code:'ingles_1',
+        selected_payment_plan:'monthly_12',call_offer_count:1,awaiting_reply:'call_or_chat'});
+      expect(voice.placeCall).not.toHaveBeenCalled();
+    }
+    if(reply==='vencida' || reply==='Llamame ahora') await db`UPDATE agent_decisions SET created_at=now()-interval '16 minutes' WHERE turn_id=${intake.turnId}::uuid`;
     await db`SELECT * FROM complete_inbound_batch(${member.batch_id}::uuid,${claim.claim_token}::uuid)`;
-    const confirmation = await captureText('Así es');
+    if(reply==='puedo') await captureText('si obvio');
+    if(reply==='gracias') earlier=(await captureText('si obvio')).turnId;
+    if(reply==='fuente ajena') earlier=intake.turnId;
+    const reject=['sin entrega','vencida','fuente ajena'].includes(reply);
+    const confirmation = await captureText(reject ? 'si obvio' : reply);
+    if(reject){
+      await expect(commit(confirmation.turnId,true)).rejects.toThrow('ACTION_NOT_AUTHORIZED');
+      expect(await db`SELECT id FROM call_sessions WHERE contact_id=${member.contact_id}::uuid`).toHaveLength(0);
+      expect(voice.placeCall).not.toHaveBeenCalled();
+      return;
+    }
     const result = await commit(confirmation.turnId,true);
     expect(result.call_request?.call_id).toBeTruthy();
     const [reserved] = await db`SELECT status,source_turn_id,consent_source_message_id FROM call_sessions WHERE id=${result.call_request!.call_id}::uuid`;
-    expect(reserved).toMatchObject({status:'requested',source_turn_id:confirmation.turnId,consent_source_message_id:confirmation.turnId});
+    expect(reserved).toMatchObject({status:'requested',source_turn_id:confirmation.turnId,consent_source_message_id:earlier ?? confirmation.turnId});
     expect(voice.placeCall).not.toHaveBeenCalled();
+    if(reply==='si obvio'){
+      await db`UPDATE call_sessions SET requested_at=now()-interval '1 day' WHERE id=${result.call_request!.call_id}::uuid`;
+      const next=await captureText('Hola de nuevo');
+      const [fresh]=await db`SELECT i.id,i.direct_batch_id FROM studyx_private.whatsapp_webhook_inbox i
+        JOIN messages m ON m.batch_id=i.direct_batch_id WHERE m.id=${next.turnId}::uuid ORDER BY i.received_at DESC LIMIT 1`;
+      const retire=(revision:number)=>retireUnattemptedCallOnInbound({scope,revision},fresh.id,fresh.direct_batch_id,db);
+      expect(await retire(2)).toBe(0);
+      expect(await retire(1)).toBe(1);
+      expect(await retire(1)).toBe(0);
+      expect(voice.placeCall).not.toHaveBeenCalled();
+    } else {
+      await deliver(result,secondTrace);
+      expect(voice.placeCall).toHaveBeenCalledTimes(1);
+    }
   });
-  it.each(['public','allowed','read','revision','destination','revoked','expired','historical','oki_pending','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken','no_ack_sent','no_ack_failed','historical_no_ack','uncertain_no_ack','backdated_decline_pending'] as const)('resumes exact acknowledged reservation: %s', async variant => {
+  it.each(['public','allowed','read','revision','destination','revoked','expired','historical','oki_pending','waiting_natural','wrong_call','oki_classified','negative','destination_change','partial','trace','late_oki','late_revoked','late_destination','late_expired','acceptance_crash','provider_rejected','lease_taken','no_ack_sent','no_ack_failed','historical_no_ack','uncertain_no_ack','backdated_decline_pending'] as const)('resumes exact acknowledged reservation: %s', async variant => {
     const mode = variant === 'public' ? 'allowed' : variant;
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
@@ -148,10 +214,10 @@ run('direct call continuation through the receipt handler', () => {
     if (mode === 'expired' || mode.includes('no_ack')) await db`UPDATE call_sessions SET requested_at=now()-interval '4 minutes' WHERE id=${callId}::uuid`;
     if (mode === 'historical') vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope,
       participantPhoneE164: '+'+sender, enabledAt: new Date(Date.now()+60000).toISOString(), blocks: ['calls'] }));
-    if (['oki_pending','oki_classified','negative','destination_change','backdated_decline_pending'].includes(mode)) {
+    if (['oki_pending','waiting_natural','wrong_call','oki_classified','negative','destination_change','backdated_decline_pending'].includes(mode)) {
       await db`UPDATE inbound_batches SET state='completed',completed_at=now() WHERE id=(SELECT batch_id FROM messages WHERE id=${origin.turnId}::uuid)`;
       const laterId = 'wamid.'+randomUUID();
-      const text = ['negative','backdated_decline_pending'].includes(mode) ? 'Ahora no puedo' : mode === 'destination_change' ? 'Llámame al +15125550199' : 'oki';
+      const text = ['waiting_natural','wrong_call'].includes(mode) ? 'Acá estoy esperando' : ['negative','backdated_decline_pending'].includes(mode) ? 'Ahora no puedo' : mode === 'destination_change' ? 'Llámame al +15125550199' : 'oki';
       await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'message',
         message_id: laterId, status: '', occurred_at: new Date(Date.now()-(mode==='backdated_decline_pending'?86400000:0)).toISOString(), payload: { message: { id: laterId, from: sender, type: 'text', text: { body: text } } } }], db);
       if (!['oki_pending','backdated_decline_pending'].includes(mode)) {
@@ -160,6 +226,7 @@ run('direct call continuation through the receipt handler', () => {
         await commitAgentDecision({ turn_id: later.turnId, trace_id: randomUUID(), supports_multi_outbound: true,
           supports_send_fencing: true, transport_ownership: { scope, revision: 1 },
           agent_turn_v2: { schema_version: 2, proposal: { schema_version: 1,
+            preserved_call_id: mode === 'wrong_call' ? randomUUID() : ['waiting_natural','oki_classified'].includes(mode) ? callId : null,
             move: { schema_version: 1, move: mode === 'negative' ? 'decline_call' : 'unknown', secondary_moves: [], vetoes: [], confidence: 1 },
             response: { messages: ['De acuerdo.'], call_offer: null }, proposed_action: { type: 'none' }, course_mentions: [],
             used_fact_ids: [], used_memory_ids: [], memory_candidates: [], profile_updates: [], profile_requests: [], repair_of: null } },
@@ -195,9 +262,9 @@ run('direct call continuation through the receipt handler', () => {
     const firstStatus=await processStatus(job);
     if(mode==='backdated_decline_pending')expect(voice.placeCall).not.toHaveBeenCalled();
     expect(firstStatus).toMatchObject({ outcome: ['oki_pending','late_oki','acceptance_crash','lease_taken','backdated_decline_pending'].includes(mode) ? 'waiting' : 'done' });
-    expect(voice.placeCall).toHaveBeenCalledTimes(['allowed','read','oki_classified','acceptance_crash','provider_rejected'].includes(mode) ? 1 : 0);
+    expect(voice.placeCall).toHaveBeenCalledTimes(['allowed','read','waiting_natural','oki_classified','acceptance_crash','provider_rejected'].includes(mode) ? 1 : 0);
     expect(await processStatus(job)).toMatchObject({ outcome: ['oki_pending','late_oki','lease_taken','backdated_decline_pending'].includes(mode) ? 'waiting' : 'done' });
-    expect(voice.placeCall).toHaveBeenCalledTimes(['allowed','read','oki_classified','acceptance_crash','provider_rejected'].includes(mode) ? 1 : 0);
+    expect(voice.placeCall).toHaveBeenCalledTimes(['allowed','read','waiting_natural','oki_classified','acceptance_crash','provider_rejected'].includes(mode) ? 1 : 0);
     barrier.mockRestore();
     attach.mockRestore();
     if (mode === 'lease_taken') expect((await db`SELECT status,dispatch_lease_owner FROM call_sessions WHERE id=${callId}::uuid`)[0]).toMatchObject({ status: 'dispatching', dispatch_lease_owner: 'other-worker' });

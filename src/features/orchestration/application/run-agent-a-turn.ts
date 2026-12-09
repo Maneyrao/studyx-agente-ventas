@@ -1,3 +1,4 @@
+import { interpretsCall } from '../../../shared/conversation/call-availability'
 import { claimsUnverifiedCallProgressV1 } from '../../../shared/conversation/call-progress-claim'
 import { createTurnEvidenceJournal, isTurnEvidencePersistenceError } from '../../../../botpress-agent/src/lib/observability/turn-evidence'
 import { commitDecisionWithRejectionReceiptV1, backendDecisionRejectionReason, backendDecisionRejectionSubjects, backendDecisionRejectionSentences } from '../../../../botpress-agent/src/lib/delivery/commit-decision-receipt'
@@ -381,7 +382,7 @@ function backendCommitTurnRejectionV1(input: {
   }
   if ((input.context.catalog.test_payment_options?.length ?? 0) > 0) actions.push('send_test_payment_link')
   if (sendableProgramCodesV1(input.context).length > 0) actions.push('send_course_program')
-  if (input.context.capabilities.may_request_call_now) actions.push('request_call_now')
+  if (input.context.capabilities.may_request_call_now || interpretsCall(input.context.capabilities.call_execution?.next_step)) actions.push('request_call_now')
   const ladderPending = detailedSubjects.includes('direct_bonus:ladder_step_pending')
   const rejectedActions = new Set(mapped.flatMap((reason) => (
     reason.code === 'ACTION_NOT_AUTHORIZED' ? [reason.subject] : []
@@ -616,7 +617,6 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
       accountAgentAProviderRequest()
     }
     let agentAContinuationFailure: unknown = null
-    let agentAProviderFailureObserved = false
     let callOfferAudit: {
       readonly call_offer_count_before: 0 | 1 | 2
       readonly call_offer_count_after: 0 | 1 | 2
@@ -647,15 +647,9 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     })
     const deterministicCallHandoff = commercialRoute.kind === 'deterministic'
       && commercialRoute.origin === 'call_handoff'
-    const deterministicDirectCallHandoff = deterministicCallHandoff
-      && owned.deterministic_route === 'call_direct_request'
     const brainEligible = conversationalBaseEligible
       && (brainAuthoritative || brainShadow)
       && (owned.deterministic_route === null || brainAuthoritative)
-      // An explicit direct call request is already fully authorized by the
-      // claimed backend snapshot and is revalidated again on commit. Keep it
-      // authorized independently from model availability. Agent A authors
-      // the normal confirmation; outage recovery below preserves the effect.
       && !(deterministicCallHandoff && !brainAuthoritative)
       && agentABrainContext !== null
 
@@ -673,11 +667,8 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
       }
     }
 
-    const assertCallNarrative = (proposal: AgentATurnProposalV1, effectsAllowed = true) => {
-      if (deterministicDirectCallHandoff && effectsAllowed
-        && proposal.proposed_action.type !== 'request_call_now') {
-        throw new Error('PLANNERLESS_PROPOSAL_REJECTED:ACTION_NOT_AUTHORIZED:request_call_now')
-      }
+    let generatedCallEvidence = false
+    const assertCallNarrative = (proposal: AgentATurnProposalV1) => {
       if (claimsUnverifiedCallProgressV1([
         ...proposal.response.messages, proposal.response.call_offer ?? '',
       ].join('\n'), agentABrainContext?.commercial_state.active_call?.status)) {
@@ -860,6 +851,8 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         if (plannerlessV2Enabled) customerCallInterpretation ??= generated.proposal.move
         precommitModelAuthoredCandidates.push(generated)
         await persistProfileProposal(generated.proposal)
+        generatedCallEvidence = generated.proposal.proposed_action.type === 'request_call_now'
+          && !!generated.proposal.proposed_action.availability
         assertCallNarrative(generated.proposal)
         timings.agent_a_brain_ms = Date.now() - brainStartedAt
         safeLog('studyx.turn.agent_a_brain_generation', {
@@ -1268,13 +1261,10 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
               try {
                 const profileRejection = plannerlessActionFeedbackV1({ failure_code: failureCode,
                   context: agentABrainContext, rejection_id: randomUUID() })
-                // This local repair did not revoke the claim's independent
-                // call authorization. Keep it available to the authored repair;
-                // the commit still reloads consent under the backend boundary.
-                if (deterministicDirectCallHandoff && agentABrainContext.capabilities.may_request_call_now) {
-                  profileRejection.authorized_alternatives.actions = [
-                    ...new Set([...profileRejection.authorized_alternatives.actions, 'request_call_now']),
-                  ]
+                // A wording repair can retain Emma's original action. Never create a call on repair.
+                if (generatedCallEvidence && profileRejection.rejections.every(r =>
+                  r.code === 'UNSUPPORTED_OPERATIONAL_CLAIM' && r.subject === 'call_in_progress')) {
+                  profileRejection.authorized_alternatives.actions.push('request_call_now')
                 }
                 latestRejection = profileRejection
                 const profileEffectsAllowed = profileRejection.authorized_alternatives.actions
@@ -1293,7 +1283,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
                   }), { maxAttempts: 1 })
                 precommitModelAuthoredCandidates.push(continuation)
                 await persistProfileProposal(continuation.proposal, profileRejection)
-                assertCallNarrative(continuation.proposal, profileEffectsAllowed)
+                assertCallNarrative(continuation.proposal)
                 agentTurnV2Commit = {
                   schema_version: 2,
                   proposal: continuation.proposal,
@@ -1320,7 +1310,6 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
                   failure_codes: [...new Set([...turnDiagnostics.failure_codes,
                     ...attemptFailureDiagnosticCodes(continuationFailure)])].slice(0, 8) }
                 if (isAgentAProviderFailure(continuationFailure)) {
-                  agentAProviderFailureObserved = true
                   pipelineFailureDecision = suppress('AGENT_A_CONTINUATION_REJECTED')
                 }
               }
@@ -1339,6 +1328,8 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
                     ...candidateProposal.response.messages,
                     candidateProposal.response.call_offer ?? '',
                   ]
+                  if (claimsUnverifiedCallProgressV1(candidateCopy.join('\n'), agentABrainContext.commercial_state.active_call?.status)
+                    || candidateCopy.some(message => claimsImmediateCallDispatchV1(message, agentABrainContext.commercial_state.active_call?.status))) continue
                   if (mentionsProposedBonusOfferingV1({
                     proposal: candidateProposal,
                     messages: candidateCopy,
@@ -1405,7 +1396,6 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
               })
             }
           } else {
-            agentAProviderFailureObserved = true
             // Owner P0 (2026-11-03): a provider outage answers from canonical
             // facts (price, plans, catalog), never with the generic clarification.
             // Owner D2 (2026-11-18): when the turn was a payment-link request that still lacks level
@@ -1422,7 +1412,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     }
 
     const deterministicPipelineMove = conversationalBaseEligible
-      && (legacyPipelineEligible || brainAuthoritative)
+      && legacyPipelineEligible && !brainAuthoritative
       && !deterministicCallHandoff
       && (owned.deterministic_route === 'call_direct_request'
         || owned.deterministic_route === 'call_accepted_offer')
@@ -1567,67 +1557,6 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
       }
     }
 
-    // A plain direct request with complete call data still needs the separate
-    // availability checkpoint. Normally Agent A authors that question. If the
-    // provider is unavailable, preserve the exact same state transition and
-    // ask the bounded question instead of losing the request or dispatching a
-    // call without the customer's current availability.
-    const needsCallAvailabilityCheckpoint = owned.deterministic_route === 'call_direct_request'
-      && agentABrainContext?.capabilities.call_execution?.next_step === 'confirm_availability'
-    if (needsCallAvailabilityCheckpoint
-      && !brainShadow
-      && agentAProviderFailureObserved
-      && agentTurnV2Commit === null
-      && pipelineCommit === null
-      && pipelineFailureDecision !== null) {
-      agentTurnV2Commit = {
-        schema_version: 2,
-        proposal: {
-          schema_version: 1,
-          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
-          response: { messages: ['Perfecto. Puedes atender la llamada ahora?'], call_offer: null },
-          proposed_action: { type: 'none' },
-          course_mentions: [],
-          used_fact_ids: [], used_memory_ids: [], memory_candidates: [],
-          profile_updates: [], profile_requests: [], repair_of: null,
-        },
-      }
-      pipelineCommit = null
-      pipelineFailureDecision = null
-      pipelineMemoryCandidates = []
-      pipelineDecisionProvider = 'botpress'
-      pipelineDecisionModel = 'policy:call-availability-continuity'
-      pipelinePromptVersion = AGENT_A_BRAIN_PROMPT_VERSION
-    }
-
-    // P:212/236: Agent A writes the normal confirmation. If generation or
-    // repair is unavailable, retain only the already authorized request and a
-    // minimal receipt. Even direct requests cross backend consent revalidation.
-    if (deterministicDirectCallHandoff && !brainShadow
-      && agentTurnV2Commit?.proposal.proposed_action.type !== 'request_call_now') {
-      agentTurnV2Commit = {
-        schema_version: 2,
-        proposal: {
-          schema_version: 1,
-          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
-          response: { messages: [owned.conversation_state_v1?.call_preference === 'call'
-            && owned.conversation_state_v1.call_offer_status === 'accepted'
-            && owned.conversation_state_v1.awaiting_reply === 'call_or_chat'
-            ? 'Perfecto, te llamo ahora.' : 'Dale, te llamo ahora.'], call_offer: null },
-          proposed_action: { type: 'request_call_now', reason: 'direct_request' },
-          course_mentions: [],
-          used_fact_ids: [], used_memory_ids: [], memory_candidates: [],
-          profile_updates: [], profile_requests: [], repair_of: null,
-        },
-      }
-      pipelineCommit = null
-      pipelineFailureDecision = null
-      pipelineMemoryCandidates = []
-      pipelineDecisionProvider = 'botpress'
-      pipelineDecisionModel = 'policy:call-request-received-continuity'
-      pipelinePromptVersion = AGENT_A_BRAIN_PROMPT_VERSION
-    }
-
     // ---- Pasos 7-9: generar y validar localmente -------------------------
     // The claim already carries the one coherent business snapshot. The
     // standalone catalog action remains available to non-turn callers, but a
@@ -1644,6 +1573,10 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     } else if (pipelineFailureDecision) {
       decision = pipelineFailureDecision
       decisionModel = 'policy:conversation-pipeline-v1-unavailable'
+    } else if (brainAuthoritative && deterministicCallHandoff && commercialRoute.kind === 'deterministic'
+      && commercialRoute.decision.business_action?.type === 'request_call_now') {
+      decision = suppress('AGENT_A_CALL_DECISION_REQUIRED')
+      decisionModel = 'policy:call-decision-required'
     } else if (commercialRoute.kind !== 'model_required') {
       decision = commercialRoute.decision
       decisionModel = commercialRoute.model

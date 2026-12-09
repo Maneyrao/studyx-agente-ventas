@@ -180,7 +180,7 @@ export interface AgentAContextV1 {
       readonly reason: 'missing' | 'written_whatsapp_confirmation_required';
     }>;
     readonly call_execution?: {
-      readonly next_step: 'none' | 'collect_contact_details' | 'confirm_availability' | 'dispatch_authorized';
+      readonly next_step: 'none' | 'collect_contact_details' | 'confirm_availability' | 'interpret_availability' | 'interpret_immediate' | 'dispatch_authorized';
       readonly request_call_now_authorized: boolean;
     };
   };
@@ -190,6 +190,7 @@ export type AgentAProposedActionV1 =
   | { readonly type: 'none' }
   | {
       readonly type: 'request_call_now';
+      readonly availability?: {readonly kind?:'immediate_request'|'availability_reply'; readonly source_message_id:string; readonly source_quote:string};
       readonly reason: 'direct_request' | 'accepted_offer';
     }
   | { readonly type: 'schedule_price_objection_checkin'; readonly reason: 'price_objection' }
@@ -240,6 +241,7 @@ export interface AgentATurnProposalV1 {
   };
   readonly proposed_action: AgentAProposedActionV1;
   /** Evidence-backed PSTN destination for this call flow, never contact identity. */
+  readonly preserved_call_id?: string | null;
   readonly call_destination?: CallDestinationV1 | null;
   readonly chat_followup?: ChatFollowupProposal | null;
   /** Model interpretation of the customer confirming the last delivered phone. */

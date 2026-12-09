@@ -317,7 +317,7 @@ describe('buildAgentAContextV1', () => {
     const context = buildAgentAContextV1(claimed)!;
 
     expect(context.capabilities.call_execution).toEqual({
-      next_step: 'confirm_availability',
+      next_step: 'interpret_availability',
       request_call_now_authorized: false,
     });
   });
@@ -381,7 +381,7 @@ describe('buildAgentAContextV1', () => {
     });
   });
 
-  it.each(['Sí, ahora puedo atender', 'sii dale'])('authorizes dispatch after the checkpoint with current availability: %s', (text) => {
+  it.each(['Sí, ahora puedo atender', 'sii dale', 'Así es'])('lets Emma decide after the checkpoint with current availability: %s', (text) => {
     const claimed = claimedTurn();
     claimed.context.batch_messages[0] = {
       ...claimed.context.batch_messages[0]!,
@@ -399,8 +399,40 @@ describe('buildAgentAContextV1', () => {
     const context = buildAgentAContextV1(claimed)!;
 
     expect(context.capabilities.call_execution).toEqual({
-      next_step: 'dispatch_authorized',
-      request_call_now_authorized: true,
+      next_step: 'interpret_availability',
+      request_call_now_authorized: false,
+    });
+  });
+
+  it.each(['Marcame ya mismo que estoy libre', 'Llamame ahora', 'Quiero más info'])('exposes the same capability without deciding the customer intent: %s', text => {
+    const claimed = claimedTurn();
+    claimed.context.batch_messages[0].content = text;
+    claimed.call_intake_readiness = { status: 'ready', requirements: [] };
+    expect(buildAgentAContextV1(claimed)!.capabilities.call_execution).toEqual({
+      next_step: 'interpret_immediate', request_call_now_authorized: false,
+    });
+  });
+
+  it.each(['si obvio','puedo'])('asks for interpretation without granting unconditional permission: %s', (text) => {
+    const claimed = claimedTurn();
+    claimed.context.batch_messages[0] = {
+      ...claimed.context.batch_messages[0]!,
+      content: text,
+    };
+    claimed.conversation_state_v1 = {
+      ...claimed.conversation_state_v1!,
+      call_preference: 'call',
+      call_offer_status: 'accepted',
+      awaiting_reply: 'call_or_chat',
+    };
+    claimed.call_intake_readiness = { status: 'ready', requirements: [] };
+    claimed.sales_context.allowed_actions = [];
+
+    const context = buildAgentAContextV1(claimed)!;
+
+    expect(context.capabilities.call_execution).toEqual({
+      next_step: 'interpret_availability',
+      request_call_now_authorized: false,
     });
   });
 
@@ -636,6 +668,21 @@ describe('buildAgentAContextV1', () => {
         text: '[contenido_no_interpretable]',
       },
     ]);
+  });
+
+  it('only exposes the invitation on the exact verified idle link', () => {
+    const claimed = claimedTurn();
+    claimed.sales_context.open_call_offer = null;
+    claimed.conversation_state_v1 = {...claimed.conversation_state_v1!,stage:'payment_link_sent',
+      selected_payment_plan:'monthly_12',awaiting_reply:'none',call_offer_count:0,call_offer_status:'not_offered'};
+    const proof = {status:'reserved' as const,offering_code:'redes-informaticas',
+      plan_code:'monthly_12' as const,paid_at:null,unpaid_link_for_call:true as const};
+    const allowed = (payment: ClaimedTurn['payment_verification']) =>
+      buildAgentAContextV1({...claimed,payment_verification:payment})?.capabilities.may_offer_call;
+    expect(allowed(proof)).toBe(true);
+    expect(allowed({...proof,plan_code:'one_time'})).toBe(false);
+    expect(allowed({...proof,status:'pending'})).toBe(false);
+    expect(allowed({...proof,unpaid_link_for_call:undefined})).toBe(false);
   });
 
   it('projects the latest canonical Stripe status without treating the customer claim as evidence', () => {
@@ -2612,7 +2659,8 @@ it.each([
 
   const context = buildAgentAContextV1(claimed)!;
 
-  expect(context.capabilities.may_request_call_now).toBe(true);
+  expect(context.capabilities.may_request_call_now).toBe(false);
+  expect(context.capabilities.call_execution?.next_step).toBe('interpret_availability');
 });
 
 it('does not authorize a semantic availability path after a later call refusal', () => {

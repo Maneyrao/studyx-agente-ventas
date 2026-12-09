@@ -164,6 +164,7 @@ export function authorizeAgentTurnV2(input: {
   readonly action_rejections?: 'blocking' | 'structured';
   readonly call_policy: {
     readonly may_offer_call: boolean;
+    readonly unpaid_link_for_call?: boolean;
     readonly may_request_call_now: boolean;
     /** Canonical persisted intake readiness for the current claimed turn. */
     readonly intake_ready?: boolean;
@@ -402,15 +403,21 @@ export function authorizeAgentTurnV2(input: {
   const inspectedCallOffer = authoredCallOffer === null
     ? null
     : dropUnsupportedStateAssertionsV1(authoredCallOffer, stateFacts);
+  // Only the invitation reopens. Never relax a checkout action, change a plan
+  // or consume a promotion in the same intervention.
+  const afterLink = effectiveStage === 'payment_link_sent' && effectiveAwaitingReply === 'none'
+    && input.call_policy.unpaid_link_for_call === true && !input.payment_verified && !input.paid_purchase
+    && state.selected_offering_code !== null && state.selected_payment_plan !== null
+    && proposal.proposed_action.type === 'none' && !changesCourse && !discussesDifferentOffering
+    && !proposal.profile_updates?.length && !proposal.move.payment_plan;
   const mayDeliverCallOffer = input.call_policy.may_offer_call
-    && !isCheckoutV1({ stage: effectiveStage, awaiting_reply: effectiveAwaitingReply,
+    && !isCheckoutV1({ stage: effectiveStage, may_reopen_negotiation: afterLink, awaiting_reply: effectiveAwaitingReply,
       payment_link_request_pending: !startsFreshSalesCycle && state.payment_link_request?.status === 'pending' }, proposal)
     && effectiveCallOfferCount < 2
     && !['call', 'chat', 'declined'].includes(effectiveCallPreference)
     && effectiveCallOfferStatus !== 'accepted'
     && effectiveStage !== 'handoff'
     && effectiveStage !== 'closed'
-    && effectiveStage !== 'payment_link_sent'
     && !plannedPaymentReported
     && !currentTurnRejectsCallOffer
     && !proposal.move.vetoes.includes('call');
@@ -421,7 +428,7 @@ export function authorizeAgentTurnV2(input: {
     (authoredCallOffer !== null && solicitsACall(authoredCallOffer, true))
     || authoredMessages.some((message) => solicitsACall(message))
   );
-  if (proactiveCallOffer && effectiveCallOfferCount >= 2) {
+  if (proactiveCallOffer && (effectiveCallOfferCount >= 2 || (effectiveStage === 'payment_link_sent' && !mayDeliverCallOffer))) {
     reasons.push('CALL_OFFER_NOT_AUTHORIZED');
   }
   const inspectedMessages = authoredMessages.map((message) => (
@@ -436,7 +443,7 @@ export function authorizeAgentTurnV2(input: {
     reasons.push('UNSUPPORTED_STATE_ASSERTION');
   }
   if (authoredCallOffer !== null && solicitsACall(authoredCallOffer, true)
-    && !mayDeliverCallOffer && !callRequestSupported) {
+    && !mayDeliverCallOffer && !callRequestSupported && !reasons.includes('CALL_OFFER_NOT_AUTHORIZED')) {
     reasons.push('CALL_OFFER_NOT_AUTHORIZED');
   }
   const visibleCallOffer = (authoredCallOffer !== null && solicitsACall(authoredCallOffer, true))
@@ -939,7 +946,7 @@ export function authorizeAgentTurnV2(input: {
   // checkout, even after a link was sent, invalidates the earlier confirmation.
   // The structured profile update (not wording) reopens the confirmation
   // checkpoint; the next affirmative turn may then request the new link. The
-  // stage is kept: a delivered link still closes bonuses and call offers.
+  // stage is kept. Confirmation takes precedence over proactive invitations.
   if (
     moves.has('provide_contact_details')
     && (proposal.profile_updates ?? []).some((update) => update.field === 'correo' && update.value !== null)

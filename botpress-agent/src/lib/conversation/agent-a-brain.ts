@@ -1,6 +1,7 @@
 import { rejectedProfileValuesInReplyV1 } from './contact-profile-receipt-claims';
 import { COURSE_MENTION_ROLES_V1 } from '../../../../src/shared/conversation/course-mentions';
 import { messagesWithoutExactCallOfferV1 } from '../../../../src/shared/conversation/call-offer-format';
+import { interpretsCall, canInterpretAvailability, matchesCurrentAvailabilityEvidence } from '../../../../src/shared/conversation/call-availability';
 import { claimsImmediateCallDispatchV1 } from '../../../../src/shared/conversation/call-dispatch-claim';
 import type { ModelObservation } from '../observability/turn-evidence';
 import { courseLogisticsInV1 } from '../../../../src/shared/conversation/course-logistics';
@@ -121,6 +122,8 @@ const DEEPSEEK_PROPOSAL_ROOT_FIELDS = new Set([
   'response',
   'proposed_action',
   'chat_followup',
+  'preserved_call_id',
+  'call_destination',
   'course_mentions',
   'confirmed_phone',
   'profile_updates',
@@ -765,6 +768,14 @@ function proposalJsonSchema(context: AgentAContextV1, conversationOnly = false):
       closedObject({ type: { type: 'string', enum: ['none'] } }),
       closedObject({
         type: { type: 'string', enum: ['request_call_now'] },
+        ...(interpretsCall(context.capabilities.call_execution?.next_step) ? {
+          availability: closedObject({
+            kind: {type:'string',enum:context.capabilities.call_execution?.next_step === 'interpret_immediate'
+              ? ['immediate_request'] : ['availability_reply', 'immediate_request']},
+            source_message_id: {type:'string',enum:context.turn.batch_messages.map(m=>m.id)},
+            source_quote: {type:'string',minLength:1,maxLength:4096},
+          }),
+        } : {}),
         reason: { type: 'string', enum: ['direct_request', 'accepted_offer'] },
       }),
       ...(courseBonus?.may_schedule_checkin ? [closedObject({
@@ -825,6 +836,11 @@ function proposalJsonSchema(context: AgentAContextV1, conversationOnly = false):
       },
     }),
     proposed_action: proposedAction,
+    ...(!conversationOnly && ['requested', 'dispatching'].includes(context.commercial_state.active_call?.status ?? '') ? {
+      preserved_call_id: { anyOf: [
+        { type: 'string', enum: [context.commercial_state.active_call!.call_id] }, { type: 'null' },
+      ] },
+    } : {}),
     call_destination: {
       anyOf: [
         closedObject({
@@ -2390,7 +2406,14 @@ export function validateAgentATurnProposalV1(input: {
       rejections.push({ code: 'MISSING_INTAKE', subject: field })
     }
   }
-  if (action.type === 'request_call_now' && !input.context.capabilities.may_request_call_now) {
+  const callAuthorized = input.context.capabilities.may_request_call_now || (
+    action.type === 'request_call_now' && interpretsCall(input.context.capabilities.call_execution?.next_step)
+    && input.proposal.move.move === 'request_call' && canInterpretAvailability(input.context.turn_rejection)
+    && (action.availability?.kind === 'immediate_request'
+      ? action.reason === 'direct_request'
+      : input.context.capabilities.call_execution?.next_step === 'interpret_availability')
+    && matchesCurrentAvailabilityEvidence(input.context.turn.batch_messages, action.availability));
+  if (action.type === 'request_call_now' && !callAuthorized) {
     rejections.push({ code: 'ACTION_NOT_AUTHORIZED', subject: 'request_call_now' })
   }
 
@@ -2463,7 +2486,7 @@ export function validateAgentATurnProposalV1(input: {
     && !input.proposal.move.vetoes.includes('call')
     && (moves.has('request_call') || resumesAcceptedCall);
   const requestedCallNow = moves.has('request_call') && input.proposal.proposed_action.type === 'request_call_now'
-    && input.context.capabilities.may_request_call_now && callRequestSupported
+    && callAuthorized && callRequestSupported
     && !input.proposal.move.vetoes.includes('call');
   const claimsCallDispatchWithoutAction = input.proposal.proposed_action.type !== 'request_call_now'
     && [...input.proposal.response.messages, typeof declaredCallOffer === 'string' ? declaredCallOffer : '']
@@ -2559,7 +2582,7 @@ function authorizedActionsV1(context: AgentAContextV1): string[] {
   if (sendableProgramCodesV1(context).length > 0) actions.push('send_course_program')
   if (context.capabilities.may_send_payment_link) actions.push('send_payment_link')
   if ((context.catalog.test_payment_options?.length ?? 0) > 0) actions.push('send_test_payment_link')
-  if (context.capabilities.may_request_call_now) actions.push('request_call_now')
+  if (context.capabilities.may_request_call_now || interpretsCall(context.capabilities.call_execution?.next_step)) actions.push('request_call_now')
   // A pure wording/fact rejection must not strip an effect the capability still allows: the repair
   // of valid copy would otherwise be conversation-only and discard the model's authorized bonus.
   const bonus = context.capabilities.course_bonus

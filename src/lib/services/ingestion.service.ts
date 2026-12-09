@@ -819,7 +819,7 @@ export async function ingestMetaTestCapture(captureId: string) {
 }
 
 /** Same post-commit first-lead projection for every canonical inbound transport. */
-async function projectInboundLead(result: Pick<Awaited<ReturnType<typeof persistInbound>>, 'replayed' | 'explicit_opt_out' | 'contact' | 'captured_identity'>, traceId: string, options: { replay?: boolean; strict?: boolean } = {}): Promise<void> {
+async function projectInboundLead(result: Pick<Awaited<ReturnType<typeof persistInbound>>, 'replayed' | 'explicit_opt_out' | 'contact' | 'captured_identity'>, traceId: string, options: { replay?: boolean; strict?: boolean; metaTurnId?: string } = {}): Promise<void> {
   const { replayed, explicit_opt_out, contact, captured_identity } = result;
   // Todo primer contacto es un lead, aun antes de conocer su nombre. Se crea
   // una única fila estable por contact_id y cada mensaje posterior la enriquece
@@ -833,6 +833,7 @@ async function projectInboundLead(result: Pick<Awaited<ReturnType<typeof persist
       ? splitFullName(effectiveName)
       : { nombre: undefined, apellido: undefined };
     await timedStage('ingest.projection_enqueue', { trace_id: traceId }, () => upsertInboundLeadProjection({
+      metaTurnId: options.metaTurnId,
       contactId: contact.id,
       phone: canonical?.telefono ?? captured_identity?.declaredPhone ?? contact.declared_phone ?? contact.phone,
       nombre,
@@ -845,8 +846,8 @@ async function projectInboundLead(result: Pick<Awaited<ReturnType<typeof persist
 
 /** Resume the idempotent lead outbox after a crash following canonical capture linking. */
 export async function recoverDirectWhatsAppCaptureProjection(captureId: string, scope: WhatsAppScope, expectedRevision: number): Promise<void> {
-  const [row] = await sql<Array<Contact & { content: string; consent_revoked: boolean }>>`
-    SELECT contact.*,message.content,
+  const [row] = await sql<Array<Contact & { meta_turn_id: string; content: string; consent_revoked: boolean }>>`
+    SELECT contact.*,message.id AS meta_turn_id,message.content,
       EXISTS(SELECT 1 FROM contact_channel_permissions permission WHERE permission.contact_id=contact.id
         AND permission.consent_status='revoked') AS consent_revoked
     FROM studyx_private.whatsapp_webhook_inbox capture
@@ -866,7 +867,7 @@ export async function recoverDirectWhatsAppCaptureProjection(captureId: string, 
       AND capture.business_account_id=${scope.wabaId} AND capture.phone_number_id=${scope.phoneNumberId}`;
   if (!row) throw new Error('WHATSAPP_CAPTURE_PROJECTION_NOT_AUTHORIZED');
   await projectInboundLead({ replayed: true, explicit_opt_out: row.consent_revoked || isExplicitOptOut(row.content),
-    contact: row, captured_identity: undefined }, captureId, { replay: true, strict: true });
+    contact: row, captured_identity: undefined }, captureId, { replay: true, strict: true, metaTurnId: row.meta_turn_id });
 }
 
 /** Internal signed-inbox entry; never accepts caller-supplied contact identity. */
@@ -886,7 +887,7 @@ export async function ingestDirectWhatsAppCapture(captureId: string, scope: What
     await db`UPDATE studyx_private.whatsapp_webhook_inbox SET direct_batch_id=${result.batch.batch_id}::uuid WHERE id=${captureId}::uuid`;
     return { result, phone: target.contact.phone };
   }, { traceId: captureId });
-  await projectInboundLead(persisted.result, captureId, { replay: true, strict: true });
+  await projectInboundLead(persisted.result, captureId, { replay: true, strict: true, metaTurnId: persisted.result.inbound.id });
   return { batchId: persisted.result.batch.batch_id, conversationId: persisted.result.conversation_id,
     turnId: persisted.result.inbound.id, phone: persisted.phone };
 }

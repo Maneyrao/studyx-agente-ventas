@@ -1,3 +1,4 @@
+import { loadLatestPaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -54,6 +55,28 @@ async function fixture() {
 }
 
 run('course bonus payment correlation', () => {
+  it('permits an invitation only on the exact idle link, checking all plans',async()=>{
+    const f=await fixture();
+    const input={workspace_id:f.workspace.id as string,contact_id:f.contact.id as string,
+      offering_id:f.paid.id as string,conversation_id:f.conversation.id as string,
+      plan_code:'one_time' as const,idempotency_key:`promoted:${randomUUID()}`,
+      payment_link_url:'https://buy.stripe.com/test_bonus',promotion_code:f.promotion.promotion_code as string};
+    const reserved=await reservePaymentLink(db!,input);
+    const [w]=await db!`SELECT slug FROM workspaces WHERE id=${input.workspace_id}`;
+    const eligible=async(id=input.conversation_id)=>(await loadLatestPaymentVerificationV1({
+      workspace_slug:String(w.slug),contact_id:input.contact_id,offering_code:String(f.paid.code),
+      plan_code:input.plan_code,call_offer_conversation_id:id},db!))?.unpaid_link_for_call;
+    expect(await eligible()).toBe(true);
+    expect(await eligible(randomUUID())).toBeUndefined();
+    await db!`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,
+      environment,checkout_mode,idempotency_key,plan_code,source_conversation_id)
+      SELECT workspace_id,contact_id,offering_id,30,currency,'pending',provider,environment,'subscription',
+      ${randomUUID()},'monthly_12',source_conversation_id FROM payments WHERE id=${reserved.payment_id}`;
+    expect(await eligible()).toBeUndefined();
+    await db!`UPDATE payments SET status='paid',paid_at=now() WHERE contact_id=${input.contact_id} AND plan_code='monthly_12'`;
+    expect(await eligible()).toBeUndefined();
+  });
+
   it('seals the complete promised gift set before payment authorization', async () => {
     const f=await fixture();
     const [lateBonus]=await db!`INSERT INTO offerings(

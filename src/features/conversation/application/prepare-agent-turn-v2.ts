@@ -1,5 +1,5 @@
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
-import { confirmsCurrentCallAvailability } from '@/shared/conversation/call-availability';
+import { matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
 import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '@/features/orchestration/domain/business-context';
 import type { DecisionV4 } from '@/features/orchestration/domain/decision-v4';
@@ -11,7 +11,6 @@ import {
 import type { OrchestrationStore, RecentTurn } from '@/features/orchestration/ports/orchestration-store';
 import { activeSessionRecentTurnsV1, deriveConversationCourseFocusV1 } from '@/features/orchestration/domain/course-focus';
 import {
-  batchHasImmediateCallRequestV1,
   classifyBatchSalesSignal,
 } from '@/features/orchestration/domain/sales-signal';
 import { loadConversationSessionConfig } from '@/lib/config';
@@ -217,6 +216,9 @@ export async function prepareAgentTurnV2(input: {
   };
   readonly workspace_slug: string;
   readonly current_customer_messages?: readonly string[];
+  /** Server-derived physical ids and delivered checkpoint, never model flags. */
+  readonly current_customer_ids?: readonly string[];
+  readonly delivered_availability_checkpoint?: boolean;
   /** Internal server snapshot, never accepted from the model/wire proposal. */
   readonly course_focus_context?: {
     readonly recent_turns: readonly RecentTurn[];
@@ -248,6 +250,7 @@ export async function prepareAgentTurnV2(input: {
     conversationId: string,
   ) => Promise<CallIntakeReadinessV1>;
   readonly payment_verification?: (input: {
+    call_offer_conversation_id?: string;
     workspace_slug: string;
     contact_id: string;
     offering_code?: string | null;
@@ -328,6 +331,7 @@ export async function prepareAgentTurnV2(input: {
     && state.call_offer_status === 'accepted'
     && state.awaiting_reply === 'call_or_chat'));
   const paymentVerification = await deps.payment_verification?.({
+    ...(state.stage === 'payment_link_sent' ? {call_offer_conversation_id: input.turn.conversation_id} : {}),
     workspace_slug: input.workspace_slug, contact_id: input.turn.contact_id,
     offering_code: state.selected_offering_code, plan_code: state.selected_payment_plan,
   }) ?? null;
@@ -370,15 +374,18 @@ export async function prepareAgentTurnV2(input: {
   });
   const noActiveCall = callFacts?.active_call == null;
   const currentCallRequest = salesSignal.type === 'direct_call_request';
-  const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(currentCustomerMessages);
   const authorize = (proposal: AgentATurnProposalV1, effectsAllowed = input.conversation_only !== true,
     semanticRejections = input.semantic_rejections) => {
-    // A direct request confirms availability only after the persisted
-    // availability checkpoint. Before it, the same wording must ask once.
-    const availabilityConfirmed = confirmsCurrentCallAvailability(currentCustomerMessages, awaitingCallAvailability)
-      || salesSignal.type === 'call_acceptance'
-      || (awaitingCallAvailability && currentCallRequest)
-      || currentImmediateCallAuthorization;
+    const action = proposal.proposed_action;
+    const immediate = action.type === 'request_call_now' && action.availability?.kind === 'immediate_request';
+    const availabilityConfirmed = proposal.move.move === 'request_call' && action.type === 'request_call_now'
+      && !['closed','handoff'].includes(state.stage)
+      && (immediate
+        ? action.reason === 'direct_request'
+        : awaitingCallAvailability && (confirmsLiveAppointment || input.delivered_availability_checkpoint === true))
+      && matchesCurrentAvailabilityEvidence(currentCustomerMessages.map((text,index)=>({
+        id:input.current_customer_ids?.[index] ?? '',text,
+      })),action.availability);
     return authorizeAgentTurnV2({
     proposal,
     state,
@@ -404,11 +411,15 @@ export async function prepareAgentTurnV2(input: {
       // conversation. The per-turn authority below still blocks an immediate
       // repeat; the durable counter keeps the lifetime ceiling at two.
       may_offer_call: noActiveCall,
+      unpaid_link_for_call: paymentVerification?.unpaid_link_for_call === true
+        && paymentVerification.status === 'reserved' && paymentVerification.paid_at === null
+        && paymentVerification.offering_code === state.selected_offering_code
+        && paymentVerification.plan_code === state.selected_payment_plan,
       // A direct request is current-turn authority. Accepting an invitation
       // only prepares the call; a later reply to the availability question is
       // the separate authority to dispatch.
       may_request_call_now: noActiveCall
-        && (currentImmediateCallAuthorization || (awaitingCallAvailability && availabilityConfirmed))
+        && availabilityConfirmed
         && callIntakeReadiness.status === 'ready',
       intake_ready: callIntakeReadiness.status === 'ready',
     },
@@ -517,6 +528,7 @@ export async function prepareAgentTurnV2(input: {
     || (authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted')
   )) throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_revoked']);
   if (state.call_offer_status === 'declined' && !currentCallRequest && !confirmsLiveAppointment
+    && authority.action.type !== 'request_call_now'
     && authority.transition.call_preference === 'call' && authority.transition.call_offer_status === 'accepted') {
     throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['call_consent_missing']);
   }

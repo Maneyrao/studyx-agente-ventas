@@ -302,7 +302,7 @@ export const AgentAContextV1Schema = z.object({
       reason: z.enum(['missing', 'written_whatsapp_confirmation_required']),
     }).strict()).optional(),
     call_execution: z.object({
-      next_step: z.enum(['none', 'collect_contact_details', 'confirm_availability', 'dispatch_authorized']),
+      next_step: z.enum(['none', 'collect_contact_details', 'confirm_availability', 'interpret_availability', 'interpret_immediate', 'dispatch_authorized']),
       request_call_now_authorized: z.boolean(),
     }).strict().optional(),
   }).strict(),
@@ -312,6 +312,7 @@ export const AgentAProposedActionSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('none') }).strict(),
   z.object({
     type: z.literal('request_call_now'),
+    availability: z.object({kind:z.enum(['immediate_request','availability_reply']).optional(),source_message_id:z.string().uuid(),source_quote:z.string().trim().min(1).max(4096)}).strict().optional(),
     reason: z.enum(['direct_request', 'accepted_offer']),
   }).strict(),
   z.object({
@@ -391,6 +392,7 @@ export const AgentATurnProposalV1Schema = z.object({
     call_offer: CallOfferMessageSchema.nullable().optional(),
   }).strict(),
   proposed_action: AgentAProposedActionSchema,
+  preserved_call_id: z.string().uuid().nullable().optional(),
   call_destination: CallDestinationV1Schema.nullable().optional(),
   chat_followup: ChatFollowupProposalSchema.nullable().optional(),
   course_mentions: z.array(z.object({offering_code:IdentifierSchema,role:z.enum(COURSE_MENTION_ROLES_V1)}).strict()).max(50).default([]),

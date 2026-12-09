@@ -5,7 +5,6 @@ import {
 import type { ClaimedTurn } from '../../schemas/contracts';
 import type { ConversationMoveV1 } from '../../schemas/conversation-pipeline';
 import {
-  batchHasImmediateCallRequestV1,
   classifyBatchSalesSignal,
 } from '../../../../src/features/orchestration/domain/sales-signal';
 import { supportsChatPreferenceV1 } from './channel-preference-evidence';
@@ -624,9 +623,6 @@ export function buildAgentAContextV1(
     { pendingCallReply: !claimed.chat_followup?.reply_is_chat_only && effectiveAwaitingReply === 'call_or_chat' },
   );
   const currentCallRequest = currentSalesSignal.type === 'direct_call_request';
-  const currentImmediateCallAuthorization = batchHasImmediateCallRequestV1(
-    currentLogicalMessages.map((message) => message.content),
-  );
   const inputCapability = inputCapabilityV1(claimed);
   const hasReadableCurrentInput = inputCapability.status !== 'unreadable';
   const previousAgentReplies = previousAgentRepliesV1(claimed);
@@ -677,11 +673,6 @@ export function buildAgentAContextV1(
   const awaitingCallAvailability = !claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call'
     && effectiveCallOfferStatus === 'accepted'
     && effectiveAwaitingReply === 'call_or_chat';
-  // Once the durable checkpoint was actually asked, a natural reply such as
-  // "sí, llamame" confirms current availability too. The same words before
-  // that checkpoint remain only a request and still require the question.
-  const availabilityConfirmed = currentSalesSignal.type === 'call_acceptance'
-    || (awaitingCallAvailability && currentSalesSignal.type === 'direct_call_request');
   const currentTurnChoosesChat = supportsChatPreferenceV1(
     currentLogicalMessages.map((message) => message.content).join('\n'),
     awaitingCallAvailability,
@@ -689,24 +680,20 @@ export function buildAgentAContextV1(
   const callIntentRemainsActive = currentSalesSignal.type !== 'call_decline'
     && currentSalesSignal.type !== 'opt_out'
     && !currentTurnChoosesChat;
-  const mayRequestCallNow = claimed.policy.may_respond
-    && hasReadableCurrentInput
-    && !claimed.contact.blocked
-    && claimed.sales_context.active_call === null
-    && (currentImmediateCallAuthorization || (
-      awaitingCallAvailability
-      && availabilityConfirmed
-    ))
-    && !['handoff', 'closed'].includes(effectiveStage)
-    && callIntakeReadiness?.status === 'ready';
-  const callExecutionNextStep = mayRequestCallNow
-    ? 'dispatch_authorized' as const
-    : callIntentRemainsActive
+  // The capability only permits Emma to submit evidence. No text preauthorizes a dial.
+  const mayRequestCallNow = false;
+  const interpretAvailability = callIntentRemainsActive && currentLogicalMessages.length > 0
+    && claimed.policy.may_respond && !claimed.contact.blocked && claimed.sales_context.active_call === null
+    && inputCapability.status === 'understood'
+    && !['handoff','closed'].includes(effectiveStage) && callIntakeReadiness?.status === 'ready';
+  const callExecutionNextStep = interpretAvailability
+    ? awaitingCallAvailability ? 'interpret_availability' as const : 'interpret_immediate' as const
+    : claimed.sales_context.active_call === null && callIntentRemainsActive
       && (currentCallRequest
         || (!claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))
       && requiredContactFields.call.length > 0
       ? 'collect_contact_details' as const
-      : callIntentRemainsActive && (currentCallRequest || awaitingCallAvailability)
+      : claimed.sales_context.active_call === null && callIntentRemainsActive && (currentCallRequest || awaitingCallAvailability)
         ? 'confirm_availability' as const
         : 'none' as const;
 
@@ -719,6 +706,11 @@ export function buildAgentAContextV1(
     stage: effectiveStage,
     payment_reported: effectivePaymentReported,
     call_offer_count: callOfferCount,
+    unpaid_link_for_call: claimed.payment_verification?.unpaid_link_for_call === true
+      && claimed.payment_verification.status === 'reserved' && claimed.payment_verification.paid_at === null
+      && claimed.payment_verification.offering_code === selectedCode
+      && claimed.payment_verification.plan_code === selectedPlan
+      && effectiveAwaitingReply === 'none' && state.payment_link_request?.status !== 'pending',
   });
   // An idle session or a new course must never restart the lead's opening.
   const prior = claimed.context.prior_lead_replies;
@@ -759,7 +751,7 @@ export function buildAgentAContextV1(
     missing_data: intakeMissing,
     next_allowed_effects: [
       ...(mayOfferCall ? ['offer_call'] : []),
-      ...(mayRequestCallNow ? ['request_call_now'] : []),
+      ...(mayRequestCallNow ? ['request_call_now'] : interpretAvailability ? ['request_call_now_requires_availability_evidence'] : []),
       ...(claimed.policy.may_respond && paymentOptions.length > 0 ? ['present_payment_options'] : []),
       ...(hasReadableCurrentInput && maySendPaymentLink ? ['send_payment_link'] : []),
       // Only a current backend permission can reopen an unpaid checkout; it remains a capability, not an order.

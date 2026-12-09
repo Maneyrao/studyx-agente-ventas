@@ -4,7 +4,7 @@
  * and could drift.
  */
 
-const CALL_DISPATCH_CLAIM_V1 = /\b(?:te\s+(?:voy|vamos)\s+a\s+llamar|te\s+llam(?:o|amos)\b|(?:la\s+)?llamada\s+(?:ya\s+)?(?:qued[oó]|fue)\s+(?:registrad|solicitad|coordinad)\w*|(?:ya\s+)?(?:registr[eé]|solicit[eé]|coordin[eé])\s+(?:la\s+)?llamada)\b/iu;
+const CALL_DISPATCH_CLAIM_V1 = /\b(?:quedo\s+atenta\s+para\s+llamarte\s+en\s+un\s+momento|te\s+(?:voy|vamos)\s+a\s+llamar|te\s+llam(?:o|amos)\b|(?:la\s+)?llamada\s+(?:ya\s+)?(?:qued[oó]|fue)\s+(?:registrad|solicitad|coordinad)\w*|(?:ya\s+)?(?:registr[eé]|solicit[eé]|coordin[eé])\s+(?:la\s+)?llamada)\b/iu;
 // Scope negation and conditions to each matched claim. A reassurance such as
 // “no te preocupes” or another sentence's question cannot cancel a dispatch.
 const CALL_DISPATCH_NEGATION_PREFIX_V1 = /\b(?:no|nunca|tampoco)\s+(?:ya\s+)?$/iu;
@@ -18,7 +18,7 @@ function clauseClaimsCallDispatchV1(clause: string, activeCallStatus?: string | 
   return [...clause.matchAll(new RegExp(CALL_DISPATCH_CLAIM_V1.source, 'giu'))].some((claim) => {
     // A known request can substantiate its registration. It cannot support
     // a fresh “te llamo” promise, nor an ambiguous or terminal call outcome.
-    if (REGISTERED_CALL_STATUSES_V1.has(activeCallStatus ?? '') && !/^te\s+/iu.test(claim[0])) return false;
+    if (REGISTERED_CALL_STATUSES_V1.has(activeCallStatus ?? '') && !/^(?:quedo|te)\s+/iu.test(claim[0])) return false;
     const before = clause.slice(0, claim.index);
     const after = clause.slice(claim.index + claim[0].length);
     return !CALL_DISPATCH_NEGATION_PREFIX_V1.test(before)
