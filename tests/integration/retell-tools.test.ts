@@ -250,16 +250,21 @@ run('Retell P0 tools with PostgreSQL', () => {
       SELECT id FROM offerings
       WHERE workspace_id = ${ids.workspaceId}::uuid AND code = 'reparacion_celulares'
     `;
-    await db!`
+    const [payment] = await db!`
       INSERT INTO payments (
         workspace_id, contact_id, offering_id, amount, currency, status,
         provider, environment, checkout_mode, idempotency_key, paid_at
       ) VALUES (
         ${ids.workspaceId}::uuid, ${ids.contactId}::uuid, ${offering[0].id}::uuid,
-        360, 'USD', 'paid', 'fake', 'test', 'payment',
+        360, 'USD', 'paid', 'stripe', 'test', 'payment',
         ${`retell:payment:${ids.callId}:verified`}, now()
-      )
+      ) RETURNING id
     `;
+
+    const withoutReceipt = await callTool(ids, 'registrar_resultado', args);
+    expect(withoutReceipt.body).toMatchObject({ ok: false, error: { code: 'PAYMENT_NOT_VERIFIED' } });
+    await db!`INSERT INTO payment_events(payment_id,provider,provider_event_id,event_type)
+      VALUES (${payment.id},'stripe',${randomUUID()},'checkout_completed_paid')`;
 
     const verifiedReplay = await callTool(ids, 'registrar_resultado', args);
     expect(verifiedReplay.body).toEqual({ ok: true, recorded: true });

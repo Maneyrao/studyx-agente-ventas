@@ -167,7 +167,26 @@ describe('bounded Retell post-call analysis', () => {
     expect(JSON.stringify(event)).not.toContain('recording');
   });
 
-  it('rejects invalid bounded enums and captured email before correlation', () => {
+  it.each(['El cliente no indicó su correo', 'not-an-email', 'x'.repeat(255), 42, null, ''])(
+    'omits unusable email while retaining the analysis (case %#)', email => {
+      const event = mapRetellLifecycleEvent(completeWebhook({ email_capturado: email }), callId);
+      const missing = completeWebhook();
+      Reflect.deleteProperty(missing.call.call_analysis.custom_analysis_data, 'email_capturado');
+      expect(event).toEqual(mapRetellLifecycleEvent(missing, callId));
+    },
+  );
+
+  it('keeps a legacy result identical when only an invalid email was added', () => {
+    const base = { event: 'call_analyzed', call: {
+      call_id: providerCallId, end_timestamp: nowMs,
+      call_analysis: { custom_analysis_data: { resultado: 'venta_confirmada' } },
+    } };
+    const withPhrase = structuredClone(base);
+    Object.assign(withPhrase.call.call_analysis.custom_analysis_data, { email_capturado: 'Lo tiene por WhatsApp' });
+    expect(mapRetellLifecycleEvent(withPhrase, callId)).toEqual(mapRetellLifecycleEvent(base, callId));
+  });
+
+  it('still rejects invalid enums when the captured email is unusable', () => {
     const invalid = completeWebhook({
       objecion_principal: 'inventada',
       email_capturado: 'not-an-email',
@@ -182,7 +201,6 @@ describe('bounded Retell post-call analysis', () => {
     ['precio_ofrecido', 'x'.repeat(257)],
     ['objecion_principal', 'other_objection'],
     ['nivel_interes', 'extremo'],
-    ['email_capturado', 'not-an-email'],
     ['link_pago_enviado', 'true'],
     ['pago_confirmado', 1],
     ['pidio_humano', null],

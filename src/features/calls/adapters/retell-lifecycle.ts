@@ -50,10 +50,8 @@ const OptionalBoundedTextSchema = (max: number) => z.preprocess(
   z.string().trim().min(1).max(max).optional().nullable(),
 );
 
-const OptionalEmailSchema = z.preprocess(
-  emptyStringToUndefined,
-  z.string().trim().max(254).email().optional().nullable(),
-);
+// Retell sometimes puts a spoken explanation in this optional field.
+const OptionalEmailSchema = z.string().trim().max(254).email().nullish().catch(undefined);
 
 const OptionalSentimentSchema = z.preprocess((value) => {
   const normalized = emptyStringToUndefined(value);
@@ -264,9 +262,10 @@ export function mapRetellLifecycleEvent(
     transcript: webhook.call.transcript,
     contactId: canonicalContactId,
   });
-  const hasExtendedAnalysis = Object.keys(custom).some((key) => ![
-    'resultado', 'nivel_interes', 'objecion_principal', 'memory_candidates_json_v1',
-  ].includes(key))
+  const hasExtendedAnalysis = Object.keys(custom).some((key) => {
+    if (key === 'email_capturado' && custom.email_capturado === undefined) return false;
+    return !['resultado', 'nivel_interes', 'objecion_principal', 'memory_candidates_json_v1'].includes(key);
+  })
     || webhook.call.call_analysis.user_sentiment !== undefined
     || voiceMemoryCandidates.length > 0;
   const analysis = {
