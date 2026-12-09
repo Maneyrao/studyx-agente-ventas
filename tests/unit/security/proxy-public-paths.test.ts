@@ -42,6 +42,13 @@ describe('unauthenticated operational endpoints', () => {
     expect(response.status).not.toBe(401);
   });
 
+  it('lets /api/ready/whatsapp through so its own CRON_SECRET check can answer', async () => {
+    const response = await proxy(unauthenticatedGet('/api/ready/whatsapp'));
+    expect(response.status).not.toBe(401);
+    const nearMiss = await proxy(unauthenticatedGet('/api/ready/whatsapp-admin'));
+    expect(nearMiss.status).toBe(401);
+  });
+
   it('lets only the exact Telegram Agent B webhook reach its own secret validation', async () => {
     const response = await proxy(unauthenticatedGet('/api/webhooks/voice/telegram'));
     expect(response.status).not.toBe(401);

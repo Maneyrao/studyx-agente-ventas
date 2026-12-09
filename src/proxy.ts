@@ -79,6 +79,8 @@ const UNAUTHENTICATED_PATHS = new Set([
   '/api/health',
   '/api/ready',
   '/api/diagnostics',
+  // Ops channel readiness enforces CRON_SECRET in its handler, like diagnostics.
+  '/api/ready/whatsapp',
   // The handler validates X-Telegram-Bot-Api-Secret-Token. This exact path
   // must be reachable by Telegram, which cannot provide our orchestrator key.
   '/api/webhooks/voice/telegram',
