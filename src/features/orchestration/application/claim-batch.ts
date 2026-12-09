@@ -136,6 +136,7 @@ export interface ClaimBatchDependencies {
   readonly liveCallAppointment?: (input: { turn_id: string; conversation_id: string; contact_id: string }) => Promise<boolean>;
   /** Canonical Stripe ledger projection; customer text never supplies it. */
   readonly paymentVerification?: (contactId: string, purchase?: {
+    call_offer_conversation_id?: string;
     offering_code: string | null;
     plan_code: 'monthly_12' | 'monthly_6' | 'one_time' | null;
   }) => Promise<PaymentVerificationV1 | null>;
@@ -1201,6 +1202,7 @@ export async function claimBatch(
   const [callIntakeReadiness, paymentVerification, contactProfile, courseBonusCapability, negotiationFacts, salesProfile, courseProgramsCapability, priorAlreadySaid] = await Promise.all([
     readCallIntakeReadiness(facts.contact.id, claim.conversation_id!),
     readPaymentVerification(facts.contact.id, {
+      ...(conversationStateV1?.stage === 'payment_link_sent' ? {call_offer_conversation_id: claim.conversation_id!} : {}),
       offering_code: conversationStateV1?.selected_offering_code ?? null,
       plan_code: conversationStateV1?.selected_payment_plan ?? null,
     }),

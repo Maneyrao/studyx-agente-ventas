@@ -706,6 +706,11 @@ export function buildAgentAContextV1(
     stage: effectiveStage,
     payment_reported: effectivePaymentReported,
     call_offer_count: callOfferCount,
+    unpaid_link_for_call: claimed.payment_verification?.unpaid_link_for_call === true
+      && claimed.payment_verification.status === 'reserved' && claimed.payment_verification.paid_at === null
+      && claimed.payment_verification.offering_code === selectedCode
+      && claimed.payment_verification.plan_code === selectedPlan
+      && effectiveAwaitingReply === 'none' && state.payment_link_request?.status !== 'pending',
   });
   // An idle session or a new course must never restart the lead's opening.
   const prior = claimed.context.prior_lead_replies;

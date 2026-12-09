@@ -110,3 +110,26 @@ Antes de anunciar apertura, Lucas confirma SHA, permisos, migraciones pendientes
 El [handoff de estabilización del 8/12](../reports/meta-stabilization-20261208/handoff.md) enumera migraciones 01–07, variables, prueba 4497→4375 y reversión compatible. Instalar sólo las faltantes antes del backend nuevo; conservar el esquema aditivo al volver al código anterior. Las siete se ensayaron en PostgreSQL 17 local, desde cero y sobre la versión anterior. Las funciones nuevas tienen permisos runtime restringidos. El código anterior pasó 21/21 con el esquema final. [Verificación completa](../reports/meta-stabilization-20261208/verification.md): candidato `82dd583`, tipos/lint/build aprobados, 1.307 unitarias y 591 integraciones aprobadas después de correcciones enfocadas, un smoke opcional omitido y 20 preview. Architect aprobó el cierre técnico local. La apertura y aceptación real son pasos separados de Lucas.
 
 `diagnose-whatsapp-scope.mts` continúa sin escrituras. Para una reparación expresamente autorizada existe un CLI distinto: `node --import tsx scripts/repair-whatsapp-operation.mts --scope-file '<archivo-privado.json>'`, dry-run por defecto y conexión explícita `STUDYX_REPAIR_DATABASE_URL`. Sólo `--apply --approve '<review_fingerprint>'` permite aplicar el mismo scope revisado; exige `expectedCount:1`, dueño/revisión exactos y precondiciones nuevamente comprobadas. Sus únicas acciones son cancelar una solicitud de llamada probadamente no intentada o enlazar un legacy con evidencia completa; no reenvía mensajes, marca, cobra, matricula ni hace replay de colas. Campos exactos, límites y procedimiento: [CLI del handoff](../reports/meta-stabilization-20261208/handoff.md#cli-de-reparación-controlada). No se ejecutaron reparaciones históricas reales.
+
+## Emma v222 con prompt v130 y Meta directo
+
+1. Si la base tiene instaladas las ocho migraciones de estabilización hasta 20261209010001, aplicar sólo la pendiente `20261209010002_emma_pending_call_consent.sql` antes del código. Verificar que exista `public.agent_decisions.preserved_call_id` de tipo UUID. No rellenar decisiones históricas.
+2. Integrar la rama en main y desplegar en Sigma. Conservar webhook, rutas, credenciales y número actual. Verificar el SHA en `/api/health` y el diagnóstico autorizado en `/api/ready/whatsapp`. Confirmar los permisos actuales de llamadas y de `projection`. Esta versión no incorpora variables permanentes.
+3. Con una venta de prueba con enlace enviado, al expresar dudas Emma puede invitar a hablar si el enlace sigue vigente y sin cobro en proceso. La invitación conserva el paquete y requiere consentimiento para llamar. Verificar una sola reserva y una sola llamada tras el pedido inmediato con datos completos. No reciclar turnos antiguos.
+
+### Recuperar una sola fila retenida de Sheets
+
+Ejecutar desde el checkout desplegado, en un proceso de confianza con las variables vigentes de Sigma, acceso al mismo Postgres y la misma hoja. Definir `STUDYX_RECOVERY_PARTICIPANT` sólo en esa sesión con el teléfono completo en formato internacional con +. Comprobar que corresponde al contacto autorizado. La primera ejecución valida el destino sin modificar filas.
+
+```sh
+npx --no-install tsx --tsconfig tsconfig.whatsapp-direct.json scripts/recover-whatsapp-lead.mts
+```
+
+Sólo si devuelve `preview` y corresponde al contacto buscado, repetir con la huella recién obtenida.
+
+```sh
+npx --no-install tsx --tsconfig tsconfig.whatsapp-direct.json scripts/recover-whatsapp-lead.mts --apply=HUELLA
+unset STUDYX_RECOVERY_PARTICIPANT
+```
+
+La herramienta exige una única fila de lead en espera retenida por PILOT_SCOPE_DENIED, sin intentos, reserva, origen previo ni orden protegido. Revalida captura, ruta y permisos y reconstruye la proyección desde el estado confirmado. Ante un cambio entre ambas ejecuciones, revisar el destino y repetir la vista previa. Ante denegación, revisar el permiso de proyección y la configuración de la hoja sin levantar la protección global. `queued` indica que el envío sigue pendiente. Verificar la misma fila en estado `projected` y en Sheets tras el próximo procesamiento autorizado. El barrido de respaldo está previsto a las 03:40 UTC según vercel.json. No ejecutar un barrido global para probar un caso individual.

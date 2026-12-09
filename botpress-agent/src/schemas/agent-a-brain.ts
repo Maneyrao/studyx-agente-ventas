@@ -297,6 +297,7 @@ export const AgentAContextV1Schema = z.object({
     awaiting_reply: z.enum(['none', 'area_choice', 'course_choice', 'call_or_chat', 'payment_plan', 'payment_confirmation', 'contact_details']),
     payment_reported: z.boolean(),
     payment_verification: z.object({
+      unpaid_link_for_call: z.literal(true).optional(),
       status: z.enum([
         'reserved', 'creating_checkout', 'creation_ambiguous', 'pending',
         'paid', 'failed', 'expired', 'refunded',

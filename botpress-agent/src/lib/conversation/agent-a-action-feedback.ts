@@ -72,7 +72,8 @@ export function continuationCallOfferAuthorizedV1(context: AgentAContextV1): boo
 
   if (!context.capabilities.may_offer_call || state.call_offer_count >= 2) return false
   if (state.stage === 'handoff' || state.stage === 'closed'
-      || state.stage === 'payment_link_sent' || state.payment_reported) return false
+      || (state.stage === 'payment_link_sent' && !state.payment_verification?.unpaid_link_for_call)
+      || state.payment_reported) return false
   if (state.active_call != null || state.call_offer_status === 'offered') return false
   if (state.call_preference === 'chat' || state.call_preference === 'declined'
       || state.call_offer_status === 'declined') return false

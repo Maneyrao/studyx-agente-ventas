@@ -250,6 +250,7 @@ export async function prepareAgentTurnV2(input: {
     conversationId: string,
   ) => Promise<CallIntakeReadinessV1>;
   readonly payment_verification?: (input: {
+    call_offer_conversation_id?: string;
     workspace_slug: string;
     contact_id: string;
     offering_code?: string | null;
@@ -330,6 +331,7 @@ export async function prepareAgentTurnV2(input: {
     && state.call_offer_status === 'accepted'
     && state.awaiting_reply === 'call_or_chat'));
   const paymentVerification = await deps.payment_verification?.({
+    ...(state.stage === 'payment_link_sent' ? {call_offer_conversation_id: input.turn.conversation_id} : {}),
     workspace_slug: input.workspace_slug, contact_id: input.turn.contact_id,
     offering_code: state.selected_offering_code, plan_code: state.selected_payment_plan,
   }) ?? null;
@@ -409,6 +411,10 @@ export async function prepareAgentTurnV2(input: {
       // conversation. The per-turn authority below still blocks an immediate
       // repeat; the durable counter keeps the lifetime ceiling at two.
       may_offer_call: noActiveCall,
+      unpaid_link_for_call: paymentVerification?.unpaid_link_for_call === true
+        && paymentVerification.status === 'reserved' && paymentVerification.paid_at === null
+        && paymentVerification.offering_code === state.selected_offering_code
+        && paymentVerification.plan_code === state.selected_payment_plan,
       // A direct request is current-turn authority. Accepting an invitation
       // only prepares the call; a later reply to the availability question is
       // the separate authority to dispatch.

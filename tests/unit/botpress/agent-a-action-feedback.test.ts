@@ -322,6 +322,15 @@ describe('Agent A conversation from action feedback', () => {
     authorized.commercial_state.awaiting_reply = 'none';
     expect(continuationCallOfferAuthorizedV1(authorized)).toBe(true);
 
+    const sent = structuredClone(authorized);
+    sent.commercial_state.stage = 'payment_link_sent';
+    expect(continuationCallOfferAuthorizedV1(sent)).toBe(false);
+    sent.commercial_state.payment_verification = {status:'reserved',offering_code:'redes_informaticas',
+      plan_code:'monthly_12',paid_at:null,unpaid_link_for_call:true};
+    expect(continuationCallOfferAuthorizedV1(sent)).toBe(true);
+    sent.capabilities.may_offer_call = false;
+    expect(continuationCallOfferAuthorizedV1(sent)).toBe(false);
+
     const capped = structuredClone(authorized);
     capped.commercial_state.call_offer_count = 2;
     expect(continuationCallOfferAuthorizedV1(capped)).toBe(false);

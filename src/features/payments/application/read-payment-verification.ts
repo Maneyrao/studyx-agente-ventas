@@ -1,3 +1,4 @@
+import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { sql as defaultSql } from '@/lib/db/orchestrator';
 import type { DbClient } from '@/lib/db/types';
 import type { PaymentPlanCode } from '../domain/payment-link';
@@ -38,6 +39,7 @@ export interface PaymentVerificationV1 {
   readonly offering_code: string;
   readonly plan_code: PaymentPlanCode | null;
   readonly paid_at: string | null;
+  readonly unpaid_link_for_call?: true;
   readonly fulfillment?: PaymentFulfillmentV1 | null;
 }
 
@@ -51,12 +53,14 @@ export interface PaymentVerificationV1 {
  */
 export async function loadLatestPaymentVerificationV1(input: {
   readonly workspace_slug: string;
+  readonly call_offer_conversation_id?: string;
   readonly contact_id: string;
   readonly offering_code?: string | null;
   readonly plan_code?: PaymentPlanCode | null;
 }, db: DbClient = defaultSql): Promise<PaymentVerificationV1 | null> {
   const environment = process.env.PAYMENT_LINK_ENVIRONMENT ?? null;
   const rows = await db<Array<{
+    id: string; workspace_id: string; offering_id: string; eligible_link: boolean;
     status: PaymentVerificationStatus;
     offering_code: string;
     plan_code: PaymentPlanCode | null;
@@ -65,7 +69,11 @@ export async function loadLatestPaymentVerificationV1(input: {
     access_message_status: AccessMessageStatus | null;
     access_sent_at: Date | string | null;
   }>>`
-    SELECT payment.status, offering.code AS offering_code,
+    SELECT payment.id, payment.workspace_id, payment.offering_id,
+           (payment.source_conversation_id=${input.call_offer_conversation_id ?? null}::uuid
+             AND payment.checkout_url IS NOT NULL AND payment.pilot_quarantined_at IS NULL
+             AND (payment.checkout_expires_at IS NULL OR payment.checkout_expires_at>now())) AS eligible_link,
+           payment.status, offering.code AS offering_code,
            payment.plan_code, payment.paid_at,
            enrollment.enrollment_status,
            access_notification.status AS access_message_status,
@@ -108,7 +116,16 @@ export async function loadLatestPaymentVerificationV1(input: {
   `;
   const row = rows[0];
   if (!row) return null;
+  // Reuse the promotion ledger's stronger sale-family check, independently
+  // of whether promotions are enabled. A processing payment is not an idle link.
+  const conversation = input.call_offer_conversation_id;
+  const sale = conversation && row.eligible_link && row.status === 'reserved' && row.paid_at === null
+    && row.offering_code === input.offering_code && row.plan_code && row.plan_code === input.plan_code
+    ? await readNegotiationPaymentStateV1(db, { workspace_id: row.workspace_id,
+        contact_id: input.contact_id, conversation_id: conversation, offering_id: row.offering_id })
+    : null;
   return {
+    ...(sale?.may_reopen && sale.payment?.id === row.id ? { unpaid_link_for_call: true as const } : {}),
     status: row.status,
     offering_code: row.offering_code,
     plan_code: row.plan_code,

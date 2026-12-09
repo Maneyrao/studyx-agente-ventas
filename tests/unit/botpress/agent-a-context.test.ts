@@ -670,6 +670,21 @@ describe('buildAgentAContextV1', () => {
     ]);
   });
 
+  it('only exposes the invitation on the exact verified idle link', () => {
+    const claimed = claimedTurn();
+    claimed.sales_context.open_call_offer = null;
+    claimed.conversation_state_v1 = {...claimed.conversation_state_v1!,stage:'payment_link_sent',
+      selected_payment_plan:'monthly_12',awaiting_reply:'none',call_offer_count:0,call_offer_status:'not_offered'};
+    const proof = {status:'reserved' as const,offering_code:'redes-informaticas',
+      plan_code:'monthly_12' as const,paid_at:null,unpaid_link_for_call:true as const};
+    const allowed = (payment: ClaimedTurn['payment_verification']) =>
+      buildAgentAContextV1({...claimed,payment_verification:payment})?.capabilities.may_offer_call;
+    expect(allowed(proof)).toBe(true);
+    expect(allowed({...proof,plan_code:'one_time'})).toBe(false);
+    expect(allowed({...proof,status:'pending'})).toBe(false);
+    expect(allowed({...proof,unpaid_link_for_call:undefined})).toBe(false);
+  });
+
   it('projects the latest canonical Stripe status without treating the customer claim as evidence', () => {
     const claimed = claimedTurn();
     (claimed as ClaimedTurn & {

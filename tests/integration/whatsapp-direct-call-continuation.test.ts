@@ -50,7 +50,7 @@ run('direct call continuation through the receipt handler', () => {
     await new PostgresWhatsAppRouteStore(db).create({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, 'meta');
   });
   afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
-  it.each(['Marcame ya mismo que estoy libre','Llamame ahora','Así es','puedo','si obvio','gracias','sin entrega','vencida','fuente ajena'])('reserves an immediate call after a delivered availability question: %s', async reply => {
+  it.each(['Llamame ahora por favor','Marcame ya mismo que estoy libre','Llamame ahora','Así es','puedo','si obvio','gracias','sin entrega','vencida','fuente ajena'])('reserves an immediate call after a delivered availability question: %s', async reply => {
     const sender = `1512${randomInt(10000000, 99999999)}`;
     const scope = { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId };
     stubWhatsAppPilotFixture(scope,'+'+sender,['turn','message','call','followup']);
@@ -61,7 +61,8 @@ run('direct call continuation through the receipt handler', () => {
       const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;
       return ingestDirectWhatsAppCapture(capture.id,scope,1);
     };
-    const intake = await captureText('Quiero hablar. Soy Ana Pérez, mi correo es ana@example.test');
+    const afterLink = reply==='Llamame ahora por favor';
+    const intake = await captureText(afterLink ? 'Me sigue pareciendo caro. Soy Ana Pérez, mi correo es ana@example.test' : 'Quiero hablar. Soy Ana Pérez, mi correo es ana@example.test');
     const [member] = await db`SELECT contact_id,batch_id FROM messages WHERE id=${intake.turnId}::uuid`;
     await db`UPDATE inbound_batches SET due_at=now()-interval '1 second' WHERE id=${member.batch_id}::uuid`;
     const [claim] = await db`SELECT * FROM claim_inbound_batch(${member.batch_id}::uuid,'availability-fixture',120000)`;
@@ -72,14 +73,26 @@ run('direct call continuation through the receipt handler', () => {
         { field:'apellido',value:'Pérez',operation:'set',source_message_id:intake.turnId,source_quote:'Pérez' },
         { field:'correo',value:'ana@example.test',operation:'set',source_message_id:intake.turnId,source_quote:'ana@example.test' },
       ] }));
-    const direct = reply === 'Marcame ya mismo que estoy libre';
+    if (afterLink) {
+      await db`INSERT INTO conversation_sales_context_states_v1
+        (workspace_id,conversation_id,contact_id,selected_offering_code,selected_payment_plan,stage)
+        VALUES (${workspaceId},${intake.conversationId},${member.contact_id},'ingles_1','monthly_12','payment_link_sent')
+        ON CONFLICT(workspace_id,conversation_id) DO UPDATE SET selected_offering_code='ingles_1',
+          selected_payment_plan='monthly_12',stage='payment_link_sent'`;
+      await db`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,
+        environment,checkout_mode,idempotency_key,plan_code,source_conversation_id,checkout_url)
+        SELECT workspace_id,${member.contact_id},id,30,'USD','reserved','stripe','test','subscription',
+          ${randomUUID()},'monthly_12',${intake.conversationId},'https://example.test/12' FROM offerings
+          WHERE workspace_id=${workspaceId} AND code='ingles_1'`;
+    }
+    const direct = afterLink || reply === 'Marcame ya mismo que estoy libre';
     let earlier: string | undefined;
     const firstTrace = randomUUID(), secondTrace = randomUUID();
     const commit = async (turnId: string, dispatch: boolean) => commitAgentDecision({ turn_id:turnId,trace_id:dispatch ? secondTrace : firstTrace,
       supports_multi_outbound:true,supports_send_fencing:true,transport_ownership:{scope,revision:1},
       agent_turn_v2:{ schema_version:2,proposal:{ schema_version:1,
-        move:{schema_version:1,move:direct && !dispatch ? 'provide_contact_details' : 'request_call',secondary_moves:[],vetoes:[],confidence:1},
-        response:{messages:[dispatch ? 'Te llamamos ahora.' : direct ? 'Gracias por los datos.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
+        move:{schema_version:1,move:afterLink && !dispatch ? 'price_objection' : direct && !dispatch ? 'provide_contact_details' : 'request_call',secondary_moves:[],vetoes:[],confidence:1},
+        response:afterLink && !dispatch ? {messages:['Si querés, te llamo y lo vemos juntos.'],call_offer:'Si querés, te llamo y lo vemos juntos.'} : {messages:[dispatch ? 'Te llamamos ahora.' : direct ? 'Gracias por los datos.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
         proposed_action: dispatch ? {type:'request_call_now',reason:'direct_request', availability:{kind:direct || reply==='Llamame ahora' ? 'immediate_request' : 'availability_reply',source_message_id:earlier ?? turnId,source_quote:earlier || ['sin entrega','vencida'].includes(reply) ? 'si obvio' : reply}} : {type:'none'},
         used_fact_ids:[],used_memory_ids:[],memory_candidates:[],profile_updates:[],profile_requests:[],repair_of:null,
       } },
@@ -105,6 +118,13 @@ run('direct call continuation through the receipt handler', () => {
         attempts:1,decisionId:null,deadlineAt:Date.now()+45000});
     };
     if(reply!=='sin entrega') await deliver(committed,firstTrace);
+    if(afterLink){
+      const [state]=await db`SELECT stage,selected_offering_code,selected_payment_plan,call_offer_count,awaiting_reply
+        FROM conversation_sales_context_states_v1 WHERE conversation_id=${intake.conversationId}`;
+      expect(state).toMatchObject({stage:'payment_link_sent',selected_offering_code:'ingles_1',
+        selected_payment_plan:'monthly_12',call_offer_count:1,awaiting_reply:'call_or_chat'});
+      expect(voice.placeCall).not.toHaveBeenCalled();
+    }
     if(reply==='vencida' || reply==='Llamame ahora') await db`UPDATE agent_decisions SET created_at=now()-interval '16 minutes' WHERE turn_id=${intake.turnId}::uuid`;
     await db`SELECT * FROM complete_inbound_batch(${member.batch_id}::uuid,${claim.claim_token}::uuid)`;
     if(reply==='puedo') await captureText('si obvio');

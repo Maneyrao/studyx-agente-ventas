@@ -137,6 +137,7 @@ function authorize(input: {
   proposal: AgentATurnProposalV1;
   state?: ConversationStateV1;
   intake?: typeof completeIntake;
+  unpaidLink?: boolean;
   mayOfferCall?: boolean;
   mayRequestCall?: boolean;
   customerText?: string;
@@ -159,6 +160,7 @@ function authorize(input: {
     course_bonus: input.courseBonus,
     paid_mention_offering_code:input.paidMention,
     call_policy: {
+      unpaid_link_for_call: input.unpaidLink,
       may_offer_call: input.mayOfferCall ?? true,
       may_request_call_now: input.mayRequestCall ?? true,
     },
@@ -166,6 +168,22 @@ function authorize(input: {
 }
 
 describe('plannerless Agent A authority', () => {
+  it('allows an invitation on an idle link without changing the deal', () => {
+    const current = state({stage:'payment_link_sent', selected_offering_code:'redes_informaticas',
+      selected_payment_plan:'monthly_12', awaiting_reply:'none'});
+    const draft = proposal({move:PRICE_MOVE, response:{messages:['Entiendo tu duda.'],
+      call_offer:'Si querés, te llamo y lo vemos con calma.'}});
+    const input = {state:current, proposal:draft, customerText:'Me sigue pareciendo caro.', unpaidLink:true};
+    expect(authorize(input)).toMatchObject({ok:true,transition:{stage:'payment_link_sent',
+      selected_offering_code:'redes_informaticas',selected_payment_plan:'monthly_12',
+      call_offer_count:1,awaiting_reply:'call_or_chat'}});
+    for (const patch of [{unpaidLink:false},{paymentVerified:true},{mayOfferCall:false},
+      {state:{...current,call_preference:'chat' as const}},{state:{...current,call_offer_count:2 as const}},
+      {state:{...current,awaiting_reply:'payment_confirmation' as const}}]) {
+      expect(authorize({...input,...patch})).toMatchObject({ok:false});
+    }
+  });
+
   it('live 2026-11-10 17:36: a link request with a plan and no persisted plan sends that plan; a persisted plan still wins', () => {
     const link = (plan: 'one_time' | 'monthly_12') => proposal({ move: { schema_version: 1, move: 'request_payment_link', secondary_moves: [],
       vetoes: [], course_reference: 'Redes Informáticas', payment_plan: plan, confidence: 0.9 },

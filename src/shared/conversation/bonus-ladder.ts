@@ -2,12 +2,13 @@
 export function mayOfferCallV1(input: {
   may_respond: boolean; blocked: boolean; active_call: unknown | null;
   call_preference: string; call_offer_status: string; stage: string;
-  payment_reported: boolean; call_offer_count: number;
+  payment_reported: boolean; call_offer_count: number; unpaid_link_for_call?: boolean;
 }): boolean {
   return input.may_respond && !input.blocked && input.active_call === null
     && !['call', 'chat', 'declined'].includes(input.call_preference)
     && input.call_offer_status !== 'accepted'
-    && !['handoff', 'closed', 'payment_link_sent'].includes(input.stage)
+    && !['handoff', 'closed'].includes(input.stage)
+    && (input.stage !== 'payment_link_sent' || input.unpaid_link_for_call === true)
     && !input.payment_reported && input.call_offer_count < 2;
 }
 
