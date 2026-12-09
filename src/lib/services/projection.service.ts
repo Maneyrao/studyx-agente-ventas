@@ -56,6 +56,8 @@ export interface LeadProjectionInput {
   sourceOrder?: number;
   /** Stable trusted producer identity; never part of the visible row. */
   sourceKey?: string;
+  /** Trace a direct inbound without manufacturing an Agent A/B ordering proof. */
+  metaTurnId?: string;
   /** Channel-derived or customer-declared phone shown in the operator row. */
   telefono?: string;
   fechaIngreso?: string;
@@ -192,7 +194,9 @@ async function enqueueLeadProjectionInTransaction(
 ): Promise<EnqueueCompleteLeadProjectionResult> {
   const projectionKey = leadProjectionKey(input.workspaceId, input.contactId);
   const inputSourceOrder = sourceOrder(input);
-  const inputSourceKey = sourceKey(input, inputSourceOrder);
+  const orderedKey = sourceKey(input, inputSourceOrder);
+  const metaTurnId = inputSourceOrder === null ? input.metaTurnId : undefined;
+  const inputSourceKey = metaTurnId ? `agent-a-turn:${metaTurnId}` : orderedKey;
   const hasOrderingProof = inputSourceOrder !== null;
   const persistedSourceOrder = inputSourceOrder ?? 0;
 
@@ -201,6 +205,22 @@ async function enqueueLeadProjectionInTransaction(
       hashtextextended(${JSON.stringify([input.spreadsheetId, input.tabName])}, 0)
     )
   `;
+
+  if (metaTurnId) {
+    // A delayed replay must never re-attribute a newer conversation to an old one.
+    const [origin] = await sql`
+      SELECT m.id FROM messages m
+      JOIN channel_events e ON e.id=m.source_event_id AND e.provider='whatsapp_cloud'
+      JOIN conversations c ON c.id=m.conversation_id AND c.contact_id=m.contact_id
+      JOIN studyx_private.whatsapp_scoped_identities si ON si.contact_id=m.contact_id
+        AND si.canonical_thread_id=c.channel_thread_id AND si.workspace_id=${input.workspaceId}::uuid
+        AND e.integration_id=si.waba_id||':'||si.phone_number_id
+      WHERE m.id=${metaTurnId}::uuid AND m.contact_id=${input.contactId}::uuid AND m.direction='inbound'
+        AND NOT EXISTS (SELECT 1 FROM messages newer WHERE newer.contact_id=m.contact_id
+          AND newer.direction='inbound' AND newer.batch_id IS DISTINCT FROM m.batch_id
+          AND newer.created_at>=m.created_at)`;
+    if (!origin) return null;
+  }
 
   for (let attempt = 0; attempt < MAX_ROW_RESERVE_ATTEMPTS; attempt++) {
     const existingRows = await sql<ExistingRow[]>`
@@ -253,7 +273,8 @@ async function enqueueLeadProjectionInTransaction(
           ))
         || (!hasOrderingProof && (
           existingSourceOrder > 0
-          || (existing.payload && sha256Hex(existing.payload) === payloadHash)
+          || (existing.payload && sha256Hex(existing.payload) === payloadHash
+            && !(metaTurnId && !existing.source_key))
         ))
       ) {
         return { id: existing.id, rowNumber: existing.row_number, changed: false };
@@ -264,7 +285,7 @@ async function enqueueLeadProjectionInTransaction(
             payload_hash = ${payloadHash},
             source_order = CASE WHEN ${hasOrderingProof}
               THEN ${persistedSourceOrder} ELSE source_order END,
-            source_key = CASE WHEN ${hasOrderingProof}
+            source_key = CASE WHEN ${hasOrderingProof || !!metaTurnId}
               THEN ${inputSourceKey}::text ELSE source_key END,
             state = 'pending',
             available_at = now(),
@@ -330,6 +351,7 @@ async function enqueueLeadProjectionInTransaction(
 }
 
 export interface InboundLeadProjectionInput {
+  metaTurnId?: string;
   contactId: string;
   phone: string;
   nombre?: string;
@@ -412,6 +434,7 @@ export async function upsertInboundLeadProjection(
         contactId: input.contactId,
         spreadsheetId: sheets.spreadsheetId,
         tabName: sheets.tabName,
+        metaTurnId: input.metaTurnId,
         telefono: input.phone,
         fechaIngreso: workspace.fecha_ingreso,
         horaInicio: workspace.hora_inicio,
@@ -473,6 +496,7 @@ export async function upsertCommittedLeadStateProjection(
       fecha_venta: string | null;
       membership_metadata: Record<string, unknown>;
       delivery_state: string | null;
+      meta_turn_id: string | null;
       has_deferred_lead_projection: boolean;
     }>>`
       SELECT
@@ -492,6 +516,11 @@ export async function upsertCommittedLeadStateProjection(
         paid.fecha_venta,
         COALESCE(membership.metadata, '{}'::jsonb) AS membership_metadata,
         delivery.state AS delivery_state,
+        CASE WHEN EXISTS (SELECT 1 FROM messages inbound
+          JOIN channel_events e ON e.id=inbound.source_event_id AND e.provider='whatsapp_cloud'
+          WHERE inbound.id=decision.turn_id AND inbound.contact_id=message.contact_id
+            AND inbound.conversation_id=message.conversation_id AND inbound.direction='inbound')
+          THEN decision.turn_id END AS meta_turn_id,
         (delivery.deferred_lead_projection IS NOT NULL) AS has_deferred_lead_projection
       FROM messages AS message
       JOIN conversation_sales_context_states_v1 AS state
@@ -551,6 +580,7 @@ export async function upsertCommittedLeadStateProjection(
       contactId: row.contact_id,
       spreadsheetId: sheets.spreadsheetId,
       tabName: sheets.tabName,
+      metaTurnId: row.meta_turn_id ?? undefined,
       telefono: row.declared_phone ?? row.phone,
       fechaIngreso: row.fecha_ingreso,
       horaInicio: row.hora_inicio,
