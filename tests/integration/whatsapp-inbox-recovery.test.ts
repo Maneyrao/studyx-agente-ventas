@@ -2,6 +2,8 @@ import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openIndependentLocalTestDatabases } from '../helpers/db';
+import { readDirectWhatsAppJobOwnership } from '@/features/messaging/adapters/whatsapp-direct-job-ownership';
+import { createDirectWhatsAppProcessors } from '@/features/messaging/application/run-whatsapp-direct-job';
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 import { assertLegacyWhatsAppIngressOwnership } from '@/features/messaging/adapters/postgres-whatsapp-direct-ingress';
@@ -71,6 +73,66 @@ run('durable inbox recovery', () => {
     const recovered = (await jobs.claim('sweeper',120000))!;
     expect(recovered.captureId).toBe(first.captureId); expect(recovered.token).not.toBe(first.token);
     expect(await jobs.finish(first)).toBe(false); expect(await jobs.finish(recovered)).toBe(true);
+  });
+  it('fences a lease lost during normalization before model initiation and recovers with a new consumer', async () => {
+    const scope = { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId };
+    const jobs = new PostgresWhatsAppInboxJobs(clients[0], scope);
+    await capture('5491100001240');
+    const first = (await jobs.claim('normalizing', 120000))!;
+    const runModel = vi.fn();
+    const deliver = vi.fn();
+    const owns = async (job: typeof first) => clients[0].begin(async tx => {
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      return readDirectWhatsAppJobOwnership(tx, job);
+    });
+    expect(await owns(first)).toEqual({ owned: true });
+    const processors = createDirectWhatsAppProcessors({ owns,
+      coalesce: async () => {
+        await clients[0]`UPDATE studyx_private.whatsapp_inbox_jobs SET lease_until=now()-interval '1 second' WHERE capture_id=${first.captureId}::uuid`;
+        return { batchId: randomUUID() };
+      }, confirmed: async () => null, claim: vi.fn().mockResolvedValue({ outcome: 'claimed' }), run: runModel, deliver, receipt: vi.fn() });
+    expect(await processors.processCapture(first)).toMatchObject({ outcome: 'held', reason: 'WHATSAPP_JOB_LEASE_LOST' });
+    expect(runModel).not.toHaveBeenCalled(); expect(deliver).not.toHaveBeenCalled();
+    const recovered = (await new PostgresWhatsAppInboxJobs(clients[1], scope).claim('restarted', 120000))!;
+    expect(recovered.captureId).toBe(first.captureId);
+    expect(await owns(first)).toMatchObject({ owned: false, reason: 'WHATSAPP_JOB_LEASE_LOST' });
+    expect(await owns(recovered)).toEqual({ owned: true });
+    expect(await jobs.retry(first, 1, true)).toBe(false);
+    expect(await jobs.finish(recovered)).toBe(true);
+  });
+  it('distinguishes legitimate route and participant changes and rejects cross-scope lease proofs', async () => {
+    const scope = { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId };
+    const jobs = new PostgresWhatsAppInboxJobs(clients[0], scope);
+    await capture('5491100001241');
+    const first = (await jobs.claim('route-change', 120000))!;
+    expect(await readDirectWhatsAppJobOwnership(clients[0], first)).toEqual({ owned: true });
+    stubWhatsAppPilotFixture(scope, '+5491100001242', ['turn']);
+    expect(await readDirectWhatsAppJobOwnership(clients[0], first)).toMatchObject({ reason: 'PILOT_SCOPE_DENIED' });
+    stubWhatsAppPilotFixture(scope, '+5491100001241', ['turn']);
+    await clients[0].begin(async tx => {
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      for (const token of [first.token, randomUUID()]) {
+        const [result] = await tx`SELECT studyx_private.whatsapp_inbox_lease_owned(${first.captureId}::uuid,${token}::uuid,
+          ${workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId}) AS owned`;
+        expect(result.owned).toBe(token === first.token);
+      }
+      const [other] = await tx`SELECT studyx_private.whatsapp_inbox_lease_owned(${first.captureId}::uuid,${first.token}::uuid,
+        ${workspaceId}::uuid,${scope.wabaId},'other-number') AS owned`;
+      expect(other.owned).toBe(false);
+      const [privilege] = await tx`SELECT has_table_privilege(current_user,'studyx_private.whatsapp_inbox_jobs','SELECT') AS allowed`;
+      expect(privilege.allowed).toBe(false);
+    });
+    const rollback = new Error('rollback-route-fixture');
+    await clients[0].begin(async tx => {
+      const routes = new PostgresWhatsAppRouteStore(tx);
+      await routes.changeOwner(scope, 1, 'botpress');
+      expect(await readDirectWhatsAppJobOwnership(tx, first)).toMatchObject({ reason: 'WHATSAPP_ROUTE_OWNER_CHANGED' });
+      await routes.changeOwner(scope, 2, 'meta');
+      expect(await readDirectWhatsAppJobOwnership(tx, first)).toMatchObject({ reason: 'WHATSAPP_ROUTE_REVISION_CHANGED' });
+      expect(await readDirectWhatsAppJobOwnership(tx, { ...first, expectedRevision: 3 })).toEqual({ owned: true });
+      throw rollback;
+    }).catch(error => { if (error !== rollback) throw error; });
+    await jobs.finish(first);
   });
   it('backs off and holds unsupported work without consuming it', async () => {
     const jobs = new PostgresWhatsAppInboxJobs(clients[0], { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId });

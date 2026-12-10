@@ -1,3 +1,4 @@
+import { claimWhatsAppInboxFixture } from '../helpers/claimed-whatsapp-inbox-job';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { spawnSync } from 'node:child_process';
 import { randomUUID, randomInt } from 'node:crypto';
@@ -15,6 +16,7 @@ import type { WhatsAppMediaChannel } from '@/features/messaging/ports/message-ch
 import type { VoiceProvider } from '@/features/calls/ports/voice-provider';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { processCapture } from '@/features/messaging/application/run-whatsapp-direct-job';
 import type { WhatsAppInboxJob } from '@/features/messaging/ports/whatsapp-inbox-jobs';
 
@@ -62,6 +64,7 @@ run('portable direct Agent A turn', () => {
     }
     const job: WhatsAppInboxJob = { captureId: captureIds[0], scope: { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId },
       expectedRevision: 1, kind: 'message', token: randomUUID(), attempts: 1, decisionId: null, deadlineAt: Date.now() + 45000 };
+    Object.assign(job, await claimWhatsAppInboxFixture(db, job));
     expect(await processCapture(job)).toMatchObject({ outcome: 'waiting' });
     const [batch] = await db`SELECT direct_batch_id AS id FROM studyx_private.whatsapp_webhook_inbox WHERE id=${job.captureId}::uuid`;
     const members = await db`SELECT id FROM messages WHERE batch_id=${batch.id}::uuid AND direction='inbound'`;
@@ -94,7 +97,7 @@ run('portable direct Agent A turn', () => {
     const result = await processCapture(job);
     expect(result).toMatchObject({ outcome: 'done' });
     expect(requests).toBe(1); expect(sends).toBe(1);
-    const replay = await processCapture({ ...job, token: randomUUID(), attempts: 2 });
+    const replay = await processCapture({ ...job, token: job.token, attempts: 2 });
     expect(replay).toEqual(result); expect(requests).toBe(1); expect(sends).toBe(1);
     expect(await db`SELECT id FROM sheet_projection_rows WHERE projection_key=${projectionKey}`).toHaveLength(1);
     if (!result.decisionId) throw new Error('PERSISTED_DECISION_MISSING');
@@ -112,6 +115,7 @@ run('portable direct Agent A turn', () => {
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
     const job: WhatsAppInboxJob = { captureId: capture.id, scope: { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId },
       expectedRevision: 1, kind: 'message', token: randomUUID(), attempts: 1, decisionId: null, deadlineAt: Date.now() + 45000 };
+    Object.assign(job, await claimWhatsAppInboxFixture(db, job));
     expect(await processCapture(job)).toMatchObject({ outcome: 'waiting' });
     const [incoming] = await db`SELECT m.batch_id,m.metadata->>'message_type' AS message_type,m.content FROM messages m
       JOIN studyx_private.whatsapp_webhook_inbox i ON i.direct_batch_id=m.batch_id WHERE i.id=${capture.id}::uuid`;
@@ -146,6 +150,7 @@ run('portable direct Agent A turn', () => {
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
     const job: WhatsAppInboxJob = { captureId: capture.id, scope: { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId },
       expectedRevision: 1, kind: 'message', token: randomUUID(), attempts: 1, decisionId: null, deadlineAt: Date.now() + 45000 };
+    Object.assign(job, await claimWhatsAppInboxFixture(db, job));
     await processCapture(job);
     const [member] = await db`SELECT m.contact_id FROM messages m JOIN studyx_private.whatsapp_webhook_inbox i
       ON i.direct_batch_id=m.batch_id WHERE i.id=${capture.id}::uuid LIMIT 1`;
@@ -163,6 +168,7 @@ run('portable direct Agent A turn', () => {
       expectedRevision: 1, kind: 'message', token: randomUUID(), attempts: 1, decisionId: null, deadlineAt: Date.now() + 45000 };
     const failure = vi.spyOn(projectionService, 'upsertInboundLeadProjection').mockRejectedValueOnce(new Error('INBOUND_LEAD_PROJECTION_UNAVAILABLE'));
     try {
+      Object.assign(job, await claimWhatsAppInboxFixture(db, job));
       await expect(processCapture(job)).rejects.toThrow('INBOUND_LEAD_PROJECTION_UNAVAILABLE');
     } finally { failure.mockRestore(); }
     const [linked] = await db`SELECT direct_batch_id FROM studyx_private.whatsapp_webhook_inbox WHERE id=${capture.id}::uuid`;
@@ -170,9 +176,9 @@ run('portable direct Agent A turn', () => {
     const [origin] = await db`SELECT id,contact_id FROM messages WHERE batch_id=${linked.direct_batch_id}::uuid LIMIT 1`;
     const key = leadProjectionKey(workspaceId, origin.contact_id);
     expect(await db`SELECT id FROM sheet_projection_rows WHERE projection_key=${key}`).toHaveLength(0);
-    expect(await processCapture({ ...job, token: randomUUID(), attempts: 2 })).toMatchObject({ outcome: 'waiting' });
+    expect(await processCapture({ ...job, token: job.token, attempts: 2 })).toMatchObject({ outcome: 'waiting' });
     expect(await db`SELECT id FROM sheet_projection_rows WHERE projection_key=${key}`).toHaveLength(1);
-    await processCapture({ ...job, token: randomUUID(), attempts: 3 });
+    await processCapture({ ...job, token: job.token, attempts: 3 });
     expect(await db`SELECT id FROM sheet_projection_rows WHERE projection_key=${key}`).toHaveLength(1);
     expect(await db`SELECT id FROM agent_decisions WHERE turn_id=${origin.id}::uuid`).toHaveLength(0);
   });
@@ -186,6 +192,7 @@ run('portable direct Agent A turn', () => {
     const [capture] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
     const job: WhatsAppInboxJob = { captureId: capture.id, scope: { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId },
       expectedRevision: 1, kind: 'message', token: randomUUID(), attempts: 1, decisionId: null, deadlineAt: Date.now() + 45000 };
+    Object.assign(job, await claimWhatsAppInboxFixture(db, job));
     await processCapture(job);
     const [origin] = await db`SELECT m.id,m.contact_id,m.batch_id FROM messages m JOIN studyx_private.whatsapp_webhook_inbox i
       ON i.direct_batch_id=m.batch_id WHERE i.id=${capture.id}::uuid LIMIT 1`;
@@ -214,7 +221,11 @@ run('portable direct Agent A turn', () => {
     const [profile] = await db`SELECT email FROM contacts WHERE id=${origin.contact_id}::uuid`;
     expect(profile.email).toBeNull();
     expect(nextCaptureId).toBeTruthy();
-    const next = await processCapture({ ...job, captureId: nextCaptureId!, token: randomUUID() });
+    const jobs = new PostgresWhatsAppInboxJobs(db, job.scope);
+    expect(await jobs.retry(job, 0, true)).toBe(true);
+    const nextJob = (await jobs.claim('new-inbound', 120000))!;
+    expect(nextJob.captureId).toBe(nextCaptureId);
+    const next = await processCapture(nextJob);
     expect(next.outcome).toBe('waiting');
     const [linked] = await db`SELECT direct_batch_id FROM studyx_private.whatsapp_webhook_inbox WHERE id=${nextCaptureId}::uuid`;
     expect(linked.direct_batch_id).toBeTruthy(); expect(linked.direct_batch_id).not.toBe(origin.batch_id);

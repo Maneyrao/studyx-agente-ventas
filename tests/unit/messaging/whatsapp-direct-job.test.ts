@@ -51,7 +51,7 @@ describe('direct inbox orchestration boundary', () => {
     for (const check of [1, 2, 3]) {
       const { ports, processors } = fixture(); let current = 0;
       vi.mocked(ports.owns).mockImplementation(async () => ++current !== check);
-      expect(await processors.processCapture(job)).toEqual({ outcome: 'held' }); expect(ports.run).not.toHaveBeenCalled();
+      expect(await processors.processCapture(job)).toMatchObject({ outcome: 'held', reason: 'OWNERSHIP_NOT_CONFIRMED' }); expect(ports.run).not.toHaveBeenCalled();
     }
   });
   it('signals only after winning the claim and stops before delivery, including failures', async () => {
@@ -127,5 +127,40 @@ describe('recoverable direct configuration holds', () => {
     const { ports, processors } = fixture();
     vi.mocked(ports.receipt).mockRejectedValue(new Error('WHATSAPP_DIRECT_CONFIGURATION_PENDING'));
     expect(await processors.processStatus(job)).toEqual({ outcome: 'waiting', retryAfterMs: 30_000 });
+  });
+});
+
+describe('inbox hold provenance', () => {
+  it('preserves the decisive owner or revision failure without starting a model', async () => {
+    for (const reason of ['WHATSAPP_ROUTE_MISSING', 'WHATSAPP_ROUTE_OWNER_CHANGED', 'WHATSAPP_ROUTE_REVISION_CHANGED', 'PILOT_SCOPE_DENIED', 'WHATSAPP_JOB_LEASE_LOST']) {
+      const { ports, processors } = fixture();
+      vi.mocked(ports.owns).mockResolvedValue({ owned: false, reason });
+      expect(await processors.processCapture(job)).toMatchObject({ outcome: 'held', reason });
+      expect(ports.coalesce).not.toHaveBeenCalled();
+      expect(ports.run).not.toHaveBeenCalled();
+      expect(ports.deliver).not.toHaveBeenCalled();
+    }
+  });
+  it('fences a replaced lease after winning the batch without generating or delivering', async () => {
+    const { ports, processors } = fixture();
+    vi.mocked(ports.owns).mockResolvedValueOnce(true).mockResolvedValueOnce(true)
+      .mockResolvedValueOnce({ owned: false, reason: 'WHATSAPP_JOB_LEASE_LOST' });
+    expect(await processors.processCapture(job)).toMatchObject({ outcome: 'held', reason: 'WHATSAPP_JOB_LEASE_LOST' });
+    expect(ports.claim).toHaveBeenCalledOnce();
+    expect(ports.run).not.toHaveBeenCalled(); expect(ports.deliver).not.toHaveBeenCalled();
+  });
+  it('distinguishes a superseding inbound during repair from an owner change', async () => {
+    const { ports, processors } = fixture();
+    vi.mocked(ports.run).mockRejectedValue(new Error('WHATSAPP_NEWER_INBOUND'));
+    expect(await processors.processCapture(job)).toEqual({ outcome: 'held', reason: 'WHATSAPP_NEWER_INBOUND', classification: 'superseded' });
+    expect(ports.deliver).not.toHaveBeenCalled();
+  });
+  it('distinguishes abandoned and absent batches without interpreting either as ownership loss', async () => {
+    for (const outcome of ['abandoned', 'not_found']) {
+      const { ports, processors } = fixture();
+      vi.mocked(ports.claim).mockResolvedValue({ outcome });
+      expect(await processors.processCapture(job)).toMatchObject({ outcome: 'held', reason: outcome === 'abandoned' ? 'BATCH_ABANDONED' : 'BATCH_NOT_FOUND' });
+      expect(ports.run).not.toHaveBeenCalled();
+    }
   });
 });
