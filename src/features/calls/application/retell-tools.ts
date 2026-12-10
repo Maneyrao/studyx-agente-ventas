@@ -209,6 +209,17 @@ const RETELL_NON_ANALYSIS_RESULT_KEYS = new Set([
   'revision',
 ]);
 
+// A voicemail note is not a commercial analysis. Never infer the missing flags.
+const PARTIAL_RESULT_KEYS = new Set([
+  'resultado', 'resumen', 'call_summary', 'compromiso_pendiente', 'revision',
+  'objeciones', 'proximo_paso', 'nivel_interes', 'curso',
+]);
+function isPartialCallResult(value: Record<string, unknown>): boolean {
+  return (value.resultado === 'buzon_de_voz' || value.resultado === 'corto_la_llamada')
+    && value.compromiso_pendiente !== undefined
+    && Object.keys(value).every(key => PARTIAL_RESULT_KEYS.has(key));
+}
+
 function hasRetellExtendedResultFields(value: Record<string, unknown>): boolean {
   return Object.keys(value).some((key) => !RETELL_NON_ANALYSIS_RESULT_KEYS.has(key));
 }
@@ -291,7 +302,7 @@ const ToolArgsSchemas = {
   }).strict().refine((value) => value.resumen !== undefined || value.call_summary !== undefined)
     .superRefine((value, context) => {
       const hasExtendedField = hasRetellExtendedResultFields(value);
-      if (!hasExtendedField) return;
+      if (!hasExtendedField || isPartialCallResult(value)) return;
       for (const key of [
         'objecion_principal', 'nivel_interes', 'link_pago_enviado', 'pago_confirmado',
         'pidio_humano', 'pidio_no_contactar', 'pregunto_si_es_ia',
@@ -741,12 +752,13 @@ async function recordResult(
     args.proximo_paso ? `Próximo paso: ${args.proximo_paso}` : null,
     args.curso ? `Curso: ${args.curso}` : null,
   ].filter((value): value is string => value !== null).join('\n');
-  const extended = hasRetellExtendedResultFields(args as Record<string, unknown>);
+  const partial = isPartialCallResult(args);
+  const extended = !partial && hasRetellExtendedResultFields(args);
+  // A later full tool result must not collide with the provisional note.
+  const eventKey = `retell:${partial ? 'partial' : 'tool'}:call_analyzed:${envelope.call.call_id}`;
   const event: CallEvent = {
     schema_version: 1,
-    event_id: args.revision === undefined
-      ? `retell:tool:call_analyzed:${envelope.call.call_id}`
-      : `retell:tool:call_analyzed:${envelope.call.call_id}:revision:${args.revision}`,
+    event_id: args.revision === undefined ? eventKey : `${eventKey}:revision:${args.revision}`,
     call_id: callId,
     event_type: 'analyzed',
     sequence: 3,
@@ -769,6 +781,7 @@ async function recordResult(
         ...(args.enviar_resumen_whatsapp === undefined
           ? {}
           : { enviar_resumen_whatsapp: args.enviar_resumen_whatsapp }),
+        ...(partial ? { compromiso_pendiente: args.compromiso_pendiente } : {}),
         ...(extended ? {
           resultado: args.resultado,
           ...(args.call_summary === undefined ? {} : { call_summary: args.call_summary }),

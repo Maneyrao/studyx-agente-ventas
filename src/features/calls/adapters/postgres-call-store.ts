@@ -56,7 +56,7 @@ function eventPayloadHash(event: CallEvent): string {
   // The timestamp is transport metadata, not semantic analysis evidence.
   const identity = event.event_type === 'analyzed'
     && event.provider === 'retell'
-    && event.event_id.startsWith('retell:tool:call_analyzed:')
+    && (event.event_id.startsWith('retell:tool:call_analyzed:') || event.event_id.startsWith('retell:partial:call_analyzed:'))
     ? { ...event, occurred_at: undefined }
     : event;
   return createHash('sha256').update(JSON.stringify(identity), 'utf8').digest('hex');

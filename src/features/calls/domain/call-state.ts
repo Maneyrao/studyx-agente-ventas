@@ -38,7 +38,7 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
 
   const output: Record<string, unknown> = {};
   const toolRevision = (event: CallEvent): number => (
-    event.event_id.startsWith('retell:tool:')
+    (event.event_id.startsWith('retell:tool:') || event.event_id.startsWith('retell:partial:'))
       && event.payload.event_type === 'analyzed'
       ? event.payload.revision ?? 0
       : 0
@@ -52,6 +52,7 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
   ];
   const enrichmentOrder = [...analyzed].sort((left, right) => {
     const sourceRank = (event: CallEvent): number => {
+      if (event.event_id.startsWith('retell:partial:')) return 3;
       if (event.event_id.startsWith('retell:webhook:')) return 0;
       if (event.event_id.startsWith('retell:call_analyzed:')) return 1;
       return 2;
@@ -62,6 +63,7 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
   });
   const operationalOrder = [...analyzed].sort((left, right) => {
     const sourceRank = (event: CallEvent): number => {
+      if (event.event_id.startsWith('retell:partial:')) return 3;
       if (event.event_id.startsWith('retell:tool:')) return 0;
       if (event.event_id.startsWith('retell:webhook:')) return 1;
       return 2;

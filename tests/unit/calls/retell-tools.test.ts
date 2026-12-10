@@ -652,6 +652,30 @@ describe('Retell P0 tool boundary', () => {
     }));
   });
 
+  it.each(['buzon_de_voz', 'corto_la_llamada'])('records a limited %s without synthetic commercial facts', async resultado => {
+    const deps = dependencies();
+    const args = { resultado, resumen: 'Sin conversación.', compromiso_pendiente: 'Sin compromiso' };
+    const res = await invoke('registrar_resultado', envelope('registrar_resultado', args), deps);
+    expect(res.body).toEqual({ ok: true, recorded: true });
+    expect(deps.calls.appendEvent).toHaveBeenCalledWith(expect.objectContaining({
+      event_id: `retell:partial:call_analyzed:${providerCallId}`,
+      payload: { event_type: 'analyzed', analysis: {
+        result: resultado, nivel_interes: null, objecion: null, notas: args.resumen,
+        compromiso_pendiente: args.compromiso_pendiente,
+      } },
+    }));
+  });
+
+  it.each([{ resultado: 'venta_confirmada' }, { pago_confirmado: true }, { plan_code: 'one_time' },
+    { pidio_no_contactar: false }, { enviar_resumen_whatsapp: true }])('keeps incomplete commercial reports blocked %j', async extra => {
+    const deps = dependencies();
+    const res = await invoke('registrar_resultado', envelope('registrar_resultado', {
+      resultado: 'buzon_de_voz', resumen: 'Sin conversación.', compromiso_pendiente: 'Sin compromiso', ...extra,
+    }), deps);
+    expect(res.body).toMatchObject({ ok: false, error: { code: 'INVALID_TOOL_REQUEST' } });
+    expect(deps.calls.appendEvent).not.toHaveBeenCalled();
+  });
+
   it('maps nulo to canonical null and records the shared analyzed event without direct effects', async () => {
     const deps = dependencies();
     const result = await invoke('registrar_resultado', envelope('registrar_resultado', {
