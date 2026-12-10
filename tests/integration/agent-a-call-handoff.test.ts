@@ -813,6 +813,23 @@ run('agent a call handoff — refusals reserve nothing', () => {
     ]);
   });
 
+  it.each(['active', 'inactive'] as const)('rejects a foreign verified route even with %s membership', async status => {
+    const identity = newIdentity();
+    const turnId = await seedTurn(identity, 'Llamame ahora');
+    const [turn] = await db!`SELECT contact_id,conversation_id FROM messages WHERE id=${turnId}::uuid`;
+    const [other] = await db!`INSERT INTO workspaces (slug, display_name, status, environment)
+      VALUES (${'other-' + randomUUID()}, 'Other business', 'active', 'staging') RETURNING id`;
+    await db!`INSERT INTO workspace_contacts (workspace_id,contact_id,lifecycle_status)
+      VALUES (${other.id}::uuid,${turn.contact_id}::uuid,${status})`;
+    await expect(reserveCallForDecision(db!, {
+      verified_inbound_workspace_id: other.id, turn_id: turnId, trace_id: randomUUID(), decision_id: randomUUID(),
+      contact_id: turn.contact_id, conversation_id: turn.conversation_id, contact_name: 'Ana', phone: identity.phone,
+      consent_messages: [{ id: turnId, content: 'Llamame ahora' }],
+      course_of_interest: null, prompt_version: 'studyx-agent-a-sales-bridge-v1',
+    })).rejects.toMatchObject({ reason: 'CALL_WORKSPACE_UNRESOLVED' });
+    expect(await sessionsByTurn(turnId)).toHaveLength(0);
+  });
+
   it('an incomplete durable profile is refused even when the caller supplies a spoofed phone argument', async () => {
     const identity = newIdentity();
     const context = await processInboundMessage({

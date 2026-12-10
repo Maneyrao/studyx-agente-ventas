@@ -672,6 +672,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       }
 
     const turn = await loadTurnPolicy(validatedInput.turn_id, db);
+    let verifiedInboundWorkspaceId: string | undefined;
     const restrictedLocalPilot = turn.channel === 'whatsapp' && turn.provider === 'whatsapp_cloud'
       && isRestrictedMetaTestCommit(validatedInput) && await isRestrictedLocalMetaTestTurn(db, turn.id);
     if (!restrictedLocalPilot && turn.channel === 'whatsapp' && turn.transport_workspace_id
@@ -686,6 +687,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         workspaceId: turn.transport_workspace_id, wabaId: turn.integration_id.split(':')[0],
         phoneNumberId: turn.whatsapp_business_phone_number_id,
       } });
+      // Only after the route lock and the exact inbound receipt/thread check.
+      if (validatedInput.transport_ownership) verifiedInboundWorkspaceId = turn.transport_workspace_id;
     }
     // Capability-gated so legacy callers retain their established concurrency
     // contract. The current Botpress workflow opts in: if a customer sends a
@@ -1968,7 +1971,11 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
             })
           : -1;
         if (preparedAgentTurn && !availabilitySourceId) throw new DecisionPolicyError('CALL_CONFIRMATION_REQUIRED');
+        if (verifiedInboundWorkspaceId && preparedAgentWorkspaceId && preparedAgentWorkspaceId !== verifiedInboundWorkspaceId) {
+          throw new DecisionPolicyError('CALL_WORKSPACE_UNRESOLVED');
+        }
         callRequest = await reserveCallForDecision(db, {
+          verified_inbound_workspace_id: verifiedInboundWorkspaceId,
           turn_id: validatedInput.turn_id,
           trace_id: validatedInput.trace_id,
           decision_id: decisionId,
