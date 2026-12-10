@@ -1,3 +1,4 @@
+import { auditRetellTool, writeRetellReceipt } from '@/features/calls/adapters/retell-tool-audit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PostgresRetellOrchestrationStore } from '@/features/calls/adapters/postgres-retell-orchestration-store';
@@ -1085,6 +1086,71 @@ run('Retell five tools PostgreSQL adapter', () => {
       text: 'Diplomados disponibles en Studyx\n\n• Fotografía con Celulares para Tiendas Online' });
     await db!`UPDATE offerings SET status='archived' WHERE workspace_id=${ids.workspaceId}::uuid`;
     await expect(store.sendMaterial(request)).resolves.toMatchObject({ sent: false, reason: 'MATERIAL_UNAVAILABLE' });
+  });
+
+  it('records receipt, verified call and HTTP 200 rejection with only write access for the runtime', async () => {
+    const ids = await callFixture();
+    const requestId = randomUUID();
+    await db!.begin(async tx => {
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      const [priv] = await tx`SELECT has_table_privilege(current_user,'studyx_private.retell_tool_requests','SELECT') AS readable`;
+      expect(priv.readable).toBe(false);
+      const result = await auditRetellTool('enviar_link_pago', async trace => {
+        await trace.start();
+        await trace.correlated(ids.callId);
+        return Response.json({ ok: false, error: { code: 'PLAN_SELECTION_REQUIRED' } });
+      }, async receipt => { await writeRetellReceipt(tx, { ...receipt, requestId }); });
+      expect(result.status).toBe(200);
+    });
+    const [receipt] = await db!`SELECT * FROM studyx_private.retell_tool_requests WHERE request_id=${requestId}::uuid`;
+    expect(receipt).toMatchObject({ call_id: ids.callId, workspace_id: ids.workspaceId, accepted: false,
+      phase: 'execution', error_code: 'PLAN_SELECTION_REQUIRED', http_status: 200, send_state: 'rejected' });
+    expect(receipt.completed_at).not.toBeNull();
+  });
+
+  it('deduplicates by approved story within one call and keeps different stories distinct', async () => {
+    const ids = await callFixture();
+    for (const code of ['introduccion_catering', 'diseno_photoshop']) {
+      await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
+        VALUES(${ids.workspaceId}::uuid,${code},${code},'course','active','Curso de prueba','fixed',360,'USD','one_time')`;
+    }
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, { sendOutbound: outbound.send });
+    for (const course of ['introduccion_catering', 'diseno_photoshop', 'introduccion_catering', 'diseno_photoshop']) {
+      expect((await store.sendMaterial({ callId: ids.callId, contactId: ids.contactId, conversationId: ids.conversationId,
+        workspaceSlug: ids.workspaceSlug, type: 'testimonios', course })).sent).toBe(true);
+    }
+    expect(outbound.calls).toHaveLength(2);
+    expect(outbound.calls[0].text).toContain('Cristian y Ana María');
+    expect(outbound.calls[1].text).toContain('Amparo y Edson');
+  });
+
+  it('uses the active course and official PDF and real testimonials when material tags are missing', async () => {
+    const ids = await callFixture({ selectedOfferingCode: null, courseInCallSnapshot: 'masoterapia' });
+    await db!`UPDATE offerings SET code='masoterapia' WHERE id=${ids.offeringId}::uuid`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, { sendOutbound: outbound.send });
+    const request = { callId: ids.callId, contactId: ids.contactId, conversationId: ids.conversationId,
+      workspaceSlug: ids.workspaceSlug, type: 'temario' as const };
+    vi.stubEnv('STUDYX_PUBLIC_ASSET_BASE_URL', 'https://assets.example.test');
+    try {
+      for (const course of [undefined, 'masoterapia']) {
+        expect((await store.sendMaterial({ ...request, course })).sent).toBe(true);
+        expect((await store.sendMaterial({ ...request, course, type: 'testimonios' })).sent).toBe(true);
+      }
+      expect(outbound.calls).toHaveLength(2);
+      expect(outbound.calls[0]).toMatchObject({ text: expect.stringContaining('https://assets.example.test/programas/masoterapia.pdf'),
+        authorizedEgress: { authorized_urls: ['https://assets.example.test/programas/masoterapia.pdf'] } });
+      expect(outbound.calls[1].text).toContain('Felipe Serrano');
+      expect(outbound.calls[1].text).toContain('Oficios');
+      expect(outbound.calls[1].text).not.toContain('Masoterapia');
+      expect((await store.sendMaterial({ ...request, course: 'foreign' })).sent).toBe(false);
+      vi.stubEnv('STUDYX_PUBLIC_ASSET_BASE_URL', '');
+      expect((await store.sendMaterial(request)).sent).toBe(false);
+      await db!`UPDATE offerings SET status='archived' WHERE id=${ids.offeringId}::uuid`;
+      expect((await store.sendMaterial({ ...request, type: 'testimonios' })).sent).toBe(false);
+      expect(outbound.calls).toHaveLength(2);
+    } finally { vi.unstubAllEnvs(); }
   });
 
   it('sends approved material only when exact canonical URL/fact authorization passes', async () => {

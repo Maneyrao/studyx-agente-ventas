@@ -76,6 +76,10 @@ export function fichaCombinationCodesV1(offeringCode: string): string[] {
   return [...new Set([...(ficha ? combinaloCodes(ficha) : []), ...fromRoutes])].filter((code) => code !== offeringCode);
 }
 
+export function fichaAcademyV1(offeringCode: string): string | null {
+  return BY_CODE.get(offeringCode)?.academia ?? null;
+}
+
 export function fichaOfferingCodes(): readonly string[] {
   return [...BY_CODE.keys()];
 }

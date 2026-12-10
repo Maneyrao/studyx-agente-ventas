@@ -1,3 +1,4 @@
+import { POST as requestMaterial } from '@/app/retell/tools/enviar-material/route';
 import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { NextRequest } from 'next/server';
 import { GET as dispatchBonusCron } from '@/app/api/cron/whatsapp-commercial-followups/route';
@@ -210,6 +211,35 @@ run('owned direct WhatsApp scheduled followups',()=>{
     expect(await new PostgresPostCallFollowupStore(db).revalidateFollowup({call_id:f.callId,trace_id:randomUUID()})).toEqual({do_not_contact:true});
     const [permission]=await db`SELECT consent_status FROM contact_channel_permissions WHERE contact_id=${f.contactId}::uuid AND channel='whatsapp'`;expect(permission.consent_status).toBe('revoked');
   });
+  it('records each tool retry and ties it to one authorized PDF send on the original chat', async () => {
+    const f = await voiceFixture();
+    const fetcher = vi.fn<typeof fetch>(async () => Response.json({ messages: [{ id: 'wamid.' + randomUUID() }] }));
+    vi.stubGlobal('fetch', fetcher);
+    vi.stubEnv('STUDYX_PUBLIC_ASSET_BASE_URL', 'https://assets.example.test');
+    vi.stubEnv('RETELL_TOOLS_SECRET', 'retell-test');
+    vi.stubEnv('VOICE_PROVIDER', 'xendra');
+    await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
+      VALUES(${workspaceId}::uuid,'masoterapia','Masoterapia','course','active','Curso de prueba','fixed',360,'USD','one_time')`;
+    const invoke = () => requestMaterial(new Request('https://fixture.test/retell/tools/enviar-material', {
+      method: 'POST', headers: { 'x-studyx-tools-secret': 'retell-test' },
+      body: JSON.stringify({ name: 'enviar_material', args: { tipo: 'temario', curso: 'masoterapia' },
+        call: { call_id: 'retell:' + f.callId, metadata: { internal_call_id: f.callId } } }),
+    }));
+    for (let attempt = 0; attempt < 2; attempt++) expect(await (await invoke()).json()).toMatchObject({ ok: true, enviado: true });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(fetcher.mock.calls[0][1]?.body))).toMatchObject({
+      to: f.sender, text: { body: expect.stringContaining('/programas/masoterapia.pdf') },
+    });
+    const rows = await db`SELECT * FROM studyx_private.retell_tool_requests WHERE call_id=${f.callId}::uuid`;
+    expect(rows).toHaveLength(2);
+    expect(rows[0].delivery_id).toBeTruthy();
+    expect(rows[1]).toMatchObject({ workspace_id: workspaceId, delivery_id: rows[0].delivery_id,
+      accepted: true, material_type: 'temario', send_state: 'submitted' });
+    await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope, 1, 'botpress');
+    expect(await (await invoke()).json()).toMatchObject({ ok: false, error: { code: 'WHATSAPP_SCHEDULE_OWNER_CHANGED' } });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('sends requested material and payment link from B to canonical chat, never its alternate call number',async()=>{
     const f=await voiceFixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
     await db`UPDATE call_sessions SET destination_phone_e164='+5491112345678' WHERE id=${f.callId}::uuid`;
