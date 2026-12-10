@@ -2,6 +2,16 @@
 
 Entrega para revisión de Lucas. Rama `codex/emma-llamadas-continuidad`. Sin merge a main, despliegues, mensajes, llamadas, cobros o altas reales; sin cambios de credenciales, configuración externa ni datos de producción.
 
+## Actualización de entrega D, E y F · 10/12 por la tarde
+
+Para integrar usar la punta de la rama que contiene el pin `0883b1a` y el código `ddd3bc3` (brain v225, canónico v132). Las referencias anteriores de este informe corresponden a la revisión A–C. Sigue siendo necesaria la migración previa `20261210010001_whatsapp_inbox_lease_ownership.sql`. D–F no añaden migraciones.
+
+- D. Sigma registró AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE en el intento inmediato. Se admite una reformulación dentro de los dos intentos del compositor, con validación completa y respaldo intacto. El contenido exacto rechazado en producción sigue sin conocerse.
+- E. registrar_resultado permite una nota de compromiso limitada para buzon_de_voz y corto_la_llamada, con resumen y sin efectos comerciales. La nota se deduplica y cede ante análisis completos. Verificar el cuerpo real anonimizado del agente de voz. El corte de IVR sigue siendo externo.
+- F. Tras entrega o lectura comprobada se reanudan en paralelo la llamada y la conciliación comercial. Se espera el resultado de ambas. Medir los tiempos después de desplegar, sin asumir una reducción de los 6,4 segundos completos.
+
+Pasaron 6117 unitarias (27 omitidas, 7 pendientes), 163 de integración seleccionadas en PostgreSQL local inicializado y 9 HTTP con proveedores simulados, incluida la reformulación antes del respaldo sin envío duplicado. También pasaron Turbopack, tipos, lint de archivos modificados, validación del agente y 25 pruebas de publicación repetidas tras actualizar el pin. Siguen pendientes modelo real, despliegue y prueba controlada de extremo a extremo. No se tocaron Stripe, Xendra ni el agente de voz.
+
 ## Base y arquitectura
 
 Se partió de `457624f2256074db20ce483ef10b7525e3060252`, punta de `codex/personalidad-martes`. GitHub se consultó al inicio y durante la integración: `origin/main` seguía en `46a9ea898c029066d4406b111e1a2be69f71bed5`, ancestro común y directo. No había cambios adicionales de main que mezclar. Los archivos originales no versionados del usuario se conservaron intactos.
