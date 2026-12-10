@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "branch": "codex/emma-llamadas-continuidad",
+  "requested_base": "457624f2256074db20ce483ef10b7525e3060252",
+  "main_at_verification": "46a9ea898c029066d4406b111e1a2be69f71bed5",
+  "application_source": "6f209db16d3ff78d3526ba688f727a7445596bf3",
+  "verified_pin": "a5a524139cfa68463079792fb8cc15f93344f17f",
+  "brain_version": "studyx-agent-a-brain-v225",
+  "canonical_version": "studyx-agent-a-canonical-v132",
+  "canonical_unchanged": true,
+  "unit": {
+    "passed": 6106,
+    "failed": 0,
+    "skipped": 27,
+    "todo": 7,
+    "total": 6140,
+    "success": true
+  },
+  "integration": {
+    "passed": 1488,
+    "failed": 0,
+    "skipped": 29,
+    "todo": 0,
+    "total": 1517,
+    "success": true
+  },
+  "http_separate": {
+    "passed": 8,
+    "failed": 0,
+    "skipped": 0,
+    "todo": 0,
+    "total": 8,
+    "success": true
+  },
+  "http_tests_skipped_in_global_but_executed_separately": 8,
+  "combined_tests_included_in_global": 5,
+  "independent_os_process_scenarios_included": 2,
+  "typecheck_root": true,
+  "typecheck_botpress": true,
+  "lint": true,
+  "adk": {
+    "valid": true,
+    "errors": 0,
+    "warnings": 0,
+    "telemetry_network_blocked": true
+  },
+  "build": {
+    "turbopack": {
+      "exit_code": 1,
+      "reason": "ENVIRONMENT_POSTCSS_BIND_EPERM"
+    },
+    "webpack": {
+      "exit_code": 0
+    },
+    "declared_materials_verified": 114
+  },
+  "source_preparation": {
+    "prepared": true,
+    "source_base_sha": "6f209db16d3ff78d3526ba688f727a7445596bf3",
+    "instrumentation_sha256": "4fac64dd9b9e167f50a6d9b84015656441f01d4d1aded48977148e677568ab76",
+    "build_executed": false,
+    "remote_operations": 0
+  },
+  "http_measurements": [
+    {
+      "transport": "xendra",
+      "acceptance_and_marker_ms": 555,
+      "analysis_delay_ms": 393,
+      "backup_advanced": false
+    },
+    {
+      "transport": "direct",
+      "acceptance_and_marker_ms": 459,
+      "analysis_delay_ms": 393,
+      "backup_advanced": false
+    }
+  ],
+  "real_model_evaluation_executed": false,
+  "production_deployment_executed": false,
+  "production_data_modified": false,
+  "architect": {
+    "material_findings_open": 0,
+    "review_branch_publication_approved": true,
+    "ready_to_deploy": false
+  },
+  "historical_latency_root_causes_closed": false
+}
