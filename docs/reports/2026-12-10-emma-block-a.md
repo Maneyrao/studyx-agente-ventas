@@ -85,3 +85,18 @@ Corrección adicional mínima: rechazar explícitamente `revoked`, conservando `
 La regresión nueva usa el generador real y el parser real mediante `fetch` interceptado, sin `ports.generateDeepSeek` de prueba. Con `unknown`, tres respuestas inválidas agotaban el motor y dejaban `agent_turn_v2=null` antes (**1 fallida, 19 omitidas**); después queda la coordinación con `none`, `conversation_only`, `call_offer=null` y el contador de invitaciones sin cambios. Se añadieron negativos explícitos de `revoked` y `may_respond=false`; se mantienen bloqueado, chat, cambio de lote y supersesión.
 
 Verificación posterior: **846 unitarias aprobadas, 10 omitidas preexistentes** en los mismos 11 archivos. El caso completo del líder, contra PostgreSQL `_a` y proveedores simulados, pasó con **1 aprobada, 2 omitidas por filtro**: typo → disponibilidad sin invitación/reserva → entrega → sí inequívoco → un despacho con dos drains y ningún duplicado al reiniciar. Duración de esa corrida: 11,79 s. No representa latencia de producción ni evaluación del modelo real. La copia temporal del test del líder fue retirada sin versionarla. Tipos, lint focal y diff check se repitieron.
+
+
+## Addendum — procedencia de rechazos y agotamiento (P2 arquitectónico)
+
+El resolver emitía nuevamente `proposal_rejected` al agotar la reparación incluso si ésta había lanzado antes de devolver un candidato. Eso podía hacer parecer que había un tercer rechazo acreditado. Se agregó procedencia opcional a las observaciones, sin cambiar la ejecución ni los presupuestos:
+
+- `proposal_rejected` con `boundary=initial`: rechazo de la propuesta inicial.
+- `proposal_rejected` con `boundary=repair_candidate`: candidato realmente devuelto y rechazado, incluido `repair_of.rejection_id` incorrecto. Se emite una vez.
+- `proposal_recovery_exhausted` con `boundary=recovery_exhausted`: agotamiento de recuperación, no un candidato adicional. Explicita `candidate_returned` y `repair_failed_before_candidate`; conserva la última validación estructurada como diagnóstico, con esta procedencia distinta.
+
+Una excepción añade únicamente `error_code`: código interno `BRAIN_*` limitado, `PLANNERLESS_PROPOSAL_REJECTED` o `REPAIR_FAILED`. Nunca se agrega `error.message`, payload, contacto ni texto del proveedor. El parser puede conservar un path estructural ya saneado como antes; eso no acredita una propuesta devuelta. No se transporta intención mediante excepciones.
+
+Reproducción: cuatro variantes nuevas fallaban en el estado anterior al cambio de observabilidad (faltaba `boundary`). La base exacta de esta continuación es `971e7130c4941f5eb79bb4756594a163291a8e66`. Las cuatro variantes son candidato inválido, excepción de transporte con datos sintéticos para probar no filtración, excepción del parser sin propuesta y `repair_of` inválido. Antes: **4 fallidas, 182 omitidas por filtro**. Después: **4 aprobadas, 182 omitidas por filtro**.
+
+Verificación ampliada P2: **272 aprobadas en siete archivos** (resolver, motor, action feedback, journal, call correction/evidence, natural evidence regression y HTTP evidence); tipos, lint focal y `git diff --check` aprobados. Se preservaron los mismos errores de dominio y resultados; no hubo nuevas llamadas, envíos, ejecución ni pruebas contra servicios reales. No se cambió ninguna versión ni fuente canónica. No hizo falta repetir PostgreSQL para este cambio de metadata; la integración final combinada corresponde al líder.

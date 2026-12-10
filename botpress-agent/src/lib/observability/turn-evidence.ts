@@ -1,5 +1,10 @@
 export interface ModelObservation {
   readonly kind: string;
+  /** Proposal-validation provenance; exhaustion is not an additional candidate. */
+  readonly boundary?: 'initial' | 'repair_candidate' | 'recovery_exhausted';
+  readonly candidate_returned?: boolean;
+  readonly repair_failed_before_candidate?: boolean;
+  readonly error_code?: string;
   readonly [key: string]: unknown;
 }
 export interface TurnEvidenceEvent {
