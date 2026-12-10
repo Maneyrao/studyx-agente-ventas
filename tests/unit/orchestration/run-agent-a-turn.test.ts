@@ -235,6 +235,29 @@ describe('one portable Agent A motor', () => {
       expect(f.ports.owned.conversation_state_v1!.call_offer_count).toBe(2);
     });
 
+  it('keeps a schema-valid request from the real provider transport when messaging consent is unknown', async () => {
+    const f = fixture('direct');
+    f.ports.owned.context.batch_messages[0]!.content = 'hay alguien que me peuda llamar?';
+    f.ports.owned.contact.consent_status = 'unknown';
+    f.ports.owned.call_intake_readiness = { status: 'ready', requirements: [] };
+    f.ports.owned.conversation_state_v1 = { ...f.ports.owned.conversation_state_v1!,
+      call_preference: 'unknown', call_offer_status: 'not_offered', awaiting_reply: 'none' };
+    f.ports.generateDeepSeek = undefined;
+    const value = proposal('Con gusto te llamamos.'); value.move.move = 'request_call';
+    const transport = vi.fn(async () => Response.json({ output: [{ type: 'message',
+      content: [{ type: 'output_text', text: JSON.stringify(value) }] }] }));
+    vi.stubGlobal('fetch', transport);
+    try {
+      await runAgentATurn(f.ports);
+      expect(transport).toHaveBeenCalledTimes(3);
+      expect(f.commits.every(commit => commit.agent_turn_v2 == null || commit.agent_turn_v2.proposal.proposed_action.type === 'none')).toBe(true);
+      expect(f.ports.owned.conversation_state_v1!.call_offer_count).toBe(1);
+      expect(f.commits.at(-1)!.agent_turn_v2).toMatchObject({ conversation_only: true, proposal: {
+        move: { move: 'request_call' }, response: { messages: [expect.stringMatching(/puedes atender ahora/iu)], call_offer: null },
+        proposed_action: { type: 'none' } } });
+    } finally { vi.unstubAllGlobals(); }
+  });
+
   it.each(['botpress', 'direct'] as const)('retains the recognized request after exhausted authoritative backend repairs on %s', async channel => {
     const f = fixture(channel);
     f.ports.owned.context.batch_messages[0]!.content = 'hay alguien que me peuda llamar?';

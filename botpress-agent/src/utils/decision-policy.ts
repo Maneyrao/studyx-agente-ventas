@@ -64,7 +64,7 @@ function callOperationalContinuityFallback(claimed: ClaimedTurn, interpretation?
   const state = claimed.conversation_state_v1
   const recognizedCurrentRequest = matchesCallRecoveryInterpretationV1(claimed, interpretation)
   if (!claimed.policy.may_respond || claimed.contact.blocked
-    || claimed.contact.consent_status !== 'allowed'
+    || claimed.contact.consent_status === 'revoked'
     || (state?.stage === 'handoff' && !(recognizedCurrentRequest && claimed.sales_context.active_call !== null))
     || state?.stage === 'closed') return null
   const acceptedCall = state?.call_preference === 'call'

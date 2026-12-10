@@ -1132,7 +1132,7 @@ describe('scoped model call recovery interpretation', () => {
       expect(validationExhaustedNotice('commercial_reply', { claimed, failure_codes: [], call_interpretation: evidence })).toMatchObject({
         reason_code: 'CALL_AVAILABILITY_REQUIRED', business_action: null });
     });
-  it.each(['turn', 'batch', 'owner', 'message', 'negative', 'chat', 'optout', 'active'])(
+  it.each(['turn', 'batch', 'owner', 'message', 'negative', 'chat', 'optout', 'revoked', 'may_respond', 'active'])(
     'invalidates recovery at %s boundary', boundary => {
       const claimed = claimedTurn({ batch_message_content: 'hay alguien que me peuda llamar?' });
       claimed.call_intake_readiness = { status: 'ready', requirements: [] };
@@ -1144,6 +1144,8 @@ describe('scoped model call recovery interpretation', () => {
       if (boundary === 'negative') claimed.context.batch_messages.push({ ...claimed.context.batch_messages[0]!, id: 'new', content: 'no me llamen' });
       if (boundary === 'chat') claimed.context.batch_messages[0]!.content = 'prefiero chat';
       if (boundary === 'optout') claimed.contact.blocked = true;
+      if (boundary === 'revoked') claimed.contact.consent_status = 'revoked';
+      if (boundary === 'may_respond') claimed.policy.may_respond = false;
       if (boundary === 'active') claimed.sales_context.active_call = { call_id: UUID, status: 'in_progress' };
       expect(technicalContinuityFallback(claimed, evidence).reason_code).not.toBe('CALL_AVAILABILITY_REQUIRED');
     });

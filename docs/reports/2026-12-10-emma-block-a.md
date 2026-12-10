@@ -72,3 +72,16 @@ Sólo se modificó `mandatoryRepairDirectiveV1` dentro del módulo de instruccio
 La cola entrante corresponde al bloque C y el seguimiento posllamada al B; no se cambian aquí. La revisión arquitectónica final, integración, versiones/provenance y publicación de la única rama quedan a cargo del líder. No se hizo push ni despliegue, ni llamadas o envíos reales.
 
 Reversión: revertir el commit del bloque A preservando datos y efectos; no borrar sesiones ni recibos. Las pruebas verifican ejecución única, pero este bloque no sustituye la evaluación final combinada ni la comprobación controlada posterior a un despliegue autorizado.
+
+
+## Addendum — frontera real de transporte y consentimiento desconocido
+
+La integración del líder detectó un caso que los primeros mocks de propuestas no cubrían: el transporte real DeepSeek simulado devuelve repetidamente `request_call`, `messages=["Con gusto te llamamos."]`, `proposed_action=none`, y el motor agota la reparación de `call_confirmation`. La reproducción con el test del líder copiado temporalmente a este worktree volvió a emitir la aclaración genérica (**1 fallida, 2 omitidas por filtro**).
+
+Se siguió la frontera exacta: los eventos `agent_a_commercial_plan` y `agent_a_brain_generation` ya estaban presentes antes del rechazo; el generador sí entregó la propuesta. No fue necesario transportar evidencia dentro de excepciones ni cambiar el generador. La guarda agregada al respaldo exigía `contact.consent_status === allowed`, mientras la política vigente permite responder a un inbound válido con consentimiento de mensajería `unknown`. Es una condición conversacional diferente de la evidencia de disponibilidad exigida para marcar.
+
+Corrección adicional mínima: rechazar explícitamente `revoked`, conservando `policy.may_respond`, `contact.blocked`, negativa/chat, identidad de lote y frescura. `unknown` permite únicamente la pregunta segura de coordinación; ninguna acción, permiso, disponibilidad ni destino se hereda. No se tocó el dispatcher.
+
+La regresión nueva usa el generador real y el parser real mediante `fetch` interceptado, sin `ports.generateDeepSeek` de prueba. Con `unknown`, tres respuestas inválidas agotaban el motor y dejaban `agent_turn_v2=null` antes (**1 fallida, 19 omitidas**); después queda la coordinación con `none`, `conversation_only`, `call_offer=null` y el contador de invitaciones sin cambios. Se añadieron negativos explícitos de `revoked` y `may_respond=false`; se mantienen bloqueado, chat, cambio de lote y supersesión.
+
+Verificación posterior: **846 unitarias aprobadas, 10 omitidas preexistentes** en los mismos 11 archivos. El caso completo del líder, contra PostgreSQL `_a` y proveedores simulados, pasó con **1 aprobada, 2 omitidas por filtro**: typo → disponibilidad sin invitación/reserva → entrega → sí inequívoco → un despacho con dos drains y ningún duplicado al reiniciar. Duración de esa corrida: 11,79 s. No representa latencia de producción ni evaluación del modelo real. La copia temporal del test del líder fue retirada sin versionarla. Tipos, lint focal y diff check se repitieron.
