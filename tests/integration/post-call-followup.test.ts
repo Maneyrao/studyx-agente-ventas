@@ -1486,7 +1486,7 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
     const [workspace]=await sql<{slug:string}[]>`SELECT slug FROM workspaces WHERE id=${fixture.workspaceId}::uuid`;
     const inboundId='wamid.window.'+randomUUID();
     await captureWhatsAppWebhookBatch(workspace.slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
-      {kind:'message',message_id:inboundId,status:'',occurred_at:new Date().toISOString(),payload:{message:{id:inboundId,
+      {kind:'message',message_id:inboundId,status:'',occurred_at:new Date(Date.now()-11*60_000).toISOString(),payload:{message:{id:inboundId,
         from:identity.phone.slice(1),type:'text',text:{body:'Confirmo la llamada.'}}}},
     ],sql);
     const sends: string[]=[];
@@ -1499,6 +1499,12 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       return Response.json({messages:[{id:'wamid.cron.'+randomUUID()}]});
     }));
     const composer=vi.spyOn(agentANarrative,'createAgentAPostCallComposer').mockReturnValue(composeFollowup);
+    // This cron fixture tests one durable dispatch, independently of rows retained by other suites.
+    // Bounded oldest-first behavior is covered with >limit backlog in post-call-state-races.
+    const originalList=PostgresPostCallFollowupStore.prototype.listPendingFollowups;
+    const selection=vi.spyOn(PostgresPostCallFollowupStore.prototype,'listPendingFollowups').mockImplementation(function(this:PostgresPostCallFollowupStore,input){
+      return originalList.call(this,{...input,call_id:fixture.callId});
+    });
     try {
       const {GET}=await import('@/app/api/cron/post-call-followup/route');
       const request=()=>new NextRequest('http://localhost/api/cron/post-call-followup',{headers:{authorization:'Bearer synthetic-cron-secret'}});
@@ -1512,7 +1518,7 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       expect((await GET(request())).status).toBe(200);
       expect(sends).toHaveLength(1);
       expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
-    } finally { composer.mockRestore();vi.unstubAllGlobals();vi.unstubAllEnvs(); }
+    } finally { selection.mockRestore();composer.mockRestore();vi.unstubAllGlobals();vi.unstubAllEnvs(); }
   });
 
 });

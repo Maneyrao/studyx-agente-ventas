@@ -145,6 +145,25 @@ export async function runPostCallFollowup(
         continue;
       }
 
+      // A provider-accepted delivery needs only its missing durable marker.
+      // Reconcile before contact policy or context generation; this branch has
+      // no compositor/sender and cannot restore a revoked permission.
+      const reconciled = await deps.store.reconcileAcceptedFollowup?.(call, input.trace_id);
+      if (reconciled === 'accepted' || reconciled === 'revoked') {
+        findings.push({ call_id: call.call_id, action: reconciled === 'revoked' ? 'revoke_contact' : 'send',
+          reason: reconciled === 'revoked' ? 'DO_NOT_CONTACT' : 'PROVIDER_ACCEPTANCE_RECONCILED' });
+        if (reconciled === 'revoked') revoked++; else sent++;
+        log('calls.post_call_followup.acceptance_reconciled', { call_id: call.call_id,
+          trace_id: input.trace_id, do_not_contact: reconciled === 'revoked', receipt_is_phone_delivery: false });
+        continue;
+      }
+
+      if (revalidated?.inbound_order_ambiguous) {
+        findings.push({ call_id: call.call_id, action: 'skip', reason: 'INBOUND_ORDER_AMBIGUOUS' });
+        skipped += 1;
+        continue;
+      }
+
       if (revalidated?.conversation_resumed) {
         findings.push({ call_id: call.call_id, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
         skipped += 1;
@@ -211,6 +230,8 @@ export async function runPostCallFollowup(
       // any send so concurrent workers and delivery/marker recovery use one text.
       let content = await deps.store.readFollowupNarrative(call);
       let narrativeContext: PostCallNarrativeContext | undefined;
+      let narrativeSchedule = content === null ? call.followup_schedule_version
+        : deps.store.readFollowupNarrativeSchedule ? await deps.store.readFollowupNarrativeSchedule(call) : call.followup_schedule_version;
       let narrativePayment: boolean | null = content === null ? paymentVerified
         : deps.store.readFollowupNarrativePayment ? await deps.store.readFollowupNarrativePayment(call) : paymentVerified;
       if (content === null) {
@@ -232,6 +253,7 @@ export async function runPostCallFollowup(
         if (!verifyAuthorizedEgress({ content: authored, manifest: authoredEgress }).ok) throw new Error('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
         content = await deps.store.commitFollowupNarrative(call, authored, narrativeContext.selected_course, paymentVerified);
         narrativePayment = deps.store.readFollowupNarrativePayment ? await deps.store.readFollowupNarrativePayment(call) : paymentVerified;
+        narrativeSchedule = deps.store.readFollowupNarrativeSchedule ? await deps.store.readFollowupNarrativeSchedule(call) : call.followup_schedule_version;
         log('calls.post_call_followup.narrative_committed', { trace_id: input.trace_id, call_id: call.call_id });
       }
       let course = narrativeContext?.selected_course ?? null;
@@ -246,19 +268,30 @@ export async function runPostCallFollowup(
       // identity, never silently resent on a later sweep with old payment copy.
       const currentBoundaryReason = async (): Promise<string | null> => {
         const current = await deps.store.revalidateFollowup?.({ call_id: call.call_id,
-          trace_id: input.trace_id, expected_channel: call.channel, expected_workspace_id: call.workspace_id! });
+          trace_id: input.trace_id, expected_channel: call.channel, expected_workspace_id: call.workspace_id!,
+          ...(narrativeSchedule ? { expected_followup_schedule_version: narrativeSchedule } : {}) });
         if (current?.do_not_contact) return 'DO_NOT_CONTACT';
         if (await deps.store.hasAcceptedFollowup?.(call)) return null;
+        if (current?.inbound_order_ambiguous) return 'INBOUND_ORDER_AMBIGUOUS';
         if (current?.conversation_resumed) return 'CONVERSATION_ALREADY_RESUMED';
         if (current?.route_changed) return 'FOLLOWUP_ROUTE_CHANGED';
         if (await deps.store.isContactBlocked(call.contact_id, call.channel)) return 'CONTACT_BLOCKED';
         if (narrativePayment === null) return 'NARRATIVE_PAYMENT_STATE_UNKNOWN';
         const paidNow = await deps.store.hasVerifiedPayment(call.contact_id, call.workspace_id!, call.call_id, call.provider);
         if (paidNow !== narrativePayment) return 'PAYMENT_STATE_CHANGED';
+        if (current?.schedule_changed) return 'FOLLOWUP_SCHEDULE_CHANGED';
+        if (call.followup_schedule_version !== undefined && !narrativeSchedule) return 'NARRATIVE_SCHEDULE_STATE_UNKNOWN';
         return null;
+      };
+      const retainReviewDisposition = async (reason: string) => {
+        if (reason === 'PAYMENT_STATE_CHANGED' || reason === 'NARRATIVE_PAYMENT_STATE_UNKNOWN' || reason === 'FOLLOWUP_SCHEDULE_CHANGED' || reason === 'NARRATIVE_SCHEDULE_STATE_UNKNOWN') {
+          const recorded = await deps.store.recordFollowupReview?.(call, { reason, trace_id: input.trace_id });
+          log('calls.post_call_followup.review_disposition', { trace_id: input.trace_id, call_id: call.call_id, reason, recorded: recorded ?? false });
+        }
       };
       let boundaryReason = await currentBoundaryReason();
       if (boundaryReason) {
+        await retainReviewDisposition(boundaryReason);
         findings.push({ call_id: call.call_id, action: boundaryReason === 'DO_NOT_CONTACT' ? 'revoke_contact' : 'skip', reason: boundaryReason });
         if (boundaryReason === 'DO_NOT_CONTACT') revoked++; else skipped++;
         continue;
@@ -288,6 +321,7 @@ export async function runPostCallFollowup(
       log('calls.post_call_followup.outbound_result', { trace_id: input.trace_id, call_id: call.call_id, outcome: delivery.outcome, reason: delivery.reason === null ? null : technicalCode(delivery.reason, 'OUTBOUND_UNCLASSIFIED_FAILURE'), delivery_id: delivery.deliveryId, receipt_is_phone_delivery: false });
       if (delivery.outcome !== 'sent') {
         if (boundaryReason) {
+          await retainReviewDisposition(boundaryReason);
           findings.push({ call_id: call.call_id, action: boundaryReason === 'DO_NOT_CONTACT' ? 'revoke_contact' : 'skip', reason: boundaryReason });
           if (boundaryReason === 'DO_NOT_CONTACT') revoked++; else skipped++;
           continue;

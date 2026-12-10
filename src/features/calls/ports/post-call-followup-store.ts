@@ -21,6 +21,7 @@ export interface TerminalCallForFollowup {
   readonly status: CallStatus;
   readonly result: CallResult | null;
   readonly reported_result?: CallResult | null;
+  readonly followup_schedule_version?: string;
   readonly analysis_status: 'pending' | 'completed' | 'failed';
   readonly prompt_version: string;
   readonly disconnection_reason: CallEndReason | null;
@@ -37,8 +38,14 @@ export interface PostCallFollowupStore {
   /** First valid draft wins under the call lock; concurrent composers reuse that exact text. */
   commitFollowupNarrative(call: TerminalCallForFollowup, text: string, selectedCourse?: PostCallNarrativeContext['selected_course'], paymentVerified?: boolean): Promise<string>;
 
+  /** Receipt-only reconciliation under the call lock; never composes, sends or restores consent. */
+  reconcileAcceptedFollowup?(call: TerminalCallForFollowup, traceId: string): Promise<'accepted' | 'revoked' | 'not_accepted'>;
+
   /** Provider acceptance permits marker recovery without another physical send. */
   hasAcceptedFollowup?(call: TerminalCallForFollowup): Promise<boolean>;
+
+  /** Appointment receipt fingerprint persisted with the winning draft. */
+  readFollowupNarrativeSchedule?(call: TerminalCallForFollowup): Promise<string | null>;
 
   /** Financial snapshot of the committed draft; null for legacy drafts. */
   readFollowupNarrativePayment?(call: TerminalCallForFollowup): Promise<boolean | null>;
@@ -81,7 +88,14 @@ export interface PostCallFollowupStore {
     readonly trace_id: string;
     readonly expected_channel?: 'telegram' | 'whatsapp';
     readonly expected_workspace_id?: string;
-  }): Promise<{ readonly do_not_contact: boolean; readonly conversation_resumed?: boolean; readonly route_changed?: boolean }>;
+    readonly expected_followup_schedule_version?: string;
+  }): Promise<{ readonly do_not_contact: boolean; readonly conversation_resumed?: boolean; readonly route_changed?: boolean; readonly schedule_changed?: boolean; readonly inbound_order_ambiguous?: boolean }>;
+
+  /** Durable review disposition, never a send/completion receipt. Accepted delivery or DNC remains recoverable. */
+  recordFollowupReview?(call: TerminalCallForFollowup, input: {
+    readonly reason: 'PAYMENT_STATE_CHANGED' | 'NARRATIVE_PAYMENT_STATE_UNKNOWN' | 'FOLLOWUP_SCHEDULE_CHANGED' | 'NARRATIVE_SCHEDULE_STATE_UNKNOWN';
+    readonly trace_id: string;
+  }): Promise<boolean>;
 
   /** True if the contact has a payment with status 'paid' in this workspace. */
   hasVerifiedPayment(contactId: string, workspaceId: string, callId: string, provider: 'telegram_sandbox' | 'retell'): Promise<boolean>;

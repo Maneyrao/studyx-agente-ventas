@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import type { DbClient } from '@/lib/db/types';
@@ -188,6 +189,74 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     return this.readNarrativeOn(this.db, call);
   }
 
+  async recordFollowupReview(call: TerminalCallForFollowup, input: {
+    reason: 'PAYMENT_STATE_CHANGED' | 'NARRATIVE_PAYMENT_STATE_UNKNOWN' | 'FOLLOWUP_SCHEDULE_CHANGED' | 'NARRATIVE_SCHEDULE_STATE_UNKNOWN'; trace_id: string;
+  }): Promise<boolean> {
+    return this.db.begin(async tx => {
+      const [locked] = await tx<{ source_turn_id: string; result: CallResult | null }[]>`SELECT source_turn_id,result FROM call_sessions
+        WHERE id=${call.call_id}::uuid AND contact_id=${call.contact_id}::uuid
+          AND conversation_id=${call.conversation_id}::uuid AND workspace_id=${call.workspace_id}::uuid FOR UPDATE`;
+      if (!locked) throw new Error('FOLLOWUP_CONTEXT_UNRESOLVED');
+      const [accepted] = await tx`SELECT 1 FROM outbound_deliveries WHERE idempotency_key=${`post-call:${call.call_id}`}
+        AND contact_id=${call.contact_id}::uuid AND conversation_id=${call.conversation_id}::uuid
+        AND state IN ('submitted','delivered') LIMIT 1`;
+      if (accepted || locked.result === 'no_contactar') return false;
+      const [snapshot] = await tx<{ payment: string | null; schedule: string | null; current_schedule: string }[]>`SELECT
+        source.metadata->'post_call_followup_narrative_v1'->>'payment_verified' AS payment,
+        source.metadata->'post_call_followup_narrative_v1'->>'followup_schedule_version' AS schedule,
+        COALESCE((SELECT md5(jsonb_build_array(f.id,f.channel,extract(epoch FROM f.scheduled_at),f.needs_resolution,
+          f.appointment_revision,f.appointment_state)::text) FROM retell_followup_requests f
+          WHERE f.call_id=${call.call_id}::uuid AND f.workspace_id=${call.workspace_id}::uuid
+            AND f.contact_id=${call.contact_id}::uuid),'none') AS current_schedule
+        FROM messages source WHERE source.id=${locked.source_turn_id}::uuid`;
+      if (input.reason === 'NARRATIVE_PAYMENT_STATE_UNKNOWN' && ['true','false'].includes(snapshot.payment ?? '')) return false;
+      if (input.reason === 'NARRATIVE_SCHEDULE_STATE_UNKNOWN' && snapshot.schedule !== null) return false;
+      if (input.reason === 'FOLLOWUP_SCHEDULE_CHANGED' && snapshot.schedule === snapshot.current_schedule) return false;
+      if (input.reason === 'PAYMENT_STATE_CHANGED') {
+        const paid = call.provider === 'retell'
+          ? await hasRetellStripePayment(tx, call.call_id, { workspaceId: call.workspace_id!, contactId: call.contact_id })
+          : (await tx<{ paid: boolean }[]>`SELECT EXISTS(SELECT 1 FROM payments WHERE contact_id=${call.contact_id}::uuid
+              AND workspace_id=${call.workspace_id}::uuid AND status='paid') AS paid`)[0].paid;
+        if ((snapshot.payment === 'true' && paid) || (snapshot.payment === 'false' && !paid)) return false;
+      }
+      const text = await this.readNarrativeOn(tx, call);
+      if (text === null) return false;
+      // This is future-copy review, never a physical result. It does not alter
+      // an uncertain outbox row, send intent, token or provider receipt.
+      const updated = await tx`UPDATE messages SET metadata=jsonb_set(coalesce(metadata,'{}'::jsonb),
+        '{post_call_followup_disposition_v1}', ${tx.json({ schema_version: 1, call_id: call.call_id,
+          draft_content_hash: createHash('sha256').update(text).digest('hex'), state: 'review_required',
+          reason: input.reason, trace_id: input.trace_id, recorded_at: new Date().toISOString() })}, true)
+        WHERE id=${locked.source_turn_id}::uuid
+          AND metadata->'post_call_followup_disposition_v1'->>'call_id' IS DISTINCT FROM ${call.call_id} RETURNING id`;
+      return updated.length > 0;
+    });
+  }
+
+  async reconcileAcceptedFollowup(call: TerminalCallForFollowup, traceId: string): Promise<'accepted' | 'revoked' | 'not_accepted'> {
+    return this.db.begin(async tx => {
+      const [current] = await tx<{ do_not_contact: boolean }[]>`SELECT
+        (cs.result='no_contactar' OR EXISTS(SELECT 1 FROM call_events e WHERE e.call_id=cs.id AND e.event_type='analyzed'
+          AND (e.payload->'analysis'->>'pidio_no_contactar'='true' OR e.payload->'analysis'->>'result'='no_contactar'
+            OR e.payload->'analysis'->>'resultado'='no_contactar'))
+          OR EXISTS(SELECT 1 FROM consent_events WHERE event_key='call:'||cs.id::text||':no_contactar')) AS do_not_contact
+        FROM call_sessions cs WHERE cs.id=${call.call_id}::uuid AND cs.contact_id=${call.contact_id}::uuid
+          AND cs.conversation_id=${call.conversation_id}::uuid AND cs.workspace_id IS NOT DISTINCT FROM ${call.workspace_id}::uuid
+        FOR UPDATE`;
+      if (!current) throw new Error('FOLLOWUP_CONTEXT_UNRESOLVED');
+      const [accepted] = await tx`SELECT 1 FROM outbound_deliveries WHERE idempotency_key=${`post-call:${call.call_id}`}
+        AND contact_id=${call.contact_id}::uuid AND conversation_id=${call.conversation_id}::uuid
+        AND state IN ('submitted','delivered') LIMIT 1`;
+      if (!accepted) return 'not_accepted';
+      if (current.do_not_contact) await this.ensureDncPermission(tx, { call_id: call.call_id, contact_id: call.contact_id });
+      // Marker synthesis only writes the existing system event/message/audit.
+      // Omit followup facts: this recovers a receipt, not a reconstructed sale.
+      await synthesizeCallResultTurn({ call_id: call.call_id, contact_id: call.contact_id,
+        conversation_id: call.conversation_id, trace_id: traceId }, tx);
+      return current.do_not_contact ? 'revoked' : 'accepted';
+    });
+  }
+
   async hasAcceptedFollowup(call: TerminalCallForFollowup): Promise<boolean> {
     const rows = await this.db<{ accepted: boolean }[]>`
       SELECT EXISTS (SELECT 1 FROM outbound_deliveries WHERE
@@ -195,6 +264,16 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         AND conversation_id = ${call.conversation_id}::uuid AND state IN ('submitted', 'delivered')) AS accepted
     `;
     return rows[0].accepted;
+  }
+
+  async readFollowupNarrativeSchedule(call: TerminalCallForFollowup): Promise<string | null> {
+    const [row] = await this.db<{ version: string | null }[]>`SELECT
+      source.metadata->'post_call_followup_narrative_v1'->>'followup_schedule_version' AS version
+      FROM call_sessions cs JOIN messages source ON source.id=cs.source_turn_id
+      WHERE cs.id=${call.call_id}::uuid AND cs.contact_id=${call.contact_id}::uuid
+        AND cs.workspace_id=${call.workspace_id}::uuid AND cs.conversation_id=${call.conversation_id}::uuid
+        AND source.metadata->'post_call_followup_narrative_v1'->>'call_id'=cs.id::text`;
+    return row?.version ?? null;
   }
 
   async readFollowupNarrativePayment(call: TerminalCallForFollowup): Promise<boolean | null> {
@@ -239,7 +318,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       await tx`
         UPDATE messages SET metadata = jsonb_set(
           COALESCE(metadata, '{}'::jsonb), '{post_call_followup_narrative_v1}',
-          ${tx.json({ schema_version: 1, call_id: call.call_id, text, payment_verified: paymentVerified ?? null, selected_course: selectedCourse ?? null, author: 'agent_a', canonical_prompt_version: STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION })}, TRUE
+          ${tx.json({ schema_version: 1, call_id: call.call_id, text, followup_schedule_version: call.followup_schedule_version ?? null, payment_verified: paymentVerified ?? null, selected_course: selectedCourse ?? null, author: 'agent_a', canonical_prompt_version: STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION })}, TRUE
         )
         WHERE id = ${locked[0].source_turn_id}::uuid
       `;
@@ -271,12 +350,37 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     return rows.length;
   }
 
+  // Meta message timestamps denote [t,t+1s), not invented millisecond order.
+  // A newly received overlapping interval blocks copy conservatively; exact
+  // source IDs, status events and proven historical captures never supersede it.
+  private async capturedInboundOrderOn(db: DbClient, callId: string): Promise<'after' | 'ambiguous' | null> {
+    const [row] = await db<{ ordering: 'after' | 'ambiguous' | null }[]>`SELECT CASE
+      WHEN bool_or(captured.occurred_at>cs.completed_at) THEN 'after'
+      WHEN count(*)>0 THEN 'ambiguous' ELSE NULL END AS ordering
+      FROM call_sessions cs JOIN conversations c ON c.id=cs.conversation_id AND c.contact_id=cs.contact_id
+      JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
+        AND si.contact_id=c.contact_id AND si.workspace_id=cs.workspace_id
+      JOIN studyx_private.whatsapp_webhook_inbox captured ON captured.workspace_id=si.workspace_id
+        AND captured.business_account_id=si.waba_id AND captured.phone_number_id=si.phone_number_id
+        AND captured.payload#>>'{message,from}'=si.sender_id
+      WHERE cs.id=${callId}::uuid AND captured.kind='message' AND captured.pilot_quarantined_at IS NULL
+        AND captured.pilot_eligible_at IS NOT NULL AND captured.received_at>cs.completed_at
+        AND captured.occurred_at+interval '1 second'>cs.completed_at AND captured.occurred_at<=clock_timestamp()
+        AND NOT EXISTS (SELECT 1 FROM messages origin JOIN channel_events e ON e.id=origin.source_event_id
+          WHERE origin.id IN (cs.source_turn_id,cs.consent_source_message_id)
+            AND origin.conversation_id=cs.conversation_id AND origin.contact_id=cs.contact_id
+            AND e.provider='whatsapp_cloud' AND e.integration_id=si.waba_id||':'||si.phone_number_id
+            AND e.channel_thread_id=si.canonical_thread_id AND e.external_message_id=captured.message_id)`;
+    return row.ordering;
+  }
+
   async revalidateFollowup(input: {
     call_id: string;
     trace_id: string;
     expected_channel?: 'telegram' | 'whatsapp';
     expected_workspace_id?: string;
-  }): Promise<{ do_not_contact: boolean; conversation_resumed?: boolean; route_changed?: boolean }> {
+    expected_followup_schedule_version?: string;
+  }): Promise<{ do_not_contact: boolean; conversation_resumed?: boolean; route_changed?: boolean; schedule_changed?: boolean; inbound_order_ambiguous?: boolean }> {
     await quarantinePilotEffectQueue(this.db,'followup');
     return this.db.begin(async (tx) => {
       const rows = await tx<Array<{
@@ -285,11 +389,15 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         do_not_contact: boolean;
         conversation_resumed: boolean;
         route_changed: boolean;
+        schedule_changed: boolean;
         pilot_quarantined_at:Date|null;
       }>>`
         SELECT
           cs.contact_id, cs.pilot_quarantined_at,
           cs.conversation_id,
+          (COALESCE((SELECT md5(jsonb_build_array(f.id, f.channel, extract(epoch FROM f.scheduled_at), f.needs_resolution,
+            f.appointment_revision, f.appointment_state)::text) FROM retell_followup_requests f
+            WHERE f.call_id=cs.id AND f.workspace_id=cs.workspace_id AND f.contact_id=cs.contact_id), 'none') IS DISTINCT FROM ${input.expected_followup_schedule_version ?? null}::text AND ${input.expected_followup_schedule_version ?? null}::text IS NOT NULL) AS schedule_changed,
           (NOT EXISTS (SELECT 1 FROM conversations c
             JOIN workspace_contacts wc ON wc.contact_id = c.contact_id
               AND wc.workspace_id = cs.workspace_id AND wc.lifecycle_status = 'active'
@@ -316,6 +424,22 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
             (((cs.retell_recovered_at IS NOT NULL AND cs.completed_at < now() - interval '15 minutes')
                 OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
                   AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND (cs.retell_recovered_at IS NOT NULL OR m.id <> cs.source_turn_id) AND m.created_at > cs.completed_at)
+                OR EXISTS (SELECT 1 FROM conversations captured_conversation
+                  JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=captured_conversation.channel_thread_id
+                    AND si.contact_id=captured_conversation.contact_id AND si.workspace_id=cs.workspace_id
+                  JOIN studyx_private.whatsapp_webhook_inbox captured ON captured.workspace_id=si.workspace_id
+                    AND captured.business_account_id=si.waba_id AND captured.phone_number_id=si.phone_number_id
+                    AND captured.payload#>>'{message,from}'=si.sender_id
+                  WHERE captured_conversation.id=cs.conversation_id AND captured_conversation.contact_id=cs.contact_id
+                    AND captured.kind='message' AND captured.pilot_quarantined_at IS NULL
+                    AND captured.pilot_eligible_at IS NOT NULL AND captured.received_at>cs.completed_at AND captured.occurred_at+interval '1 second'>cs.completed_at
+                    AND NOT EXISTS (SELECT 1 FROM messages origin JOIN channel_events origin_event ON origin_event.id=origin.source_event_id
+                      WHERE origin.id IN (cs.source_turn_id,cs.consent_source_message_id)
+                        AND origin.conversation_id=cs.conversation_id AND origin.contact_id=cs.contact_id
+                        AND origin_event.provider='whatsapp_cloud' AND origin_event.integration_id=si.waba_id||':'||si.phone_number_id
+                        AND origin_event.channel_thread_id=si.canonical_thread_id
+                        AND origin_event.external_message_id=captured.message_id)
+                    AND captured.occurred_at<=clock_timestamp())
                 OR EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
                   AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at)
               ) OR EXISTS (
@@ -346,7 +470,8 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       if (!call) throw new Error('CALL_NOT_FOUND');
       if (!call.do_not_contact){
         if(call.pilot_quarantined_at)throw new Error('PILOT_SCOPE_DENIED');
-        return { do_not_contact: false, conversation_resumed: call.conversation_resumed, route_changed: call.route_changed };
+        return { do_not_contact: false, conversation_resumed: call.conversation_resumed, route_changed: call.route_changed, schedule_changed: call.schedule_changed,
+          inbound_order_ambiguous: call.conversation_resumed && await this.capturedInboundOrderOn(tx, input.call_id) === 'ambiguous' };
       }
 
       await this.ensureDncPermission(tx, {
@@ -373,6 +498,9 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         WHEN EXISTS (SELECT 1 FROM channel_events ce WHERE ce.event_kind = 'system_call_result'
           AND ce.external_event_id = 'system:call_result:' || cs.id::text) THEN 'ALREADY_COMPLETED'
         WHEN COALESCE(cs.completed_at, cs.updated_at) >= now() - make_interval(secs => ${graceSeconds}) THEN 'ANALYSIS_GRACE'
+        WHEN EXISTS (SELECT 1 FROM messages source WHERE source.id=cs.source_turn_id
+          AND source.metadata->'post_call_followup_disposition_v1'->>'call_id'=cs.id::text
+          AND source.metadata->'post_call_followup_disposition_v1'->>'state'='review_required') THEN 'NARRATIVE_REVIEW_REQUIRED'
         WHEN cs.pilot_quarantined_at IS NOT NULL THEN 'PILOT_SCOPE_DENIED'
         WHEN cs.workspace_id IS NULL THEN 'WORKSPACE_UNRESOLVED'
         WHEN NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = cs.conversation_id AND c.contact_id = cs.contact_id) THEN 'CONVERSATION_UNRESOLVED'
@@ -381,6 +509,20 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           AND wc.lifecycle_status = 'active') THEN 'MEMBERSHIP_INACTIVE'
         WHEN EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
           AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND (cs.retell_recovered_at IS NOT NULL OR m.id <> cs.source_turn_id) AND m.created_at > cs.completed_at) THEN 'NEW_INBOUND'
+        WHEN EXISTS (SELECT 1 FROM conversations c JOIN studyx_private.whatsapp_scoped_identities si
+          ON si.canonical_thread_id=c.channel_thread_id AND si.contact_id=c.contact_id AND si.workspace_id=cs.workspace_id
+          JOIN studyx_private.whatsapp_webhook_inbox captured ON captured.workspace_id=si.workspace_id
+            AND captured.business_account_id=si.waba_id AND captured.phone_number_id=si.phone_number_id
+            AND captured.payload#>>'{message,from}'=si.sender_id
+          WHERE c.id=cs.conversation_id AND c.contact_id=cs.contact_id AND captured.kind='message'
+            AND captured.pilot_quarantined_at IS NULL AND captured.pilot_eligible_at IS NOT NULL
+            AND captured.received_at>cs.completed_at AND captured.occurred_at+interval '1 second'>cs.completed_at AND NOT EXISTS (SELECT 1 FROM messages origin JOIN channel_events origin_event ON origin_event.id=origin.source_event_id
+                      WHERE origin.id IN (cs.source_turn_id,cs.consent_source_message_id)
+                        AND origin.conversation_id=cs.conversation_id AND origin.contact_id=cs.contact_id
+                        AND origin_event.provider='whatsapp_cloud' AND origin_event.integration_id=si.waba_id||':'||si.phone_number_id
+                        AND origin_event.channel_thread_id=si.canonical_thread_id
+                        AND origin_event.external_message_id=captured.message_id)
+                    AND captured.occurred_at<=clock_timestamp()) THEN 'NEW_CAPTURED_INBOUND'
         WHEN EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
           AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at) THEN 'NEW_CALL'
         WHEN EXISTS (SELECT 1 FROM outbound_deliveries d JOIN messages m ON m.id = d.message_id
@@ -391,7 +533,9 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           (SELECT 1 FROM call_events e WHERE e.call_id = cs.id AND e.event_type IN ('ended', 'analyzed')) THEN 'LIFECYCLE_EVIDENCE_MISSING'
         ELSE 'NOT_ELIGIBLE_AT_QUERY_SNAPSHOT' END AS reason FROM call_sessions cs WHERE cs.id = ${callId}::uuid
     `;
-    return rows[0]?.reason ?? 'CALL_NOT_FOUND';
+    const reason = rows[0]?.reason ?? 'CALL_NOT_FOUND';
+    return reason === 'NEW_CAPTURED_INBOUND' && await this.capturedInboundOrderOn(this.db, callId) === 'ambiguous'
+      ? 'INBOUND_ORDER_AMBIGUOUS' : reason;
   }
 
   async listPendingFollowups(input: {
@@ -410,6 +554,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       provider: 'telegram_sandbox' | 'retell';
       result: CallResult | null;
       reported_result: CallResult | null;
+      followup_schedule_version: string;
       analysis_status: 'pending' | 'completed' | 'failed';
       prompt_version: string;
       disconnection_reason: CallEndReason | null;
@@ -422,6 +567,9 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
                  AND COALESCE(a.payload -> 'analysis' ->> 'result', a.payload -> 'analysis' ->> 'resultado') IS NOT NULL
                ORDER BY CASE WHEN a.event_id LIKE 'retell:tool:%' THEN 0 WHEN a.event_id LIKE 'retell:webhook:%' THEN 1 ELSE 2 END,
                  COALESCE((a.payload ->> 'revision')::int, 0) DESC, a.event_id LIMIT 1) AS reported_result,
+             COALESCE((SELECT md5(jsonb_build_array(f.id, f.channel, extract(epoch FROM f.scheduled_at), f.needs_resolution,
+            f.appointment_revision, f.appointment_state)::text) FROM retell_followup_requests f
+            WHERE f.call_id=cs.id AND f.workspace_id=cs.workspace_id AND f.contact_id=cs.contact_id), 'none') AS followup_schedule_version,
              cs.workspace_id, cs.analysis_status, cs.prompt_version, conversation.channel,
              ended.payload->>'disconnection_reason' AS disconnection_reason,
              ended.payload->>'provider_disconnection_reason' AS provider_disconnection_reason,
@@ -513,12 +661,44 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           WHERE ce.event_kind = 'system_call_result'
             AND ce.external_event_id = 'system:call_result:' || cs.id::text
         )
+        -- Review dispositions remove permanently stale drafts from the bounded
+        -- oldest-first scan. Real acceptance still recovers the missing marker;
+        -- late DNC must always execute even when the draft was suppressed.
+        AND (
+          NOT EXISTS (SELECT 1 FROM messages source WHERE source.id=cs.source_turn_id
+            AND source.metadata->'post_call_followup_disposition_v1'->>'call_id'=cs.id::text
+            AND source.metadata->'post_call_followup_disposition_v1'->>'state'='review_required')
+          OR EXISTS (SELECT 1 FROM outbound_deliveries accepted WHERE accepted.idempotency_key='post-call:'||cs.id::text
+            AND accepted.contact_id=cs.contact_id AND accepted.conversation_id=cs.conversation_id
+            AND accepted.state IN ('submitted','delivered'))
+          OR cs.result='no_contactar'
+          OR EXISTS (SELECT 1 FROM call_events dnc WHERE dnc.call_id=cs.id AND dnc.event_type='analyzed'
+            AND (dnc.payload->'analysis'->>'pidio_no_contactar'='true'
+              OR dnc.payload->'analysis'->>'result'='no_contactar' OR dnc.payload->'analysis'->>'resultado'='no_contactar'))
+          OR EXISTS (SELECT 1 FROM consent_events WHERE event_key='call:'||cs.id::text||':no_contactar')
+        )
         -- A later visible answer supersedes an unsent follow-up. An already
         -- accepted post-call delivery must still recover its completion marker.
         AND (
           (NOT ((cs.retell_recovered_at IS NOT NULL AND cs.completed_at < now() - interval '15 minutes')
                 OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
                   AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND (cs.retell_recovered_at IS NOT NULL OR m.id <> cs.source_turn_id) AND m.created_at > cs.completed_at)
+                OR EXISTS (SELECT 1 FROM conversations captured_conversation
+                  JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=captured_conversation.channel_thread_id
+                    AND si.contact_id=captured_conversation.contact_id AND si.workspace_id=cs.workspace_id
+                  JOIN studyx_private.whatsapp_webhook_inbox captured ON captured.workspace_id=si.workspace_id
+                    AND captured.business_account_id=si.waba_id AND captured.phone_number_id=si.phone_number_id
+                    AND captured.payload#>>'{message,from}'=si.sender_id
+                  WHERE captured_conversation.id=cs.conversation_id AND captured_conversation.contact_id=cs.contact_id
+                    AND captured.kind='message' AND captured.pilot_quarantined_at IS NULL
+                    AND captured.pilot_eligible_at IS NOT NULL AND captured.received_at>cs.completed_at AND captured.occurred_at+interval '1 second'>cs.completed_at
+                    AND NOT EXISTS (SELECT 1 FROM messages origin JOIN channel_events origin_event ON origin_event.id=origin.source_event_id
+                      WHERE origin.id IN (cs.source_turn_id,cs.consent_source_message_id)
+                        AND origin.conversation_id=cs.conversation_id AND origin.contact_id=cs.contact_id
+                        AND origin_event.provider='whatsapp_cloud' AND origin_event.integration_id=si.waba_id||':'||si.phone_number_id
+                        AND origin_event.channel_thread_id=si.canonical_thread_id
+                        AND origin_event.external_message_id=captured.message_id)
+                    AND captured.occurred_at<=clock_timestamp())
                 OR EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
                   AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at)
               ) AND NOT EXISTS (
@@ -540,6 +720,11 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
               AND own_delivery.idempotency_key = 'post-call:' || cs.id::text
               AND own_delivery.state IN ('submitted', 'delivered')
           )
+          OR cs.result='no_contactar'
+          OR EXISTS (SELECT 1 FROM call_events dnc WHERE dnc.call_id=cs.id AND dnc.event_type='analyzed'
+            AND (dnc.payload->'analysis'->>'pidio_no_contactar'='true'
+              OR dnc.payload->'analysis'->>'result'='no_contactar' OR dnc.payload->'analysis'->>'resultado'='no_contactar'))
+          OR EXISTS (SELECT 1 FROM consent_events WHERE event_key='call:'||cs.id::text||':no_contactar')
         )
       ORDER BY COALESCE(cs.completed_at, cs.updated_at) ASC
       LIMIT ${input.limit}
@@ -554,6 +739,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       status: row.status,
       result: row.result,
       reported_result: row.reported_result,
+      followup_schedule_version: row.followup_schedule_version,
       analysis_status: row.analysis_status,
       prompt_version: row.prompt_version,
       disconnection_reason: row.disconnection_reason,

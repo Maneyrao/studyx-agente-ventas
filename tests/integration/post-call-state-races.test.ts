@@ -89,7 +89,8 @@ run('post-call concurrent state in real PostgreSQL', () => {
       }, sendOutbound: send,
     });
     expect((await sweep()).findings).toContainEqual(expect.objectContaining({ reason: 'PAYMENT_STATE_CHANGED' }));
-    expect((await sweep()).findings).toContainEqual(expect.objectContaining({ reason: 'PAYMENT_STATE_CHANGED' }));
+    expect((await sweep()).findings).toEqual([]);
+    expect(await store.explainFollowupExclusion(fixture.callId, 0)).toBe('NARRATIVE_REVIEW_REQUIRED');
     expect(physical).toBe(0);
     const [draft] = await sql`SELECT m.metadata->'post_call_followup_narrative_v1'->>'payment_verified' paid
       FROM call_sessions cs JOIN messages m ON m.id=cs.source_turn_id WHERE cs.id=${fixture.callId}::uuid`;
@@ -113,5 +114,44 @@ run('post-call concurrent state in real PostgreSQL', () => {
     });
     expect(result.findings).toContainEqual(expect.objectContaining({ reason: 'FOLLOWUP_ROUTE_CHANGED' }));
     expect(physical).toBe(0);
+  });
+});
+
+run('post-call durable financial omissions', () => {
+  it('drains more than one limit of legacy/stale drafts so a newer eligible call cannot starve', async () => {
+    const calls: Awaited<ReturnType<typeof seedTerminalCall>>[] = [];
+    let physical = 0;
+    try {
+      for (let index = 0; index < 51; index++) {
+        const fixture = await seedTerminalCall({ status: 'failed' });
+        calls.push(fixture);
+        await sql`UPDATE call_sessions SET completed_at='1970-01-01'::timestamptz WHERE id=${fixture.callId}::uuid`;
+        const [candidate] = await store.listPendingFollowups({ call_id: fixture.callId, limit: 1, grace_seconds: 0 });
+        await store.commitFollowupNarrative(candidate, 'Borrador antiguo de prueba.', undefined, index % 2 === 0 ? undefined : true);
+      }
+      const fresh = await seedTerminalCall({ status: 'failed' });
+      calls.push(fresh);
+      await sql`UPDATE call_sessions SET completed_at='1971-01-01'::timestamptz WHERE id=${fresh.callId}::uuid`;
+      const boundedStore = Object.create(store) as PostgresPostCallFollowupStore;
+      boundedStore.listPendingFollowups = async input => (await store.listPendingFollowups(input))
+        .filter(candidate => calls.some(call => call.callId === candidate.call_id));
+      const sweep = () => runPostCallFollowup({ trace_id: randomUUID(), limit: 50, grace_seconds: 0 }, {
+        store: boundedStore, composeFollowup: async () => 'Podemos continuar por aquí con tu consulta.',
+        sendOutbound: async () => { physical++; return { outcome: 'sent', channel: 'whatsapp', deliveryId: null, providerMessageId: 'synthetic', reason: null }; },
+      });
+      expect((await sweep()).sent).toBe(0);
+      const second = await sweep();
+      expect(second.findings).toContainEqual(expect.objectContaining({ call_id: fresh.callId, action: 'send' }));
+      expect(physical).toBe(1);
+      await sweep();
+      expect(physical).toBe(1);
+      const [dispositions] = await sql`SELECT count(*)::int n FROM call_sessions cs JOIN messages m ON m.id=cs.source_turn_id
+        WHERE cs.id=ANY(${calls.slice(0,51).map(call=>call.callId)}::uuid[]) AND m.metadata->'post_call_followup_disposition_v1'->>'state'='review_required'`;
+      expect(dispositions.n).toBe(51);
+      const [falseMarkers] = await sql`SELECT count(*)::int n FROM channel_events WHERE external_event_id=ANY(${calls.slice(0,51).map(call=>'system:call_result:'+call.callId)}::text[])`;
+      expect(falseMarkers.n).toBe(0);
+    } finally {
+      if (calls.length) await sql`UPDATE call_sessions SET completed_at='2100-01-01'::timestamptz WHERE id=ANY(${calls.map(call=>call.callId)}::uuid[])`;
+    }
   });
 });
