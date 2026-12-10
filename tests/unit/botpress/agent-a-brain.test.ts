@@ -166,6 +166,17 @@ describe('Agent A Brain V1', () => {
     expect(observed).toContainEqual(expect.objectContaining({ kind: 'model_raw', raw_content: raw }));
     expect(result.proposal.response.messages).toEqual(['Tenés cámara? Contame qué buscás.']);
   });
+  it.each(['incluido lo de Excel Integral', 'Excel Integral incluido sin costo'])(
+    'keeps forbidden-promise protection during a call request with a paid role: %s', content => {
+      const current = context();
+      current.catalog.available_offerings.push({ code: 'excel-integral', display_name: 'Excel Integral', fact_id: 'excel', area_code: 'tech' });
+      const value = parseAgentATurnProposalV1(proposal({ move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: [content], call_offer: null }, proposed_action: { type: 'none' },
+        course_mentions: [{ offering_code: 'excel-integral', role: 'paid' }] }), current);
+      const rejection = validateAgentATurnProposalV1({ proposal: value, context: current, planned_fact_ids: [],
+        rejection_id: '00000000-0000-4000-8000-000000000001' });
+      expect(rejection?.rejections).toContainEqual({ code: 'FACT_VALUE_MISMATCH', subject: 'forbidden_promise' });
+    });
   it('rejects a pending gift during rollback while allowing the delivered gift', () => {
     const current=context();
     current.catalog.available_offerings=[

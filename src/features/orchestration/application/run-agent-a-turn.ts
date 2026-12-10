@@ -26,11 +26,11 @@ import { classifyAgentAAttemptFailure, isAgentAProviderFailure, runAgentADeepSee
 import { resolveAgentAProposalV1 } from '../../../../botpress-agent/src/lib/conversation/resolve-agent-a-proposal'
 import { diagnosticRejectionCodesV1, resolveAgentAPlannerlessProposalV2 } from '../../../../botpress-agent/src/lib/conversation/resolve-agent-a-plannerless'
 import { preserveRuleTriggerEvidenceV1 } from '../../../../botpress-agent/src/lib/conversation/preserve-bonus-evidence'
-import { bindCustomerCallInterpretationV1, type CustomerCallInterpretationV1 } from '../../../../botpress-agent/src/lib/conversation/customer-call-interpretation'
+import { bindCustomerCallInterpretationV1, captureCallRecoveryInterpretationV1, type CallRecoveryInterpretationV1, type CustomerCallInterpretationV1 } from '../../../../botpress-agent/src/lib/conversation/customer-call-interpretation'
 import { authorizedPromotionActionsV1, continueAgentAAfterActionFeedbackV1, fencedAgentARequestV1, paymentReservationRejectionSubjectsV1, plannerlessActionFeedbackV1 } from '../../../../botpress-agent/src/lib/conversation/agent-a-action-feedback'
 import { evaluateCallOfferTurnPolicyV1 } from '../../../../botpress-agent/src/lib/conversation/call-offer-turn-policy'
 import { sendableProgramCodesV1 } from '../../../../botpress-agent/src/lib/conversation/agent-a-brain'
-import type { AgentATurnProposalV1 } from '../../../../botpress-agent/src/schemas/agent-a-brain'
+import { AgentATurnProposalV1Schema, type AgentATurnProposalV1 } from '../../../../botpress-agent/src/schemas/agent-a-brain'
 import type { AgentATurnCommitV2 } from '../../../../botpress-agent/src/schemas/agent-turn-v2'
 import type { TurnRejectionV1 } from '../../../../botpress-agent/src/schemas/turn-rejection'
 import { type ConversationPipelineCommitV1 } from '../../../../botpress-agent/src/schemas/conversation-pipeline'
@@ -68,7 +68,8 @@ function isCallProfileFieldV1(value: string): value is CallProfileFieldV1 {
 function callContinuityAgentTurnV2(decision: Decision): AgentATurnCommitV2 | null {
   if (decision.reason_code !== 'CALL_CONTACT_REQUIRED'
     && decision.reason_code !== 'CALL_PHONE_REQUIRED'
-    && decision.reason_code !== 'CALL_AVAILABILITY_REQUIRED') return null
+    && decision.reason_code !== 'CALL_AVAILABILITY_REQUIRED'
+    && decision.reason_code !== 'CALL_ALREADY_ACTIVE') return null
   if (typeof decision.response !== 'string' || decision.response.trim() === '') return null
 
   const requestedFields = decision.missing_information.filter(isCallProfileFieldV1)
@@ -453,8 +454,10 @@ export interface AgentATurnPorts {
 }
 /** Transport freshness failures terminate this draft; they never authorize a conversational repair. */
 function supersededTurn(error: unknown): boolean {
-  return error instanceof Error && (error.message === 'WHATSAPP_NEWER_INBOUND'
-    || ('code' in error && error.code === 'WHATSAPP_NEWER_INBOUND'));
+  if (!(error instanceof Error)) return false
+  const stale = new Set(['WHATSAPP_NEWER_INBOUND', 'WHATSAPP_ROUTE_NOT_OWNER'])
+  return stale.has(error.message) || ('code' in error && stale.has(String(error.code)))
+    || stale.has(backendDecisionRejectionReason(error) ?? '')
 }
 export async function runAgentATurn(ports: AgentATurnPorts) {
   const { owned: claimed, input, state, configuration, secrets, step, journal, timings, occurredAtMs,
@@ -587,7 +590,11 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     let pipelineDecisionModel = 'conversation-pipeline-v1'
     let pipelinePromptVersion = `${CONVERSATION_INTERPRETER_PROMPT_VERSION}+${CONVERSATION_COMPOSER_PROMPT_VERSION}+${STUDYX_SALES_BEHAVIOR_VERSION}`
     let pipelineMemoryCandidates: Decision['memory_candidates'] = []
+    let callRecoveryInterpretation: CallRecoveryInterpretationV1 | undefined
     let customerCallInterpretation: CustomerCallInterpretationV1 | undefined
+    const turnContinuityFallback = () => technicalContinuityFallback(owned,
+      latestRejection?.rejections.some(reason => reason.subject === 'call_consent_revoked')
+        ? undefined : callRecoveryInterpretation)
     const precommitModelAuthoredCandidates: GeneratedAgentATurnProposalV1[] = []
     let turnDiagnostics: TurnDiagnosticsV1 | null = null
     let agentAGenerationAttempts: 0 | 1 | 2 | 3 = 0
@@ -848,7 +855,12 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
           planner_failure_code: generated.planner_failure_code ?? null,
           planner_latency_ms: generated.planner_latency_ms ?? null,
         })
-        if (plannerlessV2Enabled) customerCallInterpretation ??= generated.proposal.move
+        if (plannerlessV2Enabled) {
+          const evidence = captureCallRecoveryInterpretationV1(owned, generated.proposal)
+          callRecoveryInterpretation ??= evidence
+          // Only a complete schema-valid candidate can anchor a repair.
+          if (AgentATurnProposalV1Schema.safeParse(generated.proposal).success) customerCallInterpretation ??= generated.proposal.move
+        }
         precommitModelAuthoredCandidates.push(generated)
         await persistProfileProposal(generated.proposal)
         generatedCallEvidence = generated.proposal.proposed_action.type === 'request_call_now'
@@ -1388,7 +1400,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             // recovery retries it. No generic «no te entendí».
             if (pipelineFailureDecision?.reason_code === 'AGENT_A_CONTINUATION_REJECTED'
               && !rejectionConcernsPaymentLinkV1(latestRejection, precommitModelAuthoredCandidates.map(({ proposal }) => proposal))) {
-              pipelineFailureDecision = technicalContinuityFallback(owned)
+              pipelineFailureDecision = turnContinuityFallback()
               safeLog('studyx.turn.agent_a_precommit_technical_continuity', {
                 trace_id: input.trace_id,
                 turn_id: owned.turn_id,
@@ -1881,7 +1893,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             || (question !== null
               && await commitExhaustionDecision(question, 'policy:payment-requirements-question',
                 'commit-payment-requirements-question-v1'))
-            || await commitExhaustionDecision(technicalContinuityFallback(owned),
+            || await commitExhaustionDecision(turnContinuityFallback(),
               'policy:exhausted-technical-continuity', 'commit-exhausted-technical-continuity-v1')) {
             state.errorCode = null
             return null
@@ -2521,7 +2533,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
           pipelineMemoryCandidates = []
           const generationUnavailable = continuationFailure !== null
             && isAgentAProviderFailure(continuationFailure)
-          decision = technicalContinuityFallback(owned)
+          decision = turnContinuityFallback()
           decisionProvider = 'botpress'
           decisionModel = 'policy:agent-a-authorized-floor-unavailable'
           const rejectedCallContinuity = callContinuityAgentTurnV2(decision)

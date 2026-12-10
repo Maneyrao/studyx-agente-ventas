@@ -337,6 +337,23 @@ describe('Agent A Brain prompt', () => {
     expect(guidance).not.toContain('complete the call rung first');
   });
 
+  it('repairs call coordination and ambiguous course inclusion without creating permissions', () => {
+    const current = context();
+    current.turn_rejection = { schema_version: 1, rejection_id: '00000000-0000-4000-8000-000000000019', attempt: 1,
+      rejections: [{ code: 'CALL_OFFER_MESSAGE_BOUNDARY_INVALID', subject: 'call_offer' },
+        { code: 'FACT_VALUE_MISMATCH', subject: 'forbidden_promise' }],
+      authorized_alternatives: { fact_ids: [], actions: ['none'], missing_information: [] } };
+    const repair = buildAgentABrainInstructionsV1(current).split('<mandatory_repair')[1]!;
+    expect(repair).toContain('operational coordination');
+    expect(repair).toContain('response.messages with response.call_offer=null');
+    expect(repair).toContain('ask once whether the customer can attend now');
+    expect(repair).toContain('never ask to confirm a phone or known contact summary');
+    expect(repair).toContain('Never inherit an action, consent, destination or immediate availability');
+    expect(repair).toContain('incluido lo de Excel Integral');
+    expect(repair).toContain('without erasing the recognized customer request_call');
+    expect(repair).toContain("Emma's team calls the customer");
+  });
+
   it('repairs a duplicated call invitation without turning the offer into call intake', () => {
     const current = context();
     current.turn.batch_messages = [{ id: 'm2', text: 'Sigue siendo caro' }];

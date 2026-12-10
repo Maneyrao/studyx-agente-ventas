@@ -209,6 +209,67 @@ function fixture(channel: 'botpress' | 'direct') {
   return { ports, commits, contexts, events, receipt };
 }
 describe('one portable Agent A motor', () => {
+  it.each(['hay alguien que me peuda llamar?', 'hay alguien que me pueda llamar?'])(
+    'keeps Emma interpretation after exhausted prose repairs: %s', async text => {
+      const f = fixture('direct');
+      f.ports.owned.context.batch_messages[0]!.content = text;
+      f.ports.owned.conversation_state_v1 = { ...f.ports.owned.conversation_state_v1!,
+        call_preference: 'unknown', call_offer_status: 'not_offered', call_offer_count: 2, awaiting_reply: 'none' };
+      f.ports.owned.sales_context.open_call_offer = null;
+      f.ports.owned.sales_context.allowed_actions = [];
+      f.ports.owned.call_intake_readiness = { status: 'ready', requirements: [] };
+      f.ports.generateDeepSeek = vi.fn<NonNullable<AgentATurnPorts['generateDeepSeek']>>(async args => {
+        args.on_provider_request?.();
+        const value = proposal('Te llamo ahora. Coordinamos una llamada?');
+        value.move.move = 'request_call';
+        value.response.call_offer = 'Coordinamos una llamada?';
+        if (args.context.turn_rejection) value.repair_of = { rejection_id: args.context.turn_rejection.rejection_id, attempt: 1 };
+        return { proposal: value, provider: 'deepseek-direct', model: 'deepseek-v4-flash', latency_ms: 1, attempt_count: 1 };
+      });
+      await runAgentATurn(f.ports);
+      const last = f.commits.at(-1)!;
+      expect(last.agent_turn_v2).toMatchObject({ conversation_only: true, proposal: {
+        move: { move: 'request_call' }, proposed_action: { type: 'none' },
+        response: { messages: [expect.stringMatching(/puedes atender ahora/iu)], call_offer: null },
+      } });
+      expect(f.ports.owned.conversation_state_v1!.call_offer_count).toBe(2);
+    });
+
+  it.each(['botpress', 'direct'] as const)('retains the recognized request after exhausted authoritative backend repairs on %s', async channel => {
+    const f = fixture(channel);
+    f.ports.owned.context.batch_messages[0]!.content = 'hay alguien que me peuda llamar?';
+    f.ports.owned.call_intake_readiness = { status: 'ready', requirements: [] };
+    f.ports.owned.conversation_state_v1 = { ...f.ports.owned.conversation_state_v1!,
+      call_preference: 'unknown', call_offer_status: 'not_offered', awaiting_reply: 'none' };
+    f.ports.generateDeepSeek = vi.fn<NonNullable<AgentATurnPorts['generateDeepSeek']>>(async args => {
+      args.on_provider_request?.();
+      const value = proposal('Puedes atender ahora?'); value.move.move = 'request_call';
+      if (args.context.turn_rejection) value.repair_of = { rejection_id: args.context.turn_rejection.rejection_id, attempt: 1 };
+      return { proposal: value, provider: 'deepseek-direct', model: 'deepseek-v4-flash', latency_ms: 1, attempt_count: 1 };
+    });
+    f.ports.commitDecisionUnobserved.execute = vi.fn(async ({ input }) => {
+      f.commits.push(input);
+      if (input.model.provider !== 'botpress') throw new StudyxHttpError('DECISION_REJECTED', false, 422, 1,
+        { reason: 'AGENT_TURN_V2_REJECTED:CALL_OFFER_MESSAGE_BOUNDARY_INVALID', subjects: ['call_offer'], violations: [] });
+      return f.receipt;
+    });
+    await runAgentATurn(f.ports);
+    expect(f.commits.at(-1)!.agent_turn_v2).toMatchObject({ conversation_only: true, proposal: {
+      move: { move: 'request_call' }, response: { messages: [expect.stringMatching(/puedes atender ahora/iu)], call_offer: null },
+      proposed_action: { type: 'none' } } });
+    expect(f.ports.generateDeepSeek).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not reinterpret or recover a turn after losing WhatsApp route ownership', async () => {
+    const f = fixture('direct');
+    vi.mocked(f.ports.commitDecisionUnobserved.execute).mockRejectedValue(new StudyxHttpError('DECISION_REJECTED', false, 422, 1,
+      { reason: 'WHATSAPP_ROUTE_NOT_OWNER' }));
+    await expect(runAgentATurn(f.ports)).rejects.toThrow('DECISION_REJECTED');
+    expect(f.ports.generateDeepSeek).toHaveBeenCalledTimes(1);
+    expect(f.ports.commitDecisionUnobserved.execute).toHaveBeenCalledTimes(1);
+    expect(f.ports.scheduleTurnRecovery.execute).not.toHaveBeenCalled();
+  });
+
   it('persists structured rejection feedback before releasing the claim for another direct job', async () => {
     const f = fixture('direct');
     f.ports.persistRecoveryFeedback=vi.fn(async()=>{});

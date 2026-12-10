@@ -1,3 +1,4 @@
+import { matchesCallRecoveryInterpretationV1, type CallRecoveryInterpretationV1 } from '../lib/conversation/customer-call-interpretation'
 import type { ClaimedTurn, Decision } from '../schemas/contracts'
 import {
   classifyCurrentPaymentIntent,
@@ -59,10 +60,12 @@ export function technicalFallback(
   }
 }
 
-function callOperationalContinuityFallback(claimed: ClaimedTurn): Decision | null {
+function callOperationalContinuityFallback(claimed: ClaimedTurn, interpretation?: CallRecoveryInterpretationV1): Decision | null {
   const state = claimed.conversation_state_v1
-  if (claimed.sales_context.active_call !== null
-    || state?.stage === 'handoff'
+  const recognizedCurrentRequest = matchesCallRecoveryInterpretationV1(claimed, interpretation)
+  if (!claimed.policy.may_respond || claimed.contact.blocked
+    || claimed.contact.consent_status !== 'allowed'
+    || (state?.stage === 'handoff' && !(recognizedCurrentRequest && claimed.sales_context.active_call !== null))
     || state?.stage === 'closed') return null
   const acceptedCall = state?.call_preference === 'call'
     && state.call_offer_status === 'accepted'
@@ -73,7 +76,8 @@ function callOperationalContinuityFallback(claimed: ClaimedTurn): Decision | nul
   )
   const currentTurnChoosesChat = supportsChatPreferenceV1(
     claimed.context.batch_messages.map((message) => message.content).join('\n'),
-    acceptedCall && state?.awaiting_reply === 'call_or_chat',
+    (acceptedCall && state?.awaiting_reply === 'call_or_chat')
+      || matchesCallRecoveryInterpretationV1(claimed, interpretation),
   )
   if (currentCallSignal.type === 'call_decline'
     || currentCallSignal.type === 'opt_out'
@@ -81,7 +85,9 @@ function callOperationalContinuityFallback(claimed: ClaimedTurn): Decision | nul
   const currentDirectRequest = claimed.deterministic_route === 'call_direct_request'
     || claimed.deterministic_route === 'call_phone_required'
     || currentCallSignal.type === 'direct_call_request'
-  if (!currentDirectRequest && !acceptedCall) return null
+  if (!currentDirectRequest && !acceptedCall && !recognizedCurrentRequest) return null
+  // Historical accepted calls must not reopen intake on unrelated failures.
+  if (claimed.sales_context.active_call !== null && !recognizedCurrentRequest) return null
 
   const responseType = claimed.policy.allowed_response_types.includes('commercial_reply')
     ? 'commercial_reply'
@@ -89,6 +95,15 @@ function callOperationalContinuityFallback(claimed: ClaimedTurn): Decision | nul
       ? 'clarification'
       : null
   if (responseType === null) return null
+
+  const activeCall = claimed.sales_context.active_call
+  if (activeCall !== null) return {
+    schema_version: 4, intent: 'commercial', kind: 'reply', response_type: responseType,
+    response: activeCall.status === 'in_progress'
+      ? 'La llamada figura en curso.' : 'La solicitud de llamada ya está registrada.',
+    business_action: null, memory_candidates: [], missing_information: [], next_state: 'waiting_user',
+    reason_code: 'CALL_ALREADY_ACTIVE', confidence: 1, retrieval_used: null,
+  }
 
   const readiness = claimed.call_intake_readiness
   const requirements = readiness?.status === 'needs_input' ? readiness.requirements : []
@@ -200,12 +215,12 @@ export function paymentRequirementsQuestionDecision(claimed: ClaimedTurn): Decis
  * their dedicated repair budget. It reuses the fact-free technical reply and
  * the same final policy boundary; it never invokes the lexical sales fallback.
  */
-export function technicalContinuityFallback(claimed: ClaimedTurn): Decision {
+export function technicalContinuityFallback(claimed: ClaimedTurn, interpretation?: CallRecoveryInterpretationV1): Decision {
   const responseType = claimed.policy.allowed_response_types.includes('commercial_reply')
     ? 'commercial_reply'
     : 'technical_fallback'
   return applyDecisionPolicy(
-    callOperationalContinuityFallback(claimed) ?? technicalFallback(responseType),
+    callOperationalContinuityFallback(claimed, interpretation) ?? technicalFallback(responseType),
     claimed,
   )
 }
@@ -216,9 +231,10 @@ export function validationExhaustedNotice(
   recovery?: {
     readonly claimed: ClaimedTurn
     readonly failure_codes: readonly string[]
+    readonly call_interpretation?: CallRecoveryInterpretationV1
   },
 ): Decision {
-  const callContinuity = recovery ? callOperationalContinuityFallback(recovery.claimed) : null
+  const callContinuity = recovery ? callOperationalContinuityFallback(recovery.claimed, recovery.call_interpretation) : null
   if (callContinuity !== null) return callContinuity
   const paymentActionRejected = recovery?.failure_codes.some((code) => (
     code.includes('ACTION_NOT_AUTHORIZED:send_payment_link')

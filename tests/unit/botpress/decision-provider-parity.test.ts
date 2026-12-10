@@ -1,3 +1,4 @@
+import { captureCallRecoveryInterpretationV1 } from '../../../botpress-agent/src/lib/conversation/customer-call-interpretation';
 import { describe, expect, it } from 'vitest';
 import {
   applyDecisionPolicy,
@@ -1111,5 +1112,81 @@ describe('paymentRequirementsQuestionDecision (owner D2, 2026-11-18)', () => {
     const decision = paymentRequirementsQuestionDecision(claimed)!;
     expect(decision.response).toBe('Para preparar el enlace me falta tu correo y tu teléfono con código de país. Me lo compartes?');
     expect(decision.reason_code).toBe('PAYMENT_CONTACT_REQUIRED');
+  });
+});
+
+describe('scoped model call recovery interpretation', () => {
+  const candidate = { schema_version: 1,
+    move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+    response: { messages: ['Coordinamos una llamada?'], call_offer: null }, proposed_action: { type: 'none' },
+    used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null };
+  it.each(['hay alguien que me peuda llamar?', 'hay alguien que me pueda llamar?'])(
+    'keeps the understood request without effects or invitation permission: %s', text => {
+      const claimed = claimedTurn({ batch_message_content: text, allowed_actions: [] });
+      claimed.call_intake_readiness = { status: 'ready', requirements: [] };
+      const evidence = captureCallRecoveryInterpretationV1(claimed, candidate);
+      const result = technicalContinuityFallback(claimed, evidence);
+      expect(result).toMatchObject({ reason_code: 'CALL_AVAILABILITY_REQUIRED', business_action: null,
+        missing_information: ['call_availability'] });
+      expect(result.response).toMatch(/puedes atender ahora/iu);
+      expect(validationExhaustedNotice('commercial_reply', { claimed, failure_codes: [], call_interpretation: evidence })).toMatchObject({
+        reason_code: 'CALL_AVAILABILITY_REQUIRED', business_action: null });
+    });
+  it.each(['turn', 'batch', 'owner', 'message', 'negative', 'chat', 'optout', 'active'])(
+    'invalidates recovery at %s boundary', boundary => {
+      const claimed = claimedTurn({ batch_message_content: 'hay alguien que me peuda llamar?' });
+      claimed.call_intake_readiness = { status: 'ready', requirements: [] };
+      const evidence = captureCallRecoveryInterpretationV1(claimed, candidate);
+      if (boundary === 'turn') claimed.turn_id += '-new';
+      if (boundary === 'batch') claimed.batch.id += '-new';
+      if (boundary === 'owner') claimed.batch.claim_token += '-new';
+      if (boundary === 'message') claimed.context.batch_messages[0]!.content += ' más';
+      if (boundary === 'negative') claimed.context.batch_messages.push({ ...claimed.context.batch_messages[0]!, id: 'new', content: 'no me llamen' });
+      if (boundary === 'chat') claimed.context.batch_messages[0]!.content = 'prefiero chat';
+      if (boundary === 'optout') claimed.contact.blocked = true;
+      if (boundary === 'active') claimed.sales_context.active_call = { call_id: UUID, status: 'in_progress' };
+      expect(technicalContinuityFallback(claimed, evidence).reason_code).not.toBe('CALL_AVAILABILITY_REQUIRED');
+    });
+  it('asks only for written email and never resurrects rejected action data', () => {
+    const claimed = claimedTurn({ batch_message_content: 'hay alguien que me peuda llamar?' });
+    claimed.call_intake_readiness = { status: 'needs_input', requirements: [{ field: 'correo', reason: 'written_whatsapp_confirmation_required' }] };
+    const evidence = captureCallRecoveryInterpretationV1(claimed, { ...candidate,
+      proposed_action: { type: 'request_call_now', reason: 'direct_request' } });
+    expect(evidence).toBeDefined();
+    expect(evidence).not.toHaveProperty('proposed_action');
+    expect(technicalContinuityFallback(claimed, evidence)).toMatchObject({ business_action: null, missing_information: ['correo'] });
+    expect(technicalContinuityFallback(claimed, evidence).response).toContain('escribas tu correo');
+  });
+  it.each(['schema', 'veto', 'decline', 'chat'])(
+    'does not capture an invalid or conflicting %s candidate', kind => {
+      const claimed = claimedTurn();
+      const value = structuredClone(candidate);
+      if (kind === 'schema') value.schema_version = 99;
+      if (kind === 'veto') value.move.vetoes = ['call'] as never;
+      if (kind === 'decline') value.move.secondary_moves = ['decline_call'] as never;
+      if (kind === 'chat') value.move.secondary_moves = ['continue_by_chat'] as never;
+      expect(captureCallRecoveryInterpretationV1(claimed, value)).toBeUndefined();
+    });
+});
+
+it('does not recover a recognized call when the same batch already contains a later now-no', () => {
+  const claimed = claimedTurn({ batch_message_content: 'hay alguien que me peuda llamar?' });
+  claimed.context.batch_messages.push({ ...claimed.context.batch_messages[0]!, id: 'last', content: 'ahora no' });
+  claimed.call_intake_readiness = { status: 'ready', requirements: [] };
+  const candidate = { schema_version: 1, move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+    response: { messages: ['Puedes atender ahora?'], call_offer: null }, proposed_action: { type: 'none' }, used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null };
+  expect(technicalContinuityFallback(claimed, captureCallRecoveryInterpretationV1(claimed, candidate)).reason_code)
+    .not.toBe('CALL_AVAILABILITY_REQUIRED');
+});
+it.each(['requested', 'in_progress'] as const)('keeps a recognized request factual while an existing call is %s', status => {
+  const claimed = claimedTurn({ batch_message_content: 'hay alguien que me peuda llamar?' });
+  claimed.sales_context.active_call = { call_id: UUID, status };
+  claimed.conversation_state_v1 = { selected_offering_code: null, selected_payment_plan: null, stage: 'handoff',
+    call_preference: 'call', call_offer_status: 'accepted', call_offer_count: 2, awaiting_reply: 'none', version: 3 };
+  const candidate = { schema_version: 1, move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+    response: { messages: ['Puedes atender ahora?'], call_offer: null }, proposed_action: { type: 'none' }, used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null };
+  expect(technicalContinuityFallback(claimed, captureCallRecoveryInterpretationV1(claimed, candidate))).toMatchObject({
+    reason_code: 'CALL_ALREADY_ACTIVE', business_action: null, missing_information: [],
+    response: status === 'in_progress' ? 'La llamada figura en curso.' : 'La solicitud de llamada ya está registrada.',
   });
 });

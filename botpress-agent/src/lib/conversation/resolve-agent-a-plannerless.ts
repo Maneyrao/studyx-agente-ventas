@@ -1,3 +1,4 @@
+import { bindCustomerCallInterpretationV1 } from './customer-call-interpretation'
 import type { ModelObservation } from '../observability/turn-evidence'
 import { isTurnEvidencePersistenceError } from '../observability/turn-evidence'
 import type { TurnRejectionV1 } from '../../schemas/turn-rejection'
@@ -625,7 +626,12 @@ export async function resolveAgentAPlannerlessProposalV2<
     throw plannerlessRejectionError(rejection)
   }
   try {
-    const candidate = await input.repair(rejection)
+    const rawCandidate = await input.repair(rejection)
+    const boundCandidate = AgentATurnProposalV1Schema.safeParse(input.initial.proposal).success
+      && AgentATurnProposalV1Schema.safeParse(rawCandidate.proposal).success
+      ? { ...rawCandidate, proposal: bindCustomerCallInterpretationV1(input.initial.proposal.move, rawCandidate.proposal, input.context) }
+      : rawCandidate
+    const candidate = boundCandidate.proposal === rawCandidate.proposal ? rawCandidate : boundCandidate
     if (candidate.proposal.repair_of?.rejection_id !== rejection.rejection_id) {
       terminalRejection = {
         ...rejection,

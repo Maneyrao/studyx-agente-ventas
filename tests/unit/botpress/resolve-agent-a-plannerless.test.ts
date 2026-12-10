@@ -80,6 +80,25 @@ function generated(value: AgentATurnProposalV1) {
 }
 
 describe('resolveAgentAPlannerlessProposalV2', () => {
+  it('keeps the same-turn structured call reading through a factual repair without inheriting the action', async () => {
+    const ctx = context();
+    ctx.turn.batch_messages = [{ id: 'm1', text: 'hay alguien que me peuda llamar?' }];
+    ctx.commercial_state.call_preference = 'unknown';
+    ctx.commercial_state.call_offer_status = 'not_offered';
+    ctx.capabilities.may_request_call_now = false;
+    const initial = proposal({ move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+      response: { messages: ['Te llamo ahora. Coordinamos una llamada?'], call_offer: 'Coordinamos una llamada?' } });
+    const result = await resolveAgentAPlannerlessProposalV2({ initial: generated(initial), context: ctx,
+      repair_enabled: true, rejection_id: '00000000-0000-4000-8000-000000000001', repair: async rejection => generated(proposal({
+        move: { schema_version: 1, move: 'provide_contact_details', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: ['Puedes atender ahora?'], call_offer: null },
+        repair_of: { rejection_id: rejection.rejection_id, attempt: 1 },
+      })) });
+    expect([result.effective.proposal.move.move, ...result.effective.proposal.move.secondary_moves]).toContain('request_call');
+    expect(result.effective.proposal.proposed_action).toEqual({ type: 'none' });
+    expect(result.effective.proposal.response.call_offer).toBeNull();
+  });
+
   it.each([
     'Perfecto, entonces el teléfono queda como 1169004497.',
     'Con el correo ya tengo todo para la llamada.',
