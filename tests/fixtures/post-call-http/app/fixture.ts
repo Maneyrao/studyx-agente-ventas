@@ -1,3 +1,4 @@
+import { createAgentAPostCallComposer } from '@/features/calls/adapters/agent-a-post-call-narrative';
 import { sql } from '@/lib/db/orchestrator';
 import { createRetellEventHandler } from '@/app/retell/eventos/handler';
 import { sendOutboundMessage } from '@/features/messaging/application/send-outbound-message';
@@ -11,7 +12,18 @@ export const backups = () => gates.postCallBackupGates ??= [];
 export const handler = createRetellEventHandler({
   getSql: async () => sql,
   waitForAnalysis: callId => new Promise<void>(resolve => { backups().push({ callId, release: resolve }); }),
-  composeFollowup: async ({ brief, call, context }) => {
+  composeFollowup: async input => {
+    const { brief, call, context } = input;
+    if (context.failure_code === 'TEST_REJECTED_TEXT') {
+      let attempts = 0;
+      return createAgentAPostCallComposer({
+        environment: { DEEPSEEK_API_KEY: 'synthetic', AGENT_A_ADVISOR_NAME: 'Emma' },
+        fetch: async () => {
+          const text = ++attempts === 1 ? 'Visita https://example.test' : '¿Seguimos por aquí?';
+          return Response.json({ output_text: JSON.stringify({ schema_version: 1, text }) });
+        },
+      })(input);
+    }
     console.log(JSON.stringify({ event: 'fixture.composition', call_id: call.call_id, scenario: brief.scenario }));
     if (context.failure_code === 'TEST_COMPOSER_FAIL') throw new Error('TEST_COMPOSER_FAIL');
     return 'Podemos continuar por aquí con tu consulta.';

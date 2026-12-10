@@ -164,6 +164,23 @@ run('real Next HTTP after() + disposable PostgreSQL (simulated composer/provider
     expect(await count(call.callId)).toBe(1);
   });
 
+  it('repairs a rejected voicemail message immediately and never resends on backup', async () => {
+    const call = await fixture();
+    await sql`UPDATE call_sessions SET error_code = 'TEST_REJECTED_TEXT' WHERE id = ${call.callId}::uuid`;
+    expect((await event(call, 'call_ended', 'xendra')).status).toBe(204);
+    await delay(393);
+    expect((await event(call, 'call_analyzed', 'xendra')).status).toBe(204);
+    await until(async () => await count(call.callId, 'channel_events') === 1);
+    expect(output.split('\n').some(line => line.includes(call.callId)
+      && line.includes('calls.agent_a_post_call_narrative.repair_unsupported'))).toBe(true);
+    expect(await count(call.callId)).toBe(1);
+    const replay = await (await fetch(base + '/control', { method: 'POST' })).json();
+    expect(replay.released).toBeGreaterThan(0);
+    await delay(150);
+    expect(await count(call.callId)).toBe(1);
+    expect(await count(call.callId, 'channel_events')).toBe(1);
+  });
+
   it('leaves composition failures durable and recovers through the backup without extra delivery', async () => {
     const call = await fixture();
     await sql`UPDATE call_sessions SET error_code = 'TEST_COMPOSER_FAIL' WHERE id = ${call.callId}::uuid`;
