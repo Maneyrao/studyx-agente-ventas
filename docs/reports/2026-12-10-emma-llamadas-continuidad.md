@@ -2,7 +2,32 @@
 
 Entrega para revisión de Lucas. Rama `codex/emma-llamadas-continuidad`. Sin merge a main, despliegues, mensajes, llamadas, cobros o altas reales; sin cambios de credenciales, configuración externa ni datos de producción.
 
-## Revisión vigente del 10/12 · brain v226 y canónico v132
+## Entrega vigente · materiales y diagnóstico de voz
+
+Integrar la punta de `codex/emma-llamadas-continuidad`, código `cc6fd3e`, referencia de publicación `1e7b858`. Incluye dirección administrativa, brain v226 y canónico v132. Los identificadores posteriores en este informe son históricos.
+
+1. Antes de desplegar, aplicar en orden las migraciones pendientes `20261210010001_whatsapp_inbox_lease_ownership.sql` y `20261210010002_retell_tool_requests.sql`. Verificar la ejecución de la función privada con el rol de aplicación. No requiere secretos nuevos.
+2. Confirmar que `STUDYX_PUBLIC_ASSET_BASE_URL` apunta al dominio HTTPS que publica los PDF de WhatsApp. Probar `enviar_material` con `tipo=temario` y `curso=masoterapia`, luego con `tipo=testimonios`. El chat original recibe el enlace al programa o ficha oficial y una historia real en texto con su rubro. No se garantiza que haya un caso de cada especialidad.
+3. Repetir la misma solicitud en una llamada controlada. Deben verse dos solicitudes con el mismo identificador de entrega y un solo envío. Revisar `retell.audit.unavailable` si el registro falla. Una falla del registro no reintenta la acción comercial.
+
+### Consulta para soporte con acceso de lectura a la tabla privada
+
+Usar el identificador de Retell como parámetro de texto `$1`. La última columna refleja el estado registrado del envío de WhatsApp.
+
+```sql
+SELECT r.received_at, r.completed_at, r.request_id, r.tool, r.material_type,
+       r.phase, r.http_status, r.accepted, r.error_code, r.call_id,
+       r.send_state, r.delivery_id, d.state AS delivery_state
+FROM studyx_private.retell_tool_requests r
+LEFT JOIN public.outbound_deliveries d ON d.id = r.delivery_id
+WHERE r.call_id IN (SELECT id FROM public.call_sessions WHERE provider_call_id = $1)
+   OR (r.call_id IS NULL AND r.reported_call_hash = encode(sha256(convert_to($1, 'UTF8')), 'hex'))
+ORDER BY r.received_at;
+```
+
+La huella del identificador declarado ayuda a ubicar rechazos de validación, sin verificar identidad. Para errores anteriores a la lectura del cuerpo, buscar por horario UTC y herramienta. Una fila sin cierre puede indicar interrupción o fallo de escritura. HTTP 200 puede contener `accepted=false`. `submitted` indica aceptación del envío y la entrega se verifica en `delivery_state`. Ante `unconfirmed` o un rechazo con referencia de entrega, conciliar antes de reenviar. Los pedidos que nunca alcanzan la ruta de Sigma, por ejemplo un rechazo previo del proveedor, requieren registros externos. Esta tabla no reconstruye llamadas previas al despliegue.
+
+## Histórico del 10/12 · brain v226 y canónico v132
 
 Integrar la punta de la rama con código `981f12f` y referencia de publicación `cc9fa29`. Las referencias que siguen son históricas. Antes del despliegue sigue pendiente aplicar `20261210010001_whatsapp_inbox_lease_ownership.sql` si todavía no está registrada.
 
