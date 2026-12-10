@@ -6,14 +6,25 @@ import { buildCanonicalFactRegistry } from '@/features/conversation/domain/canon
 import { canonicalTruthSetFromOfferingsV1, enforceCommercialTruthV1 } from '@/features/orchestration/domain/commercial-truth-guard';
 
 describe('Studyx general facts (Gabi manual)', () => {
-  it('has the two ids, quotes the manual and carries no forbidden text', () => {
-    expect([...STUDYX_GENERAL_FACT_IDS_V1]).toEqual(['studyx:benefits:v1', 'studyx:how_it_works:v1']);
+  it('distinguishes the office from the two facts sourced from the manual', () => {
+    expect([...STUDYX_GENERAL_FACT_IDS_V1]).toEqual(['studyx:benefits:v1', 'studyx:how_it_works:v1', 'studyx:administrative_office:v1']);
     const data = JSON.parse(readFileSync('supabase/seed/data/studyx-general-facts-2026-11-03.json', 'utf8'));
     const manual = readFileSync(data.source, 'utf8').replace(/\s+/gu, ' ');
     for (const fact of data.facts) {
       expect(fact.value).not.toMatch(/\b699\b|beca|\$|USD/iu);
       for (const quote of fact.source_quotes) expect(manual).toContain(quote);
     }
+  });
+
+  it('authorizes the administrative address before any course is selected, without implying classroom attendance', () => {
+    const { facts } = buildCanonicalFactRegistry({ business_context: null, catalog_index: null });
+    const office = facts.get('studyx:administrative_office:v1')?.value;
+    expect(office).toContain('16500 Collins Ave, Sunny Isles, FL 33160');
+    expect(office).toContain('exclusivamente administrativa');
+    expect(office).toContain('no se dictan clases presenciales');
+    expect(office).toContain('La cursada es online');
+    const canonical = canonicalTruthSetFromOfferingsV1({ offerings: [], selected_offering_code: null });
+    expect(enforceCommercialTruthV1({ content: office!, authorized_urls: [], canonical }).violations).toEqual([]);
   });
 
   it('authorizes flexibility but never a concrete schedule', () => {
