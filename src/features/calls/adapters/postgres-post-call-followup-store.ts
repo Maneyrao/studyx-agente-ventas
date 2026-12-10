@@ -188,6 +188,26 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     return this.readNarrativeOn(this.db, call);
   }
 
+  async hasAcceptedFollowup(call: TerminalCallForFollowup): Promise<boolean> {
+    const rows = await this.db<{ accepted: boolean }[]>`
+      SELECT EXISTS (SELECT 1 FROM outbound_deliveries WHERE
+        idempotency_key = ${`post-call:${call.call_id}`} AND contact_id = ${call.contact_id}::uuid
+        AND conversation_id = ${call.conversation_id}::uuid AND state IN ('submitted', 'delivered')) AS accepted
+    `;
+    return rows[0].accepted;
+  }
+
+  async readFollowupNarrativePayment(call: TerminalCallForFollowup): Promise<boolean | null> {
+    const rows = await this.db<{ paid: boolean | null }[]>`
+      SELECT (source.metadata -> 'post_call_followup_narrative_v1' ->> 'payment_verified')::boolean AS paid
+      FROM call_sessions cs JOIN messages source ON source.id = cs.source_turn_id
+      WHERE cs.id = ${call.call_id}::uuid AND cs.contact_id = ${call.contact_id}::uuid
+        AND cs.workspace_id = ${call.workspace_id}::uuid AND cs.conversation_id = ${call.conversation_id}::uuid
+        AND source.metadata -> 'post_call_followup_narrative_v1' ->> 'call_id' = cs.id::text
+    `;
+    return rows[0]?.paid ?? null;
+  }
+
   async readFollowupNarrativeCourse(call: TerminalCallForFollowup): Promise<PostCallNarrativeContext['selected_course']> {
     const rows = await this.db<Array<{ code: string | null; name: string | null }>>`
       SELECT
@@ -202,7 +222,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     return row?.code?.trim() && row.name?.trim() ? { code: row.code, name: row.name } : null;
   }
 
-  async commitFollowupNarrative(call: TerminalCallForFollowup, text: string, selectedCourse?: PostCallNarrativeContext['selected_course']): Promise<string> {
+  async commitFollowupNarrative(call: TerminalCallForFollowup, text: string, selectedCourse?: PostCallNarrativeContext['selected_course'], paymentVerified?: boolean): Promise<string> {
     return this.db.begin(async (tx) => {
       const locked = await tx<Array<{ source_turn_id: string }>>`
         SELECT source_turn_id FROM call_sessions
@@ -219,7 +239,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       await tx`
         UPDATE messages SET metadata = jsonb_set(
           COALESCE(metadata, '{}'::jsonb), '{post_call_followup_narrative_v1}',
-          ${tx.json({ schema_version: 1, call_id: call.call_id, text, selected_course: selectedCourse ?? null, author: 'agent_a', canonical_prompt_version: STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION })}, TRUE
+          ${tx.json({ schema_version: 1, call_id: call.call_id, text, payment_verified: paymentVerified ?? null, selected_course: selectedCourse ?? null, author: 'agent_a', canonical_prompt_version: STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION })}, TRUE
         )
         WHERE id = ${locked[0].source_turn_id}::uuid
       `;
@@ -254,7 +274,9 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
   async revalidateFollowup(input: {
     call_id: string;
     trace_id: string;
-  }): Promise<{ do_not_contact: boolean; conversation_resumed?: boolean }> {
+    expected_channel?: 'telegram' | 'whatsapp';
+    expected_workspace_id?: string;
+  }): Promise<{ do_not_contact: boolean; conversation_resumed?: boolean; route_changed?: boolean }> {
     await quarantinePilotEffectQueue(this.db,'followup');
     return this.db.begin(async (tx) => {
       const rows = await tx<Array<{
@@ -262,11 +284,20 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         conversation_id: string;
         do_not_contact: boolean;
         conversation_resumed: boolean;
+        route_changed: boolean;
         pilot_quarantined_at:Date|null;
       }>>`
         SELECT
           cs.contact_id, cs.pilot_quarantined_at,
           cs.conversation_id,
+          (NOT EXISTS (SELECT 1 FROM conversations c
+            JOIN workspace_contacts wc ON wc.contact_id = c.contact_id
+              AND wc.workspace_id = cs.workspace_id AND wc.lifecycle_status = 'active'
+            JOIN workspaces w ON w.id = cs.workspace_id AND w.status = 'active'
+            WHERE c.id = cs.conversation_id AND c.contact_id = cs.contact_id
+              AND (${input.expected_channel ?? null}::text IS NULL OR c.channel = ${input.expected_channel ?? null})
+              AND (${input.expected_workspace_id ?? null}::uuid IS NULL OR cs.workspace_id = ${input.expected_workspace_id ?? null}::uuid)
+          )) AS route_changed,
           (
             cs.result = 'no_contactar'
             OR EXISTS (
@@ -282,13 +313,12 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
             OR EXISTS (SELECT 1 FROM consent_events WHERE event_key = 'call:' || cs.id::text || ':no_contactar')
           ) AS do_not_contact,
           (
-            ((cs.retell_recovered_at IS NOT NULL AND (
-                cs.completed_at < now() - interval '15 minutes'
+            (((cs.retell_recovered_at IS NOT NULL AND cs.completed_at < now() - interval '15 minutes')
                 OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
-                  AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND m.created_at > cs.completed_at)
+                  AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND (cs.retell_recovered_at IS NOT NULL OR m.id <> cs.source_turn_id) AND m.created_at > cs.completed_at)
                 OR EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
                   AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at)
-              )) OR EXISTS (
+              ) OR EXISTS (
               SELECT 1 FROM outbound_deliveries AS resumed_delivery
               JOIN messages AS resumed_message ON resumed_message.id = resumed_delivery.message_id
                 AND resumed_message.conversation_id = cs.conversation_id
@@ -316,7 +346,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       if (!call) throw new Error('CALL_NOT_FOUND');
       if (!call.do_not_contact){
         if(call.pilot_quarantined_at)throw new Error('PILOT_SCOPE_DENIED');
-        return { do_not_contact: false, conversation_resumed: call.conversation_resumed };
+        return { do_not_contact: false, conversation_resumed: call.conversation_resumed, route_changed: call.route_changed };
       }
 
       await this.ensureDncPermission(tx, {
@@ -336,6 +366,34 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     });
   }
 
+  async explainFollowupExclusion(callId: string, graceSeconds: number): Promise<string> {
+    const rows = await this.db<{ reason: string }[]>`
+      SELECT CASE
+        WHEN NOT cs.status = ANY(${TERMINAL_STATUSES}) THEN 'CALL_NOT_TERMINAL'
+        WHEN EXISTS (SELECT 1 FROM channel_events ce WHERE ce.event_kind = 'system_call_result'
+          AND ce.external_event_id = 'system:call_result:' || cs.id::text) THEN 'ALREADY_COMPLETED'
+        WHEN COALESCE(cs.completed_at, cs.updated_at) >= now() - make_interval(secs => ${graceSeconds}) THEN 'ANALYSIS_GRACE'
+        WHEN cs.pilot_quarantined_at IS NOT NULL THEN 'PILOT_SCOPE_DENIED'
+        WHEN cs.workspace_id IS NULL THEN 'WORKSPACE_UNRESOLVED'
+        WHEN NOT EXISTS (SELECT 1 FROM conversations c WHERE c.id = cs.conversation_id AND c.contact_id = cs.contact_id) THEN 'CONVERSATION_UNRESOLVED'
+        WHEN NOT EXISTS (SELECT 1 FROM workspaces w JOIN workspace_contacts wc ON wc.workspace_id = w.id
+          WHERE w.id = cs.workspace_id AND w.status = 'active' AND wc.contact_id = cs.contact_id
+          AND wc.lifecycle_status = 'active') THEN 'MEMBERSHIP_INACTIVE'
+        WHEN EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
+          AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND (cs.retell_recovered_at IS NOT NULL OR m.id <> cs.source_turn_id) AND m.created_at > cs.completed_at) THEN 'NEW_INBOUND'
+        WHEN EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
+          AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at) THEN 'NEW_CALL'
+        WHEN EXISTS (SELECT 1 FROM outbound_deliveries d JOIN messages m ON m.id = d.message_id
+          WHERE d.contact_id = cs.contact_id AND d.conversation_id = cs.conversation_id
+          AND d.state IN ('submitted', 'delivered') AND d.idempotency_key <> 'post-call:' || cs.id::text
+          AND m.created_at > COALESCE(cs.completed_at, cs.updated_at)) THEN 'CONVERSATION_ALREADY_RESUMED'
+        WHEN cs.provider = 'retell' AND cs.status = 'completed' AND NOT EXISTS
+          (SELECT 1 FROM call_events e WHERE e.call_id = cs.id AND e.event_type IN ('ended', 'analyzed')) THEN 'LIFECYCLE_EVIDENCE_MISSING'
+        ELSE 'NOT_ELIGIBLE_AT_QUERY_SNAPSHOT' END AS reason FROM call_sessions cs WHERE cs.id = ${callId}::uuid
+    `;
+    return rows[0]?.reason ?? 'CALL_NOT_FOUND';
+  }
+
   async listPendingFollowups(input: {
     limit: number;
     grace_seconds: number;
@@ -351,6 +409,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       status: CallStatus;
       provider: 'telegram_sandbox' | 'retell';
       result: CallResult | null;
+      reported_result: CallResult | null;
       analysis_status: 'pending' | 'completed' | 'failed';
       prompt_version: string;
       disconnection_reason: CallEndReason | null;
@@ -358,6 +417,11 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       do_not_contact: boolean;
     }>>`
       SELECT cs.id, cs.contact_id, cs.conversation_id, cs.status, cs.result, cs.provider,
+             (SELECT COALESCE(a.payload -> 'analysis' ->> 'result', a.payload -> 'analysis' ->> 'resultado')
+               FROM call_events a WHERE a.call_id = cs.id AND a.event_type = 'analyzed'
+                 AND COALESCE(a.payload -> 'analysis' ->> 'result', a.payload -> 'analysis' ->> 'resultado') IS NOT NULL
+               ORDER BY CASE WHEN a.event_id LIKE 'retell:tool:%' THEN 0 WHEN a.event_id LIKE 'retell:webhook:%' THEN 1 ELSE 2 END,
+                 COALESCE((a.payload ->> 'revision')::int, 0) DESC, a.event_id LIMIT 1) AS reported_result,
              cs.workspace_id, cs.analysis_status, cs.prompt_version, conversation.channel,
              ended.payload->>'disconnection_reason' AS disconnection_reason,
              ended.payload->>'provider_disconnection_reason' AS provider_disconnection_reason,
@@ -452,13 +516,12 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         -- A later visible answer supersedes an unsent follow-up. An already
         -- accepted post-call delivery must still recover its completion marker.
         AND (
-          (NOT (cs.retell_recovered_at IS NOT NULL AND (
-                cs.completed_at < now() - interval '15 minutes'
+          (NOT ((cs.retell_recovered_at IS NOT NULL AND cs.completed_at < now() - interval '15 minutes')
                 OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = cs.conversation_id
-                  AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND m.created_at > cs.completed_at)
+                  AND m.contact_id = cs.contact_id AND m.direction = 'inbound' AND (cs.retell_recovered_at IS NOT NULL OR m.id <> cs.source_turn_id) AND m.created_at > cs.completed_at)
                 OR EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.contact_id = cs.contact_id
                   AND newer.workspace_id = cs.workspace_id AND newer.requested_at > cs.requested_at)
-              )) AND NOT EXISTS (
+              ) AND NOT EXISTS (
             SELECT 1 FROM outbound_deliveries AS resumed_delivery
             JOIN messages AS resumed_message ON resumed_message.id = resumed_delivery.message_id
               AND resumed_message.conversation_id = cs.conversation_id
@@ -490,6 +553,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       provider: row.provider,
       status: row.status,
       result: row.result,
+      reported_result: row.reported_result,
       analysis_status: row.analysis_status,
       prompt_version: row.prompt_version,
       disconnection_reason: row.disconnection_reason,

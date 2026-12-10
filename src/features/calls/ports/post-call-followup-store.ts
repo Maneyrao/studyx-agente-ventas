@@ -20,6 +20,7 @@ export interface TerminalCallForFollowup {
   readonly provider: 'telegram_sandbox' | 'retell';
   readonly status: CallStatus;
   readonly result: CallResult | null;
+  readonly reported_result?: CallResult | null;
   readonly analysis_status: 'pending' | 'completed' | 'failed';
   readonly prompt_version: string;
   readonly disconnection_reason: CallEndReason | null;
@@ -34,7 +35,13 @@ export interface PostCallFollowupStore {
   readFollowupNarrative(call: TerminalCallForFollowup): Promise<string | null>;
 
   /** First valid draft wins under the call lock; concurrent composers reuse that exact text. */
-  commitFollowupNarrative(call: TerminalCallForFollowup, text: string, selectedCourse?: PostCallNarrativeContext['selected_course']): Promise<string>;
+  commitFollowupNarrative(call: TerminalCallForFollowup, text: string, selectedCourse?: PostCallNarrativeContext['selected_course'], paymentVerified?: boolean): Promise<string>;
+
+  /** Provider acceptance permits marker recovery without another physical send. */
+  hasAcceptedFollowup?(call: TerminalCallForFollowup): Promise<boolean>;
+
+  /** Financial snapshot of the committed draft; null for legacy drafts. */
+  readFollowupNarrativePayment?(call: TerminalCallForFollowup): Promise<boolean | null>;
 
   /** Availability evidence committed with the first authored draft, retained for recovery. */
   readFollowupNarrativeCourse?(call: TerminalCallForFollowup): Promise<PostCallNarrativeContext['selected_course']>;
@@ -47,6 +54,9 @@ export interface PostCallFollowupStore {
   expireStaleAcceptedCalls?(input: {
     readonly timeout_seconds: number;
   }): Promise<number>;
+
+  /** Diagnostic for a scoped empty candidate query; never returns customer data. */
+  explainFollowupExclusion?(callId: string, graceSeconds: number): Promise<string>;
 
   /**
    * Terminal call_sessions rows with no matching system_call_result
@@ -69,7 +79,9 @@ export interface PostCallFollowupStore {
   revalidateFollowup?(input: {
     readonly call_id: string;
     readonly trace_id: string;
-  }): Promise<{ readonly do_not_contact: boolean; readonly conversation_resumed?: boolean }>;
+    readonly expected_channel?: 'telegram' | 'whatsapp';
+    readonly expected_workspace_id?: string;
+  }): Promise<{ readonly do_not_contact: boolean; readonly conversation_resumed?: boolean; readonly route_changed?: boolean }>;
 
   /** True if the contact has a payment with status 'paid' in this workspace. */
   hasVerifiedPayment(contactId: string, workspaceId: string, callId: string, provider: 'telegram_sandbox' | 'retell'): Promise<boolean>;

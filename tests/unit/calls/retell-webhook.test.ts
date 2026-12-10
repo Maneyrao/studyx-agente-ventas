@@ -445,6 +445,16 @@ describe('Xendra-relayed Retell webhook boundary', () => {
     },
   );
 
+  it('schedules received analysis even when an unverified commercial result is cleared', async () => {
+    const deps = dependencies({ recomputeProjection: vi.fn(async () => ({
+      status: 'completed' as const, analysisStatus: 'completed' as const, result: null,
+    })) });
+    const afterPersisted = vi.fn(async () => {});
+    await handleXendraRelayedRetellWebhook(xendraRequest(relayed('call_analyzed'), 'call_analyzed'),
+      { orchestratorSecret, calls: deps.calls, afterPersisted });
+    expect(afterPersisted).toHaveBeenCalledWith(expect.objectContaining({ analysisReady: true }));
+  });
+
   it('kicks the event-driven post-call processor only after the lifecycle event is durable', async () => {
     const order: string[] = [];
     const deps = dependencies({
@@ -473,6 +483,7 @@ describe('Xendra-relayed Retell webhook boundary', () => {
     expect(response.status).toBe(204);
     expect(afterPersisted).toHaveBeenCalledWith({
       callId: internalCallId,
+      eventId: `retell:call_ended:${providerCallId}`,
       eventType: 'ended',
       callStatus: 'no_answer',
       analysisReady: false,

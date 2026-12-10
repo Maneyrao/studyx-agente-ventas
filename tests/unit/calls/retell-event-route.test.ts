@@ -42,6 +42,8 @@ describe('Retell event route boundary', () => {
     const backgroundTasks: Array<() => Promise<void>> = [];
     const after = vi.fn((work: () => Promise<void>) => { backgroundTasks.push(work); });
 
+    const info = vi.fn();
+    vi.doMock('@/lib/observability/structured-log', () => ({ logger: { info, error: vi.fn() } }));
     vi.doMock('next/server', () => ({ after }));
     vi.doMock('@/lib/db/orchestrator', () => ({ sql: {} }));
     vi.doMock('@/features/calls/adapters/postgres-call-store', () => ({
@@ -59,6 +61,7 @@ describe('Retell event route boundary', () => {
       handleXendraRelayedRetellWebhook: vi.fn(async (_request, dependencies) => {
         await dependencies.afterPersisted({
           callId: '7c2c4052-54dd-4125-bf6f-b7cf91a244df',
+          eventId: 'retell:synthetic-event',
           eventType,
           callStatus,
           analysisReady,
@@ -105,5 +108,10 @@ describe('Retell event route boundary', () => {
       expect.any(Object),
     );
     expect(after).toHaveBeenCalledTimes(1);
+    const scheduled = info.mock.calls.find(([fields]) => fields.event === 'calls.retell_followup.scheduled')![0];
+    expect(scheduled).toMatchObject({ event_id: 'retell:synthetic-event', trace_id: expect.any(String) });
+    expect(info).toHaveBeenCalledWith(expect.objectContaining({ event: 'calls.retell_followup.task_started',
+      event_id: scheduled.event_id, trace_id: scheduled.trace_id }));
+    expect(runPostCallFollowup).toHaveBeenCalledWith(expect.objectContaining({ trace_id: scheduled.trace_id }), expect.any(Object));
   });
 });
