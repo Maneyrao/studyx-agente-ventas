@@ -1,4 +1,4 @@
-// v132: restore Tuesday v127 sales voice with current call offers and availability handling.
+// v132: restore Nov 30 and Dec 1 v123 sales voice with current call offers and availability handling.
 // v131: concise WhatsApp advice with one personalized reason and detail on demand.
 // v130: owner-approved WhatsApp tone, pacing, sales initiative and focused recommendations.
 // v129: prioritize current-message discovery and call opportunities; single invitation format contract in the technical annex. Final instruction adjustment after the eight v128 samples; no further live generations.

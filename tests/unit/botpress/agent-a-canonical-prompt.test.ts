@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -53,11 +54,22 @@ describe('Agent A canonical sales prompt authority', () => {
   });
 });
 
-describe('Agent A canonical prompt v132 (Tuesday voice with current calls)', () => {
+describe('Agent A canonical prompt v132 (Nov 30 and Dec 1 voice with current calls)', () => {
   const prompt = readFileSync(PROMPT_PATH, 'utf8');
   const authority = readFileSync(AUTHORITY_PATH, 'utf8');
 
-  it('keeps the Tuesday voice and distinguishes invitations from a requested call', () => {
+  it('preserves the v123 sales text from Nov 30 and Dec 1 with only the greeting clarification', () => {
+    // Both a74ebe7 and 624c419 contain the same text before the call rules.
+    const sales = prompt.split('## Llamadas')[0]!.replace(
+      ' Si sólo saluda, devuelve el saludo con sencillez. Evita anunciar tus ganas de ayudar o repetir fórmulas de entusiasmo.',
+      '',
+    );
+    expect(createHash('sha256').update(sales).digest('hex')).toBe(
+      '5cbaad61c3e1a6b2ea68c5d009ff964f6fd3615ca3655baece162a8c9486e3e5',
+    );
+  });
+
+  it('keeps the Nov 30 and Dec 1 voice and distinguishes invitations from a requested call', () => {
     expect(authority).toContain('Escribe como en WhatsApp, no como folleto');
     expect(authority).toContain('Evita anunciar tus ganas de ayudar');
     expect(authority).not.toContain('Usa reacciones espontáneas cuando te nazcan');
