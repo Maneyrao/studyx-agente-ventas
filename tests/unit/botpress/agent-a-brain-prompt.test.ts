@@ -450,7 +450,25 @@ describe('Agent A Brain prompt', () => {
     expect(JSON.parse(encoded)).toEqual(current);
     expect(instructions).not.toContain('<current_turn_guidance>');
     expect(STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION).toBe('studyx-agent-a-canonical-v132');
-    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v225');
+    expect(AGENT_A_BRAIN_PROMPT_VERSION).toBe('studyx-agent-a-brain-v226');
+  });
+
+  it('separates eligible opening invitations from direct availability questions', () => {
+    const current = context();
+    current.continuity = { assistant_has_spoken: true, first_name_status: 'missing', last_agent_reply: 'Hola', opening_reply: 2 };
+    current.commercial_state.call_preference = 'unknown';
+    current.commercial_state.call_offer_count = 0;
+    current.capabilities.may_offer_call = true;
+    expect(buildAgentABrainInstructionsV1(current)).toContain('<opening_call_opportunity>');
+    delete current.continuity.opening_reply;
+    expect(buildAgentABrainInstructionsV1(current)).toContain('aunque no repita la objeción');
+    current.commercial_state.call_preference = 'chat';
+    expect(buildAgentABrainInstructionsV1(current)).not.toContain('aunque no repita la objeción');
+    current.continuity.opening_reply = 3;
+    expect(buildAgentABrainInstructionsV1(current)).not.toContain('<opening_call_opportunity>');
+    current.capabilities.may_offer_call = false;
+    current.capabilities.call_execution = { next_step: 'interpret_immediate', request_call_now_authorized: false };
+    expect(buildAgentABrainInstructionsV1(current)).toContain('pregunta directamente en messages si puede atender ahora');
   });
 
   it('presents the current conversation after the large factual context without mutating it', () => {

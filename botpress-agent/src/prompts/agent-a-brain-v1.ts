@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v225' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v226' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -400,6 +400,26 @@ If a rejection lists chat_followup_not_confirmed, do not repeat the failed effec
 </chat_followup_contract>`;
 }
 
+function currentCallReminder(context: AgentAContextV1): string {
+  if (context.commercial_state.active_call || context.turn_rejection) return '';
+  const availability = context.capabilities.call_execution?.next_step === 'interpret_immediate'
+    ? 'Solo si pide una llamada sin definir cuándo y sin rechazar el momento actual, pregunta directamente en messages si puede atender ahora, con signo de pregunta. No anuncies que vas a llamar, no enumeres sus datos y deja call_offer en null. Si propone otro horario o dice que ahora no, respétalo sin preguntar por disponibilidad inmediata. Si la pide para ahora, sigue el contrato de ejecución sin volver a preguntar. Con request_call_now avisa brevemente que vas a llamar ahora, sin dejarlo para cuando quiera ni afirmar que ya conectó.'
+    : '';
+  return [availability, invitationOpportunity(context)].filter(Boolean).join('\n');
+}
+
+function invitationOpportunity(context: AgentAContextV1): string {
+  if (!context.capabilities.may_offer_call || context.commercial_state.call_offer_count >= 2
+    || context.commercial_state.call_preference !== 'unknown') return '';
+  if (!context.continuity?.opening_reply || context.commercial_state.call_offer_count > 0) {
+    if (!context.catalog.selected_offering) return '';
+    return 'Interpreta la duda en contexto. Una respuesta breve de indecisión después de resolver una objeción de tiempo, precio o confianza sigue siendo una duda persistente aunque no repita la objeción. En ese caso, responde con empatía en messages y propone hablar por teléfono sobre esa preocupación únicamente en response.call_offer. Para una segunda invitación hace falta un motivo nuevo. Omite la oferta ante una consulta puntual, preferencia por chat, rechazo, pedido de llamada, negociación de bonos o compra en curso.';
+  }
+  return `<opening_call_opportunity>
+On this opening turn, if the customer has identified a course, area or goal, answer their question first and put a single relevant invitation in response.call_offer. Use it instead of another discovery question. Leave it null if their interest is unclear, they ask about price, want chat, decline, already request a call, or are negotiating a bonus or checking out. An invitation never authorizes dialing.
+</opening_call_opportunity>`;
+}
+
 function currentCallEffectContractV1(context: AgentAContextV1): string {
   const execution = context.capabilities.call_execution;
   if (['requested', 'dispatching'].includes(context.commercial_state.active_call?.status ?? '')) {
@@ -582,6 +602,7 @@ ${currentPaymentRequirementsContractV1(context)}
 
 ${EXECUTION_CONSISTENCY_CHECK}
 
+${currentCallReminder(context)}
 ${commercialTurnPlanContextV1(context)}<canonical_sales_behavior version="${STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION}">
 ${canonicalPrompt}</canonical_sales_behavior>
 
