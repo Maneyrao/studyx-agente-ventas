@@ -2,9 +2,21 @@
 
 Entrega para revisión de Lucas. Rama `codex/emma-llamadas-continuidad`. Sin merge a main, despliegues, mensajes, llamadas, cobros o altas reales; sin cambios de credenciales, configuración externa ni datos de producción.
 
-## Actualización de entrega D, E y F · 10/12 por la tarde
+## Revisión vigente del 10/12 · brain v226 y canónico v132
 
-Para integrar usar la punta de la rama que contiene el pin `0883b1a` y el código `ddd3bc3` (brain v225, canónico v132). Las referencias anteriores de este informe corresponden a la revisión A–C. Sigue siendo necesaria la migración previa `20261210010001_whatsapp_inbox_lease_ownership.sql`. D–F no añaden migraciones.
+Integrar la punta de la rama con código `981f12f` y referencia de publicación `cc9fa29`. Las referencias que siguen son históricas. Antes del despliegue sigue pendiente aplicar `20261210010001_whatsapp_inbox_lease_ownership.sql` si todavía no está registrada.
+
+- Reproducimos `CALL_WORKSPACE_UNRESOLVED` al pedir una llamada en el primer turno con perfil completo y sin estado comercial previo. La reserva puede usar la ruta de WhatsApp verificada, con recibo vigente y membresía activa. Rechaza discrepancias entre fuentes. Se conserva el consentimiento y la espera de entrega previa al despacho.
+- Emma distingue un pedido inmediato de uno sin horario y respeta horarios futuros. Se reforzó la invitación de apertura y ante dudas persistentes. El comportamiento comercial canónico mantiene la última palabra.
+- Pasaron 6118 pruebas unitarias, con 28 omitidas y 7 pendientes, 85 de integración seleccionadas, tipos, compilación y control de Botpress. El lint habitual pasó. Al forzar el análisis del archivo excluido de Botpress quedaron tres avisos previos por variables sin uso.
+- Durante el ajuste, con DeepSeek real y datos sintéticos, pasaron cinco recorridos locales con despacho simulado y dos pruebas de seguimiento. Se comprobó una sola llamada tras cada pedido inmediato o confirmación, ninguna con rechazo o preferencia por chat y precios correctos con planes de prueba válidos.
+- En la revisión final, 10 de 11 escenarios de invitación pasaron sin reparación. En la duda por tiempo y precio, el validador rechazó una invitación duplicada. Tres repeticiones aisladas pasaron sin solicitar reparación. El resultado sigue siendo variable. No se observó una doble llamada.
+
+Después del despliegue, probar con un número controlado el pedido inicial, la aceptación, el rechazo, el seguimiento por silencio y la recuperación tras buzón. Medir desde el acuse hasta el inicio en Xendra y verificar el cierre en Retell. Validar aparte la firma de ambos endpoints de Stripe, la acreditación y el alta. Esta revisión no acredita el funcionamiento en producción.
+
+## Histórico de entrega D, E y F · 10/12 por la tarde
+
+En esa revisión la rama contenía el pin `0883b1a` y el código `ddd3bc3` (brain v225, canónico v132). Las referencias anteriores de este informe corresponden a la revisión A–C. Sigue siendo necesaria la migración previa `20261210010001_whatsapp_inbox_lease_ownership.sql`. D–F no añaden migraciones.
 
 - D. Sigma registró AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE en el intento inmediato. Se admite una reformulación dentro de los dos intentos del compositor, con validación completa y respaldo intacto. El contenido exacto rechazado en producción sigue sin conocerse.
 - E. registrar_resultado permite una nota de compromiso limitada para buzon_de_voz y corto_la_llamada, con resumen y sin efectos comerciales. La nota se deduplica y cede ante análisis completos. Verificar el cuerpo real anonimizado del agente de voz. El corte de IVR sigue siendo externo.
