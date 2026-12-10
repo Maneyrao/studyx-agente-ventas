@@ -4,12 +4,12 @@ import path from 'node:path';
 import ts from 'typescript';
 
 // Reviewed application source: bounded repair, partial Retell notes and acknowledged dispatch.
-// Brain v225 / canonical v132; Nov 30 and Dec 1 sales voice preserved.
+// Brain v226 / canonical v132; Nov 30 and Dec 1 sales voice preserved.
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = 'ddd3bc39838119b91bf2deeed7d37fbdcb6fd56f';
-export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v225';
+export const BOT_RELEASE_BASE_SHA = '981f12f3c34423b5852dc4ff03e248d0f1ee5a42';
+export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v226';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v132';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
 export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
