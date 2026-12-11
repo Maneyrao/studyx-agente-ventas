@@ -2209,10 +2209,12 @@ export function validateAgentATurnProposalV1(input: {
   // cualquier frase natural en un rechazo y, con la reparación apagada, en el
   // piso técnico: era la causa raíz de que el modelo no pudiera conversar.
   for (const message of authoredNarrative) {
-    if (assertedCommercialPricesV1(message).some(price => !authorizedRawPrices.has(price))) {
+    // The customer's own amount may be denied ("el plan de USD 25 no existe"), never affirmed.
+    const customerAmountScope = { customer_text: currentCustomerText };
+    if (assertedCommercialPricesV1(message, customerAmountScope).some(price => !authorizedRawPrices.has(price))) {
       unauthorizedKinds.add('price');
     }
-    const assertedPrices = assertedCommercialClausesV1(message).flatMap(clause => extractProtectedFacts(clause))
+    const assertedPrices = assertedCommercialClausesV1(message, customerAmountScope).flatMap(clause => extractProtectedFacts(clause))
       .filter(fact => fact.kind === 'price');
     if (assertedPrices.some(fact => !authorizedProtectedFacts.has(comparableProtectedFact(fact)))) {
       unauthorizedKinds.add('price');

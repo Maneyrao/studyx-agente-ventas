@@ -907,3 +907,78 @@ it('keeps the owner-authorized Instagram/Facebook commercial argument', () => {
   const content = 'Es de lo que más se pide hoy en negocios que necesitan vender por Instagram y Facebook.';
   expect(enforce(content, CANONICAL)).toMatchObject({ content, violations: [] });
 });
+
+describe('USD amounts written without the USD code', () => {
+  it.each(['US$ 25', 'us$25', '25 dólares', '25 dolares', '$25 dólares', 'US$ 25.00'])(
+    'reads %s as usd 25',
+    (written) => {
+      expect(assertedCommercialPricesV1(`El curso sale ${written}.`)).toEqual(['usd 25']);
+    },
+  );
+
+  it.each(['El curso sale US$ 25.', 'El curso sale 25 dólares.', 'Son 12 cuotas de 25 dolares.'])(
+    'vetoes a non-canonical price written as: %s',
+    (content) => {
+      expect(enforce(content).violations).toContainEqual({ code: 'PRICE_NOT_CANONICAL', value: 'usd 25' });
+    },
+  );
+
+  it.each(['El total es US$ 360.', 'El total son 360 dólares.', 'Son 12 cuotas de 30 dolares.'])(
+    'accepts a canonical price written as: %s',
+    (content) => {
+      expect(enforce(content)).toMatchObject({ content, violations: [] });
+    },
+  );
+
+  it('does not read a bare $ amount as USD (ARS is ambiguous)', () => {
+    expect(assertedCommercialPricesV1('Cuesta $25.')).toEqual([]);
+  });
+});
+
+describe('denying an amount the customer wrote in the current message', () => {
+  const customer = 'Me dan detalles sobre el plan de USD 25?';
+  const withCustomer = (content: string, customer_text?: string) => enforceCommercialTruthV1({
+    content, authorized_urls: [], canonical: CANONICAL, ...(customer_text === undefined ? {} : { customer_text }),
+  });
+
+  it.each([
+    'El plan de USD 25 no existe.',
+    'El plan de USD 25 no existe; las opciones son 12 cuotas de USD 30 o un pago de USD 360.',
+    'No existe el plan de USD 25. Las opciones son un pago de USD 360 o 12 cuotas de USD 30.',
+    'No tenemos un plan de USD 25.',
+    'No hay un plan de USD 25.',
+  ])('accepts the denial: %s', (content) => {
+    expect(withCustomer(content, customer)).toMatchObject({ content, violations: [], removed: [] });
+  });
+
+  it.each([
+    ['No hay plan de 25 dólares.', 'Tenés un plan de 25 dólares?'],
+    ['No tenemos un plan de US$ 25.', 'quiero el de US$ 25'],
+  ])('accepts the denial in another currency spelling: %s', (content, written) => {
+    expect(withCustomer(content, written)).toMatchObject({ content, violations: [] });
+  });
+
+  it.each([
+    'Ofrecemos un plan de USD 25.',
+    'El plan de USD 25 es de 12 cuotas.',
+    'Sí, el plan de USD 25 existe.',
+    'No hay problema, el plan de USD 25 es de 12 cuotas.',
+  ])('still rejects the affirmative use: %s', (content) => {
+    expect(withCustomer(content, customer).violations).toContainEqual({ code: 'PRICE_NOT_CANONICAL', value: 'usd 25' });
+  });
+
+  it('rejects the same denial when the amount is not in the current customer text', () => {
+    expect(withCustomer('El plan de USD 25 no existe.', 'Hola, quiero info').violations)
+      .toContainEqual({ code: 'PRICE_NOT_CANONICAL', value: 'usd 25' });
+  });
+
+  it('keeps today behaviour when no customer text is supplied', () => {
+    expect(withCustomer('El plan de USD 25 no existe.').violations)
+      .toContainEqual({ code: 'PRICE_NOT_CANONICAL', value: 'usd 25' });
+  });
+
+  it('does not let the denial hide a different invented amount', () => {
+    expect(withCustomer('El plan de USD 25 no existe pero hay uno de USD 20.', customer).violations)
+      .toContainEqual({ code: 'PRICE_NOT_CANONICAL', value: 'usd 20' });
+  });
+});

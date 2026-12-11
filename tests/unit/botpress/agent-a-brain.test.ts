@@ -1058,6 +1058,32 @@ describe('Agent A Brain V1', () => {
     })).toBeNull();
   });
 
+  describe('an amount the customer wrote in the current message', () => {
+    const validateFor = (customerText: string, reply: string) => {
+      const ctx = context();
+      ctx.turn.batch_messages = [{ id: 'current', text: customerText }];
+      const parsed = parseAgentATurnProposalV1(proposal({ response: { messages: [reply] } }), ctx);
+      return validateAgentATurnProposalV1({
+        proposal: parsed, context: ctx, planned_fact_ids: parsed.used_fact_ids,
+        rejection_id: '00000000-0000-4000-8000-000000000001',
+      });
+    };
+    const priceRejection = { code: 'FACT_VALUE_MISMATCH', subject: 'price' };
+
+    it('may be denied', () => {
+      expect(validateFor('Me dan detalles sobre el plan de USD 25?', 'El plan de USD 25 no existe.')?.rejections ?? [])
+        .not.toContainEqual(priceRejection);
+    });
+    it('may not be affirmed', () => {
+      expect(validateFor('Me dan detalles sobre el plan de USD 25?', 'Ofrecemos un plan de USD 25.')?.rejections)
+        .toContainEqual(priceRejection);
+    });
+    it('may not be denied when the customer did not write it', () => {
+      expect(validateFor('Contame sobre Redes', 'El plan de USD 25 no existe.')?.rejections)
+        .toContainEqual(priceRejection);
+    });
+  });
+
   it.each(['USD 361', 'USD 360.01', 'EUR 360', 'USD 36000', 'USD 360.000',
     'USD 360,000', 'USD 360,001', 'no cuesta USD 360'])(
     'still rejects a different amount, currency or negated price: %s', (total) => {

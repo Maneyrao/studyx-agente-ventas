@@ -1590,9 +1590,15 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         ?? (committedBusinessAction?.type === 'offer_course_bonus'
           ? committedBusinessAction.interest_offering_code
           : null);
+      // Only the model-owned route may deny an amount the customer wrote; the
+      // read is skipped everywhere else so no other turn changes behaviour.
+      const commercialCustomerText = validatedInput.agent_turn_v2 != null
+        ? (await loadBatchMessages()).map(message => message.content).join('\n')
+        : undefined;
       const inspectCommercialText = (content: string) => enforceCommercialTruthV1({
         content,
         authorized_urls: authorizedUrls,
+        ...(commercialCustomerText === undefined ? {} : { customer_text: commercialCustomerText }),
         canonical: {
           ...canonicalTruth,
           authorized_promo_expires_at: courseBonusCapability?.sales_flow?.promo_expires_at ?? null,
