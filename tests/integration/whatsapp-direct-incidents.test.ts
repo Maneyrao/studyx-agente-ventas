@@ -1,0 +1,209 @@
+import { randomUUID, randomInt } from 'node:crypto';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openLocalTestDatabase } from '../helpers/db';
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
+import { sql } from '@/lib/db/orchestrator';
+import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
+import { processCapture, processStatus } from '@/features/messaging/application/run-whatsapp-direct-job';
+import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
+import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
+import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { orchestrationStore } from '@/features/orchestration/adapters/postgres-orchestration-store';
+
+// Production incidents of the direct Meta path, reproduced end to end through the real drain, engine and
+// batch lifecycle. Only the two provider transports are intercepted.
+const hooks = vi.hoisted(() => ({ beforeSend: undefined as undefined | ((input: { parts: { id: string }[] }) => Promise<void>) }));
+vi.mock('@/features/messaging/adapters/whatsapp-direct-delivery', async importOriginal => {
+  const real = await importOriginal<typeof import('@/features/messaging/adapters/whatsapp-direct-delivery')>();
+  return { ...real, sendAuthorizedWhatsAppParts: async (...args: Parameters<typeof real.sendAuthorizedWhatsAppParts>) => {
+    const hook = hooks.beforeSend; hooks.beforeSend = undefined;
+    await hook?.(args[0]);
+    return real.sendAuthorizedWhatsAppParts(...args);
+  } };
+});
+
+const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const draft = 'Qué te gustaría lograr con lo que aprendas?';
+
+type Transport = { requests: number; sends: number; sendTimes: number[]; instructions: string[];
+  gate?: Promise<void>; onFirstGeneration?: () => void };
+function stubTransport(state: Transport) {
+  vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+    const target = new URL(request instanceof Request ? request.url : String(request));
+    if (target.href === 'https://api.deepseek.com/responses') {
+      state.requests++;
+      state.instructions.push(JSON.parse(String(init?.body)).instructions);
+      if (state.requests === 1) { state.onFirstGeneration?.(); await state.gate; }
+      return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+        schema_version: 1, move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: [draft], call_offer: null }, proposed_action: { type: 'none' }, course_mentions: [],
+        profile_updates: [], profile_requests: [], used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null,
+      }) }] }] });
+    }
+    if (target.hostname === 'graph.facebook.com' && target.pathname.endsWith('/messages')) {
+      const body = JSON.parse(String(init?.body));
+      if (body.typing_indicator) return Response.json({ success: true });
+      state.sends++; state.sendTimes.push(Date.now());
+      return Response.json({ messages: [{ id: `wamid.out.${randomUUID()}` }] });
+    }
+    throw new Error(`UNEXPECTED_EXTERNAL_TRANSPORT:${target.hostname}`);
+  }));
+}
+const newTransport = (): Transport => ({ requests: 0, sends: 0, sendTimes: [], instructions: [] });
+
+run('direct WhatsApp production incidents', () => {
+  const slug = `direct-incidents-${randomUUID()}`;
+  const account = { businessAccountId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
+  let db: ReturnType<typeof openLocalTestDatabase>;
+  let workspaceId: string;
+  const jobs = () => new PostgresWhatsAppInboxJobs(db, { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId });
+  const drain = (workerId: string, deadlineMs = 45_000) =>
+    drainWhatsAppInbox({ enabled: true, jobs: jobs(), workerId, deadlineMs, processCapture, processStatus });
+
+  async function capture(sender: string, text: string) {
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+' + sender, ['turn', 'message', 'projection', 'media']);
+    const messageId = `wamid.${randomUUID()}`;
+    await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '',
+      occurred_at: new Date().toISOString(), payload: { message: { id: messageId, from: sender, type: 'text', text: { body: text } } } }], db);
+    const [row] = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
+    return row.id as string;
+  }
+  async function batchOf(captureId: string) {
+    const [row] = await db`SELECT direct_batch_id FROM studyx_private.whatsapp_webhook_inbox WHERE id=${captureId}::uuid`;
+    return row.direct_batch_id as string;
+  }
+  async function jobStates(captureIds: string[]) {
+    const rows = await db`SELECT state FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id = ANY(${captureIds}::uuid[])`;
+    return rows.map(r => r.state as string);
+  }
+  const batchState = async (batchId: string) => (await db`SELECT state,last_error_code FROM inbound_batches WHERE id=${batchId}::uuid`)[0];
+  const decisionsOf = (batchId: string) => db`SELECT d.reason_code,d.decision_kind FROM agent_decisions d
+    JOIN messages m ON m.id=d.turn_id WHERE m.batch_id=${batchId}::uuid`;
+  /** Claimed batches of this workspace that no pending/leased capture job can still finish. */
+  const stuckClaimedBatches = async () => (await db`SELECT b.id FROM inbound_batches b
+    JOIN conversations c ON c.id=b.conversation_id
+    JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id AND si.contact_id=c.contact_id
+    WHERE si.workspace_id=${workspaceId}::uuid AND b.state='claimed'
+      AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
+        JOIN studyx_private.whatsapp_inbox_jobs j ON j.capture_id=e.id
+        WHERE e.direct_batch_id=b.id AND j.state IN ('pending','leased'))`).map(r => r.id as string);
+  const liveJobs = async () => (await db`SELECT j.capture_id FROM studyx_private.whatsapp_inbox_jobs j
+    JOIN studyx_private.whatsapp_webhook_inbox e ON e.id=j.capture_id WHERE e.workspace_id=${workspaceId}::uuid
+      AND j.state IN ('pending','leased')`).length;
+  const senderNumber = () => `1512${randomInt(10000000, 99999999)}`;
+
+  /** Two captures, a blocked first generation, and a third capture that arrives meanwhile. */
+  async function interruptedBurst(thirdCapture: (id: string) => Promise<void> = async () => {}) {
+    const transport = newTransport();
+    let release!: () => void;
+    transport.gate = new Promise<void>(resolve => { release = resolve; });
+    const generating = new Promise<void>(resolve => { transport.onFirstGeneration = resolve; });
+    stubTransport(transport);
+    const sender = senderNumber();
+    const ids = [await capture(sender, 'Hola, buenas'), await capture(sender, 'Me interesa inglés')];
+    const running = drain('burst', 45_000);
+    await Promise.race([generating, new Promise((_, reject) => setTimeout(() => reject(new Error('FIRST_GENERATION_NEVER_STARTED')), 30_000))]);
+    const interruptedAt = Date.now();
+    ids.push(await capture(sender, 'Quiero aprender para mi trabajo'));
+    await thirdCapture(ids[2]);
+    release();
+    await running;
+    return { transport, ids, interruptedAt };
+  }
+
+  beforeAll(async () => {
+    db = openLocalTestDatabase();
+    for (const [key, value] of Object.entries({ BUSINESS_WORKSPACE_SLUG: slug, STUDYX_WHATSAPP_DIRECT_ENABLED: 'true',
+      AGENT_A_BRAIN_V1_ENABLED: 'true', AGENT_A_BRAIN_V1_SHADOW: 'false', AGENT_A_PLANNERLESS_V2: 'true',
+      AGENT_A_ADVISOR_NAME: 'Emma', ORCHESTRATOR_API_KEY: 'fixture', ORCHESTRATOR_KEY_ID: 'fixture',
+      STUDYX_SIGNING_SECRET: 'fixture', CRON_SECRET: 'fixture', DEEPSEEK_API_KEY: 'fixture',
+      PAYMENT_LINK_12M: 'https://example.test/12', PAYMENT_LINK_6M: 'https://example.test/6', PAYMENT_LINK_CONTADO: 'https://example.test/1',
+      WHATSAPP_CLOUD_ACCESS_TOKEN: 'fixture', WHATSAPP_CLOUD_PHONE_NUMBER_ID: account.phoneNumberId,
+      WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID: account.businessAccountId,
+      WHATSAPP_CLOUD_GRAPH_API_VERSION: 'v22.0', GOOGLE_SHEETS_SPREADSHEET_ID: 'fixture-sheet', GOOGLE_SHEETS_TAB_NAME: 'Leads' })) vi.stubEnv(key, value);
+    vi.stubEnv('GEMINI_API_KEY', undefined);
+    const [workspace] = await db`INSERT INTO workspaces(slug,display_name,environment,metadata)
+      VALUES(${slug},'Incidents','staging',${db.json({ payment_options: [
+        { code: 'monthly_12', currency: 'USD', total_amount: '360.00', installments: 12, installment_amount: '30.00', payment_link: 'https://example.test/12' },
+      ] })}) RETURNING id`;
+    workspaceId = workspace.id;
+    await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval,delivery,metadata)
+      VALUES(${workspaceId}::uuid,'ingles_1','Inglés 1','course','active','Inglés inicial','fixed',360,'USD','custom',
+        ${db.json({ classes: 16, modality: 'online' })},${db.json({ academy: 'Idiomas', aliases: ['ingles'] })})`;
+    await new PostgresWhatsAppRouteStore(db).create({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, 'meta');
+  });
+  beforeEach(() => { hooks.beforeSend = undefined; });
+  afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
+
+  it('E1: a message that arrives while Emma generates supersedes the stale turn and is answered once, quickly', async () => {
+    const { transport, ids, interruptedAt } = await interruptedBurst();
+    const firstBatch = await batchOf(ids[0]);
+    expect(await batchState(firstBatch)).toMatchObject({ state: 'completed' });
+    expect((await decisionsOf(firstBatch)).map(d => d.reason_code)).toContain('SUPERSEDED_BY_NEWER_INBOUND');
+    expect(transport.sends).toBe(1);
+    expect(transport.requests).toBe(2);
+    expect(transport.sendTimes[0] - interruptedAt).toBeLessThan(20_000);
+    expect(transport.instructions[1]).toContain('Hola, buenas');
+    expect(await liveJobs()).toBe(0);
+    expect(await jobStates(ids)).toEqual(['completed', 'completed', 'completed']);
+    expect(await stuckClaimedBatches()).toEqual([]);
+  }, 60_000);
+
+  it('E1-negative: a quarantined newer capture never silences the customer', async () => {
+    const { ids } = await interruptedBurst(async id => {
+      await db`UPDATE studyx_private.whatsapp_webhook_inbox SET pilot_quarantined_at=clock_timestamp(),pilot_quarantine_reason='PILOT_TEST'
+        WHERE id=${id}::uuid`;
+    });
+    const firstBatch = await batchOf(ids[0]);
+    expect((await decisionsOf(firstBatch)).map(d => d.reason_code)).not.toContain('SUPERSEDED_BY_NEWER_INBOUND');
+  }, 60_000);
+
+  it('E2: a failed batch close after the commit still delivers once and the batch ends completed', async () => {
+    const transport = newTransport();
+    stubTransport(transport);
+    const closers = ['completeBatch', 'completeBatchByDecision'] as const;
+    for (const name of closers) {
+      const original = (orchestrationStore as unknown as Record<string, ((...a: unknown[]) => Promise<unknown>) | undefined>)[name];
+      if (original) vi.spyOn(orchestrationStore as never, name as never).mockRejectedValueOnce(new Error('CLOSE_FAILED_ONCE') as never);
+    }
+    try {
+      const sender = senderNumber();
+      const ids = [await capture(sender, 'Hola'), await capture(sender, 'Me interesa inglés')];
+      await drain('close-fails');
+      expect(transport).toMatchObject({ requests: 1, sends: 1 });
+      expect(await batchState(await batchOf(ids[0]))).toMatchObject({ state: 'completed' });
+      expect(await liveJobs()).toBe(0);
+      expect(await stuckClaimedBatches()).toEqual([]);
+    } finally { vi.restoreAllMocks(); }
+  }, 60_000);
+
+  it('E5: a part held before sending because of a newer inbound is cancelled and never counted as sent', async () => {
+    const transport = newTransport();
+    stubTransport(transport);
+    const sender = senderNumber();
+    let held: { id: string; conversationId: string; contactId: string; decisionId: string } | undefined;
+    hooks.beforeSend = async input => {
+      const id = input.parts[0].id;
+      const [row] = await db`SELECT od.conversation_id,od.contact_id,p.decision_id FROM outbound_deliveries od
+        JOIN agent_decision_outbound_parts p ON p.message_id=od.message_id WHERE od.message_id=${id}::uuid`;
+      held = { id, conversationId: row.conversation_id, contactId: row.contact_id, decisionId: row.decision_id };
+      await db`INSERT INTO course_program_deliveries(workspace_id,conversation_id,contact_id,offering_code,asset_version,sha256,status,decision_id,outbound_message_id)
+        VALUES(${workspaceId}::uuid,${held.conversationId}::uuid,${held.contactId}::uuid,'ingles_1',${'a'.repeat(12)},${'b'.repeat(64)},'pending',${held.decisionId}::uuid,${id}::uuid)`;
+      await capture(sender, 'Una cosa más');
+    };
+    const first = await capture(sender, 'Me interesa inglés');
+    await drain('held-before-send');
+    expect(held).toBeDefined();
+    expect(await db`SELECT 1 FROM studyx_private.whatsapp_direct_attempts WHERE outbound_id=${held!.id}::uuid`).toHaveLength(0);
+    const [delivery] = await db`SELECT state,last_error_code FROM outbound_deliveries WHERE message_id=${held!.id}::uuid`;
+    expect(delivery).toMatchObject({ state: 'cancelled', last_error_code: 'NEWER_INBOUND' });
+    const [intent] = await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE outbound_id=${held!.id}::uuid`;
+    expect(intent.phase).toBe('settled');
+    const [route] = await db`SELECT reservation_token FROM studyx_private.whatsapp_routes
+      WHERE workspace_id=${workspaceId}::uuid AND phone_number_id=${account.phoneNumberId}`;
+    expect(route.reservation_token).toBeNull();
+    const [material] = await db`SELECT status FROM course_program_deliveries WHERE decision_id=${held!.decisionId}::uuid`;
+    expect(material.status).toBe('failed');
+    expect(first).toBeTruthy();
+  }, 60_000);
+});
