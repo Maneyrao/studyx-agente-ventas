@@ -209,6 +209,38 @@ run('direct WhatsApp production incidents', () => {
     } finally { vi.restoreAllMocks(); }
   }, 60_000);
 
+  it('the sweep completes an actionable batch even when 51 older stuck claims exist, leaving them untouched', async () => {
+    const transport = newTransport();
+    stubTransport(transport);
+    const stuckSender = senderNumber();
+    const stuckCapture = await capture(stuckSender, 'Hola, queda sin decisión');
+    await drain('stuck-base');
+    const [base] = await db`SELECT b.conversation_id, b.contact_id, b.representative_turn_id FROM inbound_batches b
+      JOIN studyx_private.whatsapp_webhook_inbox e ON e.direct_batch_id=b.id WHERE e.id=${stuckCapture}::uuid`;
+    // 51 claims with no decision and no newer decided batch (created in the future), leases older than the completable one.
+    const stuckIds = (await db`INSERT INTO inbound_batches(conversation_id,contact_id,state,due_at,hard_deadline_at,claim_token,claimed_by,
+        claimed_at,lease_until,representative_turn_id,created_at)
+      SELECT ${base.conversation_id}::uuid,${base.contact_id}::uuid,'claimed',now(),now(),gen_random_uuid(),'stuck-fixture',now(),
+        now()-interval '2 hours'-(g||' seconds')::interval,${base.representative_turn_id}::uuid,now()+interval '1 day'+(g||' seconds')::interval
+      FROM generate_series(1,51) g RETURNING id`).map(r => r.id as string);
+    vi.spyOn(orchestrationStore, 'completeBatchByDecision').mockRejectedValueOnce(new Error('CLOSE_FAILED_ONCE'));
+    try {
+      const id = await capture(senderNumber(), 'Me interesa inglés');
+      await drain('close-fails-with-stuck');
+      const batch = await batchOf(id);
+      await db`UPDATE inbound_batches SET lease_until=now()-interval '1 second' WHERE id=${batch}::uuid`;
+      const counts = await sweepStaleWhatsAppBatches({ workspaceId });
+      expect(counts).toMatchObject({ completed: 1, abandoned: 0 });
+      expect(counts.stuck).toBeGreaterThanOrEqual(51);
+      expect(await batchState(batch)).toMatchObject({ state: 'completed' });
+      const untouched = await db`SELECT 1 FROM inbound_batches WHERE id = ANY(${stuckIds}::uuid[]) AND state='claimed'`;
+      expect(untouched).toHaveLength(51);
+    } finally {
+      vi.restoreAllMocks();
+      await db`DELETE FROM inbound_batches WHERE id = ANY(${stuckIds}::uuid[])`;
+    }
+  }, 90_000);
+
   it('E5: a part held before sending because of a newer inbound is cancelled and never counted as sent', async () => {
     const transport = newTransport();
     stubTransport(transport);
