@@ -298,7 +298,7 @@ run('portable direct Agent A turn', () => {
     expect(profile.email).toBeNull();
     expect(nextCaptureId).toBeTruthy();
     const jobs = new PostgresWhatsAppInboxJobs(db, job.scope);
-    expect(boundary === 'commit' ? await jobs.finish({ ...job, decisionId: stale.decisionId })
+    expect(boundary === 'commit' ? await jobs.finish({ ...job, decisionId: stale.decisionId ?? null })
       : await jobs.retry(job, 0, true)).toBe(true);
     const nextJob = (await jobs.claim('new-inbound', 120000))!;
     expect(nextJob.captureId).toBe(nextCaptureId);
