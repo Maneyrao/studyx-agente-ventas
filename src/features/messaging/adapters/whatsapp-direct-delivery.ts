@@ -6,6 +6,7 @@ import type { DbClient } from '@/lib/db/types';
 import { verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import { authorizeDeliveryContinuation } from '@/lib/services/delivery-continuation.service';
 import { recordDeliveryReport } from '@/lib/services/decision.service';
+import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
 import { courseProgramAssetV1, courseProgramUrlV1, courseProgramImageUrlV1 } from '@/shared/catalog/course-programs';
 import { loadMessagingChannelsConfig } from '@/lib/config';
 import { evaluateSendEligibility } from '../domain/eligibility';
@@ -86,6 +87,26 @@ async function settleConfirmedRefusal(db:DbClient,row:Attempt,deps:DirectWhatsAp
     FROM outbound_deliveries od WHERE oe.delivery_id=od.id AND od.message_id=${row.outbound_id}::uuid AND od.attempt_count=${row.attempt}
       AND od.state='dead_letter' AND oe.state='failed_retryable'`;
 }
+/**
+ * A part held before any provider call because the customer wrote again, or the 24h window closed, will
+ * never be sent: leaving it leased makes reconciliation later pause it as ambiguous. Cancel it only when
+ * nothing was sent (no attempt row, no provider id); every other hold reason keeps the part retryable.
+ * The route reservation is released by the caller's `finally`.
+ */
+const CANCELLABLE_HOLDS = new Set(['NEWER_INBOUND', 'WHATSAPP_WINDOW_CLOSED']);
+async function cancelUnsentPart(db: DbClient, part: AuthorizedWhatsAppPart, reason: string) {
+  if (!CANCELLABLE_HOLDS.has(reason)) return;
+  const cancelled = await db`UPDATE outbound_deliveries od SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
+    WHERE od.message_id=${part.id}::uuid AND od.attempt_count=${part.attempt} AND od.provider_message_id IS NULL
+      AND od.state IN ('pending','leased','failed_retryable')
+      AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_direct_attempts a WHERE a.outbound_id=od.message_id)
+    RETURNING od.id`;
+  if (!cancelled.length) return;
+  await db`UPDATE outbox_events SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
+    WHERE delivery_id=${cancelled[0].id}::uuid AND state IN ('pending','leased','failed_retryable')`;
+  // A cancelled piece fails the course-material delivery so the programme can be offered again.
+  await reconcileCourseMaterialDelivery(db, { messageId: part.id });
+}
 function media(metadata: Record<string, unknown>) {
   const p = metadata.course_program as { offering_code?: string; asset_version?: string; sha256?: string; kind?: string } | undefined;
   if (!p) return null;
@@ -139,7 +160,11 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
     let disposition: 'confirmed' | 'not_sent' | 'uncertain' = 'not_sent';
     try {
       const row = await loadPart(db, i, part);
-      if (!row || !row.window_open || !row.fresh) { results.push(held(!row ? 'PART_SCOPE_MISMATCH' : !row.window_open ? 'WHATSAPP_WINDOW_CLOSED' : 'NEWER_INBOUND')); break; }
+      if (!row || !row.window_open || !row.fresh) {
+        const reason = !row ? 'PART_SCOPE_MISMATCH' : !row.window_open ? 'WHATSAPP_WINDOW_CLOSED' : 'NEWER_INBOUND';
+        if (row) await cancelUnsentPart(db, part, reason);
+        results.push(held(reason)); break;
+      }
       const facts = await new PostgresChannelIdentityStore(db).loadEligibilityFacts(i.scope.workspaceId, row.contact_id);
       if (!facts || !evaluateSendEligibility(row.opt_out_ack && isExplicitOptOut(row.inbound_content)
         ? { ...facts, consentByChannel: { ...facts.consentByChannel, whatsapp: 'unknown' } } : facts).allowed) { results.push(held('CONTACT_NOT_ELIGIBLE')); break; }
