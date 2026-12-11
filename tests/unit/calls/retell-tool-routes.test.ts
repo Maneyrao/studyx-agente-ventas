@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import * as courseRoute from '@/app/retell/tools/consultar-curso/route';
 import * as offerRoute from '@/app/retell/tools/consultar-oferta/route';
 import * as contactRoute from '@/app/retell/tools/guardar-datos-contacto/route';
@@ -10,6 +10,7 @@ import * as humanRoute from '@/app/retell/tools/derivar-humano/route';
 import * as followupRoute from '@/app/retell/tools/agendar-seguimiento/route';
 import { handleRetellToolRoute } from '@/app/retell/tools/route-handler';
 
+beforeEach(() => { vi.stubEnv('DATABASE_URL', ''); });
 afterEach(() => vi.unstubAllEnvs());
 
 describe('Retell P0 route structure', () => {

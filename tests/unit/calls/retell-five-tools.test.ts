@@ -1,3 +1,5 @@
+import { auditRetellTool } from '@/features/calls/adapters/retell-tool-audit';
+import { RetellCallCorrelationError } from '@/features/calls/ports/retell-call-correlation-store';
 import { createHmac, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -498,5 +500,59 @@ describe('remaining Retell orchestration tools', () => {
     const result = await invoke('enviar_link_pago', { curso: '', plan_code: 'monthly_24' });
     expect(result.response.status).toBe(200);
     expect(result.body).toMatchObject({ ok: false, error: { code: 'INVALID_TOOL_REQUEST' } });
+  });
+});
+
+describe('Retell request receipts', () => {
+  it.each(['bad-secret', 'oversized', 'invalid', 'unmatched', 'sent', 'uncertain'] as const)('records %s without raw payload', async scenario => {
+    const id = randomUUID();
+    const deps = dependencies({ sendMaterial: async () => scenario === 'uncertain'
+      ? { sent: false, reference: id, reason: 'WHATSAPP_SEND_AMBIGUOUS' }
+      : { sent: true, reference: id, channel: 'whatsapp' } });
+    if (scenario === 'unmatched') deps.calls.resolveRetellToolCall.mockRejectedValueOnce(
+      new RetellCallCorrelationError('CALL_CORRELATION_MISMATCH'));
+    const request = signedRequest(envelope('enviar_material', scenario === 'invalid'
+      ? { tipo: 'secreto@example.test' } : { tipo: 'temario', curso: 'masoterapia' }),
+    scenario === 'bad-secret' ? { secret: 'wrong' } : {});
+    if (scenario === 'oversized') request.headers.set('content-length', '9999999');
+    const writes: unknown[] = [];
+    const response = await auditRetellTool('enviar_material', async trace => {
+      await trace.start();
+      return handleRetellToolRequest(request, 'enviar_material', { ...deps, trace });
+    }, async receipt => { writes.push(receipt); });
+    expect(writes[0]).toMatchObject({ phase: 'received' });
+    const expected = {
+      'bad-secret': ['authentication',401,'UNAUTHORIZED'],
+      oversized: ['validation',413,'PAYLOAD_TOO_LARGE'],
+      invalid: ['validation',200,'INVALID_TOOL_REQUEST'],
+      unmatched: ['correlation',200,'CALL_CORRELATION_MISMATCH'],
+      sent: ['execution',200,null],
+      uncertain: ['execution',200,'WHATSAPP_SEND_AMBIGUOUS'],
+    }[scenario];
+    expect(response.status).toBe(expected[1]);
+    expect(writes.at(-1)).toMatchObject({ phase: expected[0], accepted: scenario === 'sent',
+      ...(expected[2] ? { error: expected[2] } : {}) });
+    if (scenario === 'invalid' || scenario === 'unmatched') {
+      expect(writes.at(-1)).toMatchObject({ reportedCallHash: expect.stringMatching(/^[a-f0-9]{64}$/u) });
+    }
+    if (scenario === 'bad-secret' || scenario === 'oversized') expect(writes.at(-1)).not.toHaveProperty('reportedCallHash');
+    if (expected[0] === 'execution') {
+      expect(writes.at(-1)).toMatchObject({ deliveryId: id, material: 'temario', callId: internalCallId,
+        sendState: scenario === 'sent' ? 'submitted' : 'unconfirmed' });
+    } else expect(writes.at(-1)).not.toHaveProperty('callId');
+    for (const raw of [providerCallId,contactId,toolsSecret,'secreto@example.test','masoterapia']) {
+      expect(JSON.stringify(writes)).not.toContain(raw);
+    }
+  });
+
+  it('does not repeat or change the operation when audit storage fails', async () => {
+    const deps = dependencies();
+    const request = signedRequest(envelope('enviar_link_pago', { curso: 'masoterapia', plan_code: 'monthly_12' }));
+    const response = await auditRetellTool('enviar_link_pago', async trace => {
+      await trace.start();
+      return handleRetellToolRequest(request, 'enviar_link_pago', { ...deps, trace });
+    }, async () => { throw new Error('database unavailable'); });
+    expect(await response.json()).toMatchObject({ ok: true, enviado: true });
+    expect(deps.orchestration.requestAgentAPaymentLink).toHaveBeenCalledTimes(1);
   });
 });

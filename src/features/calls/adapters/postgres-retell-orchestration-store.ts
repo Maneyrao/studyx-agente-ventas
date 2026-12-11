@@ -1,3 +1,4 @@
+import { officialVoiceMaterial } from '../domain/retell-material';
 import { loadBotpressManagedMessagingConfig, loadMessagingChannelsConfig } from '@/lib/config';
 import type postgres from 'postgres';
 import { acceptDirectCourseBonusByVoiceV1 } from '@/features/promotions/application/direct-course-bonus-service';
@@ -829,6 +830,14 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (workspace.conversation_id !== input.conversationId) {
       return { sent: false, reference: null, reason: 'CONVERSATION_MISMATCH' };
     }
+    const isCourseMaterial = input.type === 'temario' || input.type === 'testimonios';
+    const course = isCourseMaterial ? input.course ?? workspace.course_code : input.course;
+    if (isCourseMaterial && course) {
+      const [active] = await this.db`SELECT 1 FROM offerings WHERE workspace_id=${workspace.id}::uuid
+        AND code=${course} AND offering_type='course' AND status='active'`;
+      if (!active) return { sent: false, reference: null, reason: 'MATERIAL_UNAVAILABLE' };
+    }
+    if (input.type === 'temario' && !course) return { sent: false, reference: null, reason: 'MATERIAL_UNAVAILABLE' };
     // The full catalog is generated only on explicit request by the voice tool.
     // Never substitute a course syllabus or a model-provided URL for it.
     const rows = input.type === 'catalogo'
@@ -845,11 +854,14 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
       WHERE ks.workspace_id = ${workspace.id}::uuid
         AND ks.status = 'active'
         AND ks.metadata ->> 'material_type' = ${input.type}
-        AND (${input.course ?? null}::text IS NULL OR ks.metadata ->> 'course_code' = ${input.course ?? null})
+        AND (CASE WHEN ${isCourseMaterial} THEN (ks.metadata ->> 'course_code') IS NOT DISTINCT FROM ${course || null}::text
+            ELSE (${course ?? null}::text IS NULL OR ks.metadata ->> 'course_code' = ${course ?? null}) END)
       ORDER BY ks.updated_at DESC, ks.id
       LIMIT 1
     `;
-    const asset = rows[0];
+    // An invalid configured source must still fail authorization, never bypass it.
+    const asset = rows[0] ?? (input.type === 'temario' || input.type === 'testimonios'
+      ? officialVoiceMaterial(input.type, course ?? '') : null);
     if (!asset || asset.content.trim().length === 0) return { sent: false, reference: null, reason: 'MATERIAL_UNAVAILABLE' };
     const authorized = buildRetellMaterialAuthorization(asset.content, asset.metadata);
     if (!authorized) return { sent: false, reference: null, reason: 'MATERIAL_UNAVAILABLE' };

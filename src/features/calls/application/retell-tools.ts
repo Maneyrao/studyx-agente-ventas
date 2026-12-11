@@ -153,7 +153,16 @@ export interface RetellContactToolStore {
     readonly rejections?: ReadonlyArray<{ readonly field: string; readonly code: string }> }>;
 }
 
+export interface RetellToolTrace {
+  start(): Promise<void>;
+  reportedCall(providerId: string): void;
+  phase(value: 'configuration' | 'authentication' | 'validation' | 'correlation'): void;
+  correlated(callId: string, material?: Parameters<RetellOrchestrationStore['sendMaterial']>[0]['type']): Promise<void>;
+  delivery(id: string | null): void;
+}
+
 export interface RetellToolDependencies {
+  readonly trace?: RetellToolTrace;
   readonly apiKey: string;
   /** Direct Retell calls require its signature; Xendra-relayed tools do not. */
   readonly requireRetellSignature?: boolean;
@@ -884,6 +893,7 @@ async function runOrchestrationTool(
         ? {}
         : { promotionalCourses: args.cursos_promocionales }),
     });
+    dependencies.trace?.delivery(result.reference);
     return result.sent
       ? Response.json({
           ok: true,
@@ -915,6 +925,7 @@ async function runOrchestrationTool(
       type: args.tipo,
       ...(args.curso === undefined ? {} : { course: args.curso }),
     });
+    dependencies.trace?.delivery(result.reference);
     return result.sent
       ? Response.json({
           ok: true,
@@ -979,6 +990,7 @@ export async function handleRetellToolRequest(
   expectedName: RetellToolName,
   dependencies: RetellToolDependencies,
 ): Promise<Response> {
+  dependencies.trace?.phase('authentication');
   if (!constantTimeSecretEqual(
     request.headers.get('x-studyx-tools-secret'),
     dependencies.toolsSecret,
@@ -1001,7 +1013,10 @@ export async function handleRetellToolRequest(
   }
 
   const body = await readBoundedBody(request);
-  if (!body) return resultError('PAYLOAD_TOO_LARGE', 413);
+  if (!body) {
+    dependencies.trace?.phase('validation');
+    return resultError('PAYLOAD_TOO_LARGE', 413);
+  }
   if (
     requireRetellSignature
     && !verifyRetellSignature({
@@ -1012,12 +1027,16 @@ export async function handleRetellToolRequest(
     })
   ) return resultError('UNAUTHORIZED', 401);
 
+  dependencies.trace?.phase('validation');
   let raw: unknown;
   try {
     raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body)) as unknown;
   } catch {
     return resultError('INVALID_TOOL_REQUEST');
   }
+  // Only after authentication. This hint is never used to authorize or attach a call.
+  const reportedId = (raw as { call?: { call_id?: unknown } } | null)?.call?.call_id;
+  if (typeof reportedId === 'string' && reportedId.length <= 512) dependencies.trace?.reportedCall(reportedId.trim());
   if (
     (expectedName === 'enviar_link_pago' || expectedName === 'registrar_resultado')
     && hasInvalidPromotionalCourses(raw)
@@ -1032,6 +1051,7 @@ export async function handleRetellToolRequest(
     return resultError('INVALID_TOOL_REQUEST');
   }
   const envelope = parsedEnvelope.data;
+  dependencies.trace?.phase('correlation');
   let callId: string;
   let contactId: string;
   let conversationId: string;
@@ -1079,6 +1099,8 @@ export async function handleRetellToolRequest(
     return resultError('TOOL_UNAVAILABLE');
   }
 
+  await dependencies.trace?.correlated(callId, expectedName === 'enviar_material'
+    ? (envelope.args as z.infer<typeof ToolArgsSchemas.enviar_material>).tipo : undefined);
   const correlation = {
     call_id: callId,
     contact_id: contactId,
