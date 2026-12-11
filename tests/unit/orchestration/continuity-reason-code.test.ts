@@ -28,8 +28,10 @@ describe('continuity reason code', () => {
     expect(factWordingRejectedOnlyV1(['DECISION_REJECTED'])).toBe(false);
     // Other fact mismatches (logistics, bonus, prerequisites...) keep the technical continuity fallback.
     expect(factWordingRejectedOnlyV1(['PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:course_logistics'])).toBe(false);
+    expect(factWordingRejectedOnlyV1(['PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:prerequisites',
+      'PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:candidate_course_detail'])).toBe(false);
     expect(factWordingRejectedOnlyV1([
-      'PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:price',
-      'PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:prerequisites'])).toBe(false);
+      'PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:candidate_course_detail',
+      'PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:price'])).toBe(true);
   });
 });
