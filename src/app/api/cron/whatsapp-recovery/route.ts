@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
 import { logger } from '@/lib/observability/structured-log';
+import { sweepStaleWhatsAppBatches } from '@/features/messaging/application/sweep-stale-whatsapp-batches';
 import { recoverDirectWhatsAppEffects } from '@/features/messaging/application/recover-whatsapp-direct-effects';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -18,8 +19,16 @@ export async function GET(request: NextRequest) {
     let recovered: Awaited<ReturnType<typeof recoverDirectWhatsAppEffects>> | null = null;
     try { recovered = await recoverDirectWhatsAppEffects({ deadlineAt: started+12_000, limit:20 }); }
     catch { logger.warn({event:'whatsapp.evidence.recovery_failed'}); }
+    let batches: Awaited<ReturnType<typeof sweepStaleWhatsAppBatches>> | null = null;
+    try {
+      batches = await sweepStaleWhatsAppBatches({ limit: 50 });
+      if (batches.stuck > 0) {
+        metric('whatsapp.batches.stuck', batches.stuck, { operation: 'sweep' });
+        logger.warn({ event: 'whatsapp.batches.stuck', stuck: batches.stuck });
+      }
+    } catch { logger.warn({ event: 'whatsapp.batches.sweep_failed' }); }
     const counts = await drainWhatsAppInbox({ deadlineMs: Math.max(1,45_000-(Date.now()-started)), limit: 8 });
-    return NextResponse.json({...counts,recovered});
+    return NextResponse.json({...counts,recovered,batches});
   } catch {
     logger.error({ event: 'whatsapp.inbox.recovery_failed' });
     return NextResponse.json({ error: 'RECOVERY_UNAVAILABLE' }, { status: 503 });

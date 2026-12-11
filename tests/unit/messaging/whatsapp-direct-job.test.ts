@@ -37,6 +37,19 @@ describe('direct inbox orchestration boundary', () => {
     expect(ports.claim).not.toHaveBeenCalled(); expect(ports.run).not.toHaveBeenCalled();
     expect(ports.deliver).toHaveBeenCalledWith(job, confirmed);
   });
+  it('closes the batch only after delivering, and a failed close never changes the settled outcome', async () => {
+    const { ports, processors } = fixture();
+    ports.closeBatch = vi.fn().mockRejectedValue(new Error('CLOSE_FAILED'));
+    expect(await processors.processCapture(job)).toEqual({ outcome: 'done', decisionId: 'persisted' });
+    expect(ports.closeBatch).toHaveBeenCalledWith(job, 'batch');
+    expect(vi.mocked(ports.deliver).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.closeBatch).mock.invocationCallOrder[0]!);
+  });
+  it('retries the close from an existing decision when a later job of the batch is processed', async () => {
+    const { ports, processors } = fixture(); vi.mocked(ports.confirmed).mockResolvedValue(confirmed);
+    ports.closeBatch = vi.fn().mockResolvedValue(undefined);
+    await processors.processCapture(job);
+    expect(ports.claim).not.toHaveBeenCalled(); expect(ports.closeBatch).toHaveBeenCalledWith(job, 'batch');
+  });
   it('coalesces pending captures before claim and calls one shared motor', async () => {
     const { ports, processors } = fixture(); await processors.processCapture(job);
     expect(vi.mocked(ports.coalesce).mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(ports.claim).mock.invocationCallOrder[0]!);

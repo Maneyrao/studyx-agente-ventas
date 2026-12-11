@@ -8,6 +8,7 @@ import { processCapture, processStatus } from '@/features/messaging/application/
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { sweepStaleWhatsAppBatches } from '@/features/messaging/application/sweep-stale-whatsapp-batches';
 import { orchestrationStore } from '@/features/orchestration/adapters/postgres-orchestration-store';
 
 // Production incidents of the direct Meta path, reproduced end to end through the real drain, engine and
@@ -79,17 +80,21 @@ run('direct WhatsApp production incidents', () => {
   const batchState = async (batchId: string) => (await db`SELECT state,last_error_code FROM inbound_batches WHERE id=${batchId}::uuid`)[0];
   const decisionsOf = (batchId: string) => db`SELECT d.reason_code,d.decision_kind FROM agent_decisions d
     JOIN messages m ON m.id=d.turn_id WHERE m.batch_id=${batchId}::uuid`;
-  /** Claimed batches of this workspace that no pending/leased capture job can still finish. */
-  const stuckClaimedBatches = async () => (await db`SELECT b.id FROM inbound_batches b
+  /** Claimed batches of this workspace that no pending/leased capture job can still finish. `captureIds`
+   * narrows it to the scenario under test (E1-negative deliberately leaves its own batch behind). */
+  const stuckClaimedBatches = async (captureIds?: string[]) => (await db`SELECT b.id FROM inbound_batches b
     JOIN conversations c ON c.id=b.conversation_id
     JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id AND si.contact_id=c.contact_id
     WHERE si.workspace_id=${workspaceId}::uuid AND b.state='claimed'
+      AND (${captureIds ?? null}::uuid[] IS NULL OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox own
+        WHERE own.id = ANY(${captureIds ?? null}::uuid[]) AND own.direct_batch_id=b.id))
       AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
         JOIN studyx_private.whatsapp_inbox_jobs j ON j.capture_id=e.id
         WHERE e.direct_batch_id=b.id AND j.state IN ('pending','leased'))`).map(r => r.id as string);
-  const liveJobs = async () => (await db`SELECT j.capture_id FROM studyx_private.whatsapp_inbox_jobs j
-    JOIN studyx_private.whatsapp_webhook_inbox e ON e.id=j.capture_id WHERE e.workspace_id=${workspaceId}::uuid
-      AND j.state IN ('pending','leased')`).length;
+  const liveJobs = async (captureIds: string[]) => (await db`SELECT j.capture_id FROM studyx_private.whatsapp_inbox_jobs j
+    WHERE j.capture_id = ANY(${captureIds}::uuid[]) AND j.state IN ('pending','leased')`).length;
+  const senderOf = async (captureId: string) =>
+    (await db`SELECT payload#>>'{message,from}' AS sender FROM studyx_private.whatsapp_webhook_inbox WHERE id=${captureId}::uuid`)[0].sender as string;
   const senderNumber = () => `1512${randomInt(10000000, 99999999)}`;
 
   /** Two captures, a blocked first generation, and a third capture that arrives meanwhile. */
@@ -144,9 +149,9 @@ run('direct WhatsApp production incidents', () => {
     expect(transport.requests).toBe(2);
     expect(transport.sendTimes[0] - interruptedAt).toBeLessThan(20_000);
     expect(transport.instructions[1]).toContain('Hola, buenas');
-    expect(await liveJobs()).toBe(0);
+    expect(await liveJobs(ids)).toBe(0);
     expect(await jobStates(ids)).toEqual(['completed', 'completed', 'completed']);
-    expect(await stuckClaimedBatches()).toEqual([]);
+    expect(await stuckClaimedBatches(ids)).toEqual([]);
   }, 60_000);
 
   it('E1-negative: a quarantined newer capture never silences the customer', async () => {
@@ -156,24 +161,49 @@ run('direct WhatsApp production incidents', () => {
     });
     const firstBatch = await batchOf(ids[0]);
     expect((await decisionsOf(firstBatch)).map(d => d.reason_code)).not.toContain('SUPERSEDED_BY_NEWER_INBOUND');
-  }, 60_000);
+
+    // Sweep: with no live job, no decision and no newer decided batch the claim is only counted, never touched.
+    await db`UPDATE studyx_private.whatsapp_inbox_jobs SET state='held',lease_until=NULL,token=NULL WHERE capture_id = ANY(${ids}::uuid[])`;
+    await db`UPDATE inbound_batches SET lease_until=now()-interval '1 second' WHERE id=${firstBatch}::uuid AND state='claimed'`;
+    expect(await sweepStaleWhatsAppBatches({ workspaceId })).toEqual({ completed: 0, abandoned: 0, stuck: 1 });
+    expect(await batchState(firstBatch)).toMatchObject({ state: 'claimed' });
+    // Once a newer batch of the conversation has its decision, the stale claim is abandoned with a reason.
+    stubTransport(newTransport());
+    await capture(await senderOf(ids[0]), 'Sigo acá');
+    await drain('negative-follow-up');
+    expect(await sweepStaleWhatsAppBatches({ workspaceId })).toEqual({ completed: 0, abandoned: 1, stuck: 0 });
+    expect(await batchState(firstBatch)).toEqual({ state: 'abandoned', last_error_code: 'SUPERSEDED_STALE_CLAIM' });
+  }, 90_000);
 
   it('E2: a failed batch close after the commit still delivers once and the batch ends completed', async () => {
     const transport = newTransport();
     stubTransport(transport);
-    const closers = ['completeBatch', 'completeBatchByDecision'] as const;
-    for (const name of closers) {
-      const original = (orchestrationStore as unknown as Record<string, ((...a: unknown[]) => Promise<unknown>) | undefined>)[name];
-      if (original) vi.spyOn(orchestrationStore as never, name as never).mockRejectedValueOnce(new Error('CLOSE_FAILED_ONCE') as never);
-    }
+    vi.spyOn(orchestrationStore, 'completeBatchByDecision').mockRejectedValueOnce(new Error('CLOSE_FAILED_ONCE'));
     try {
       const sender = senderNumber();
       const ids = [await capture(sender, 'Hola'), await capture(sender, 'Me interesa inglés')];
       await drain('close-fails');
       expect(transport).toMatchObject({ requests: 1, sends: 1 });
       expect(await batchState(await batchOf(ids[0]))).toMatchObject({ state: 'completed' });
-      expect(await liveJobs()).toBe(0);
-      expect(await stuckClaimedBatches()).toEqual([]);
+      expect(await liveJobs(ids)).toBe(0);
+      expect(await stuckClaimedBatches(ids)).toEqual([]);
+    } finally { vi.restoreAllMocks(); }
+  }, 60_000);
+
+  it('a close that failed on the only job of a batch is completed by the sweep from the decision', async () => {
+    const transport = newTransport();
+    stubTransport(transport);
+    vi.spyOn(orchestrationStore, 'completeBatchByDecision').mockRejectedValueOnce(new Error('CLOSE_FAILED_ONCE'));
+    try {
+      const id = await capture(senderNumber(), 'Me interesa inglés');
+      await drain('close-fails-alone');
+      expect(transport).toMatchObject({ requests: 1, sends: 1 });
+      const batch = await batchOf(id);
+      expect(await batchState(batch)).toMatchObject({ state: 'claimed' });
+      await db`UPDATE inbound_batches SET lease_until=now()-interval '1 second' WHERE id=${batch}::uuid`;
+      expect(await sweepStaleWhatsAppBatches({ workspaceId })).toMatchObject({ completed: 1 });
+      expect(await batchState(batch)).toMatchObject({ state: 'completed' });
+      expect(transport.sends).toBe(1);
     } finally { vi.restoreAllMocks(); }
   }, 60_000);
 

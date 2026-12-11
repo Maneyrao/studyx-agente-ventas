@@ -83,7 +83,7 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
       async execute({ input }) {
         try {
           const result = await commitClaimedDecision({ ...input, transport_ownership } as CommitClaimedDecisionInput,
-            { store: orchestrationStore });
+            { store: orchestrationStore, deferClose: true });
           return CommitDecisionResponseSchema.parse(result);
         } catch (error) {
           if (error instanceof DecisionPolicyError && error.reason === 'WHATSAPP_NEWER_INBOUND') throw Object.assign(new Error('WHATSAPP_NEWER_INBOUND'), { code: 'WHATSAPP_NEWER_INBOUND' });

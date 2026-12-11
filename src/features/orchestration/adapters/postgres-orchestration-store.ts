@@ -152,6 +152,16 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
     return { outcome: row.outcome, batch_id: row.batch_id, state: row.state };
   }
 
+  /**
+   * Idempotent close that needs no claim token: the persisted decision of a message in the batch is the
+   * proof. For direct WhatsApp, where the job that holds the lease can be replaced or fail to close.
+   */
+  async completeBatchByDecision(batch_id: string): Promise<'completed' | 'duplicate' | 'no_decision' | 'not_found'> {
+    const [row] = await this.db<Array<{ outcome: 'completed' | 'duplicate' | 'no_decision' | 'not_found' }>>`
+      SELECT complete_inbound_batch_by_decision(${batch_id}::uuid) AS outcome`;
+    return row!.outcome;
+  }
+
   async listBatchMessages(batch_id: string): Promise<BatchMessage[]> {
     // The batch's own identity scopes the read; there is no way to widen it to
     // another contact or conversation from the caller side.

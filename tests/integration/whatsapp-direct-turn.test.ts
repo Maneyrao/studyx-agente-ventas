@@ -249,7 +249,7 @@ run('portable direct Agent A turn', () => {
     expect(await db`SELECT id FROM agent_decisions WHERE turn_id=${origin.id}::uuid`).toHaveLength(0);
   });
 
-  it.each(['profile_write', 'commit'] as const)('holds a stale model draft at %s when a signed newer STOP arrives without effects or repair writes', async boundary => {
+  it.each(['profile_write', 'commit'] as const)('stops a stale model draft at %s when a signed newer STOP arrives without effects or repair writes', async boundary => {
     const sender = `1512${randomInt(10000000, 99999999)}`, messageId = `wamid.${randomUUID()}`;
     const initialText = 'Mi correo es ana@example.test';
     stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+'+sender, ['turn','message','projection']);
@@ -281,14 +281,25 @@ run('portable direct Agent A turn', () => {
         profile_requests: [], used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null,
       }) }] }] });
     }));
-    expect(await processCapture(job)).toMatchObject({ outcome: 'held' }); expect(generations).toBe(1);
-    expect(await db`SELECT id FROM agent_decisions WHERE turn_id=${origin.id}::uuid`).toHaveLength(0);
+    const stale = await processCapture(job); expect(generations).toBe(1);
+    if (boundary === 'commit') {
+      // By design (batch lifecycle fix): a newer signed capture that is ingestible and still has a live job
+      // owns the next answer, so the stale proposal is persisted as a suppressed decision (no effects) and the
+      // job completes instead of being held with the batch left claimed.
+      expect(stale).toMatchObject({ outcome: 'done' });
+      expect(await db`SELECT decision_kind,reason_code FROM agent_decisions WHERE turn_id=${origin.id}::uuid`)
+        .toEqual([expect.objectContaining({ decision_kind: 'suppress', reason_code: 'SUPERSEDED_BY_NEWER_INBOUND' })]);
+    } else {
+      expect(stale).toMatchObject({ outcome: 'held' });
+      expect(await db`SELECT id FROM agent_decisions WHERE turn_id=${origin.id}::uuid`).toHaveLength(0);
+    }
     expect(await db`SELECT id FROM call_sessions WHERE source_turn_id=${origin.id}::uuid`).toHaveLength(0);
     const [profile] = await db`SELECT email FROM contacts WHERE id=${origin.contact_id}::uuid`;
     expect(profile.email).toBeNull();
     expect(nextCaptureId).toBeTruthy();
     const jobs = new PostgresWhatsAppInboxJobs(db, job.scope);
-    expect(await jobs.retry(job, 0, true)).toBe(true);
+    expect(boundary === 'commit' ? await jobs.finish({ ...job, decisionId: stale.decisionId })
+      : await jobs.retry(job, 0, true)).toBe(true);
     const nextJob = (await jobs.claim('new-inbound', 120000))!;
     expect(nextJob.captureId).toBe(nextCaptureId);
     const next = await processCapture(nextJob);
