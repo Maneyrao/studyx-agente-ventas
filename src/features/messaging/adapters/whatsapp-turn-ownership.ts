@@ -56,14 +56,15 @@ export async function inspectWhatsAppInboundFreshness(db: DbClient, input: {
         AND i.payload#>>'{message,from}'=o.sender_id
       ORDER BY i.occurred_at DESC,i.received_at DESC,i.id DESC LIMIT 1
     ), newer AS (
-      SELECT n.id FROM latest
+      SELECT n.id,n.preview_batch_id FROM latest
       JOIN studyx_private.whatsapp_webhook_inbox n ON n.workspace_id=${s.workspaceId}::uuid AND n.business_account_id=${s.wabaId}
         AND n.phone_number_id=${s.phoneNumberId} AND n.kind='message'
         AND n.payload#>>'{message,from}'=latest.sender_id
         AND n.direct_batch_id IS DISTINCT FROM latest.batch_id
         AND (n.occurred_at,n.received_at,n.id)>(latest.occurred_at,latest.received_at,latest.id)
     ) SELECT NOT EXISTS (SELECT 1 FROM newer) AS fresh,
-      EXISTS (SELECT 1 FROM newer WHERE studyx_private.whatsapp_capture_ingestible(newer.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})
+      EXISTS (SELECT 1 FROM newer WHERE newer.preview_batch_id IS NULL -- inbox_claim never creates a job for preview captures
+        AND studyx_private.whatsapp_capture_ingestible(newer.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})
         -- Jobs are created lazily by the first claim: no row yet still means a job will be created.
         AND NOT EXISTS (SELECT 1 FROM studyx_private.whatsapp_inbox_jobs j WHERE j.capture_id=newer.id AND j.state NOT IN ('pending','leased'))
       ) AS supersedable
