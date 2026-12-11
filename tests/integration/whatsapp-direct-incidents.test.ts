@@ -236,4 +236,55 @@ run('direct WhatsApp production incidents', () => {
     expect(material.status).toBe('failed');
     expect(first).toBeTruthy();
   }, 60_000);
+  it('E3: a reserved checkout whose link was delivered is visible the next day, informationally and without its URL', async () => {
+    vi.stubEnv('PAYMENT_LINK_ENVIRONMENT', 'test');
+    try {
+      const [excel] = await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval,delivery,metadata)
+        VALUES(${workspaceId}::uuid,'excel_integral','Excel Integral','course','active','Excel completo','fixed',360,'USD','custom',
+          ${db.json({ classes: 20, modality: 'online' })},${db.json({ academy: 'Oficina' })}) RETURNING id`;
+      const sender = senderNumber();
+      stubTransport(newTransport());
+      const first = await capture(sender, 'Hola, me interesa Excel Integral');
+      await drain('e3-first');
+      const [batch] = await db`SELECT conversation_id,contact_id FROM inbound_batches WHERE id=${await batchOf(first)}::uuid`;
+      const [turn] = await db`SELECT id FROM messages WHERE batch_id=${await batchOf(first)}::uuid AND direction='inbound' ORDER BY conversation_seq LIMIT 1`;
+      const checkoutUrl = `https://buy.stripe.com/test_${randomUUID()}`;
+      // The link was delivered in the reply to that first turn: the payment key names the turn, as the real reservation does.
+      await db`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,environment,checkout_mode,
+          idempotency_key,plan_code,source_conversation_id,checkout_url)
+        VALUES(${workspaceId}::uuid,${batch.contact_id}::uuid,${excel.id}::uuid,'360.00','USD','reserved','stripe','test','payment',
+          ${`agent-a-payment-link:${turn.id}`},'one_time',${batch.conversation_id}::uuid,${checkoutUrl})`;
+      // Same sale, other environment, and a purchase of an unrelated contact conversation: neither may appear.
+      await db`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,environment,checkout_mode,
+          idempotency_key,plan_code,source_conversation_id,checkout_url)
+        VALUES(${workspaceId}::uuid,${batch.contact_id}::uuid,(SELECT id FROM offerings WHERE workspace_id=${workspaceId}::uuid AND code='ingles_1'),
+          '360.00','USD','reserved','stripe','live','payment',${`live-${randomUUID()}`},'monthly_12',${batch.conversation_id}::uuid,${checkoutUrl + 'live'})`;
+      const otherSender = senderNumber();
+      stubTransport(newTransport());
+      const other = await capture(otherSender, 'Hola');
+      await drain('e3-other');
+      const [otherBatch] = await db`SELECT conversation_id FROM inbound_batches WHERE id=${await batchOf(other)}::uuid`;
+      await db`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,environment,checkout_mode,
+          idempotency_key,plan_code,source_conversation_id,checkout_url)
+        VALUES(${workspaceId}::uuid,${batch.contact_id}::uuid,(SELECT id FROM offerings WHERE workspace_id=${workspaceId}::uuid AND code='ingles_1'),
+          '360.00','USD','reserved','stripe','test','payment',${`unrelated-${randomUUID()}`},'monthly_6',${otherBatch.conversation_id}::uuid,${checkoutUrl + 'other'})`;
+      // The conversation went idle: the planner resets its state to exploring after 24h.
+      await db`UPDATE conversation_sales_context_states_v1 SET updated_at=now()-interval '25 hours' WHERE conversation_id=${batch.conversation_id}::uuid`;
+
+      const transport = newTransport();
+      stubTransport(transport);
+      await capture(sender, 'Hola, me pasás el acceso?');
+      await drain('e3-next-day');
+      // The stub always returns the same draft, so a repeat-of-previous-reply repair may add a second call.
+      expect(transport.requests).toBeGreaterThanOrEqual(1);
+      const instructions = transport.instructions[0]!;
+      const projected = JSON.parse(/"open_purchases":(\[[^\]]*\])/u.exec(instructions)![1]!);
+      expect(projected).toEqual([{ offering_code: 'excel_integral', offering_name: 'Excel Integral', plan_code: 'one_time',
+        status: 'reserved', environment: 'test', link_delivered_at: expect.any(String), paid_at: null }]);
+      expect(instructions).not.toContain('buy.stripe.com');
+      expect(instructions).not.toContain(checkoutUrl);
+      // The idle state went back to exploring; the durable purchase is read independently of it.
+      expect(instructions).toMatch(/"stage":"exploring"/u);
+    } finally { vi.stubEnv('PAYMENT_LINK_ENVIRONMENT', undefined); }
+  }, 90_000);
 });

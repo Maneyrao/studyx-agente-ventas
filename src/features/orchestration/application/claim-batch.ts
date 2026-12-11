@@ -58,6 +58,7 @@ import type {
 } from '../ports/retrieval';
 import type { SaleContinuityV1 } from '@/features/payments/application/resolve-sale-continuity';
 import type { PaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
+import type { OpenPurchaseV1 } from '@/features/payments/application/read-open-purchases';
 import {
   unknownCallIntakeReadinessV1,
   type CallIntakeReadinessV1,
@@ -140,6 +141,8 @@ export interface ClaimBatchDependencies {
     offering_code: string | null;
     plan_code: 'monthly_12' | 'monthly_6' | 'one_time' | null;
   }) => Promise<PaymentVerificationV1 | null>;
+  /** Durable checkouts of this chat's verified sale family. Informational: read independently of the selected course. */
+  readonly openPurchases?: (input: { contactId: string; conversationId: string }) => Promise<readonly OpenPurchaseV1[]>;
   /** Backend-authorized promotion projection. A failure must resolve to null, never block the turn. */
   readonly courseBonusCapability?: (input: {
     source_turn_id?: string;
@@ -243,6 +246,8 @@ export interface ClaimedTurn {
   readonly call_intake_readiness: Pick<CallIntakeReadinessV1, 'status' | 'requirements'>;
   readonly contact_profile?: ContactProfileContextV1 | null;
   readonly payment_verification: PaymentVerificationV1 | null;
+  /** Additive and informational (no URL): never selects a course or plan nor authorizes anything. */
+  readonly open_purchases?: readonly OpenPurchaseV1[];
   readonly course_bonus_capability?: CourseBonusCapabilityV1 | null;
   readonly chat_followup?: ChatFollowupCapability;
   readonly course_programs?: { readonly available_offering_codes: readonly string[]; readonly sent_offering_codes: readonly string[] };
@@ -1199,7 +1204,7 @@ export async function claimBatch(
   }) ?? Promise.resolve(null);
   const courseProgramsTask = deps.courseProgramsCapability?.({ conversation_id: claim.conversation_id! })
     .catch(() => null) ?? Promise.resolve(null);
-  const [callIntakeReadiness, paymentVerification, contactProfile, courseBonusCapability, negotiationFacts, salesProfile, courseProgramsCapability, priorAlreadySaid] = await Promise.all([
+  const [callIntakeReadiness, paymentVerification, contactProfile, courseBonusCapability, negotiationFacts, salesProfile, courseProgramsCapability, priorAlreadySaid, openPurchases] = await Promise.all([
     readCallIntakeReadiness(facts.contact.id, claim.conversation_id!),
     readPaymentVerification(facts.contact.id, {
       ...(conversationStateV1?.stage === 'payment_link_sent' ? {call_offer_conversation_id: claim.conversation_id!} : {}),
@@ -1224,6 +1229,11 @@ export async function claimBatch(
     courseProgramsTask,
     deps.priorAlreadySaid?.({ conversationId: claim.conversation_id!, contactId: facts.contact.id,
       sourceTurnId: facts.representative_turn_id }).catch(() => [] as readonly string[]) ?? [],
+    deps.openPurchases?.({ contactId: facts.contact.id, conversationId: claim.conversation_id! }).catch((error) => {
+      log('orchestration.claim.open_purchases_unavailable', { trace_id: input.trace_id,
+        error: error instanceof Error ? error.name : 'UNKNOWN' });
+      return [] as readonly OpenPurchaseV1[];
+    }) ?? [] as readonly OpenPurchaseV1[],
   ]);
   const contactIntake = callIntakeReadiness.intake;
   const contactIntakeMissing = missingContactIntakeFieldsV1(contactIntake);
@@ -1285,6 +1295,7 @@ export async function claimBatch(
     },
     ...(contactProfile ? { contact_profile: contactProfile } : {}),
     payment_verification: paymentVerification,
+    ...(openPurchases.length > 0 ? { open_purchases: openPurchases } : {}),
     course_bonus_capability: courseBonusCapability,
     ...(courseProgramsCapability ? { course_programs: courseProgramsCapability } : {}),
     ...(chatFollowup ? { chat_followup: chatFollowup } : {}),
