@@ -90,6 +90,8 @@ export class CallRequestRejectedError extends Error {
 }
 
 export interface ReserveCallInput {
+  /** Internal only: the locked route and fresh Meta receipt verified in this transaction. */
+  verified_inbound_workspace_id?: string;
   turn_id: string;
   trace_id: string;
   decision_id: string;
@@ -404,6 +406,15 @@ export async function reserveCallForDecision(
 
   const workspaces = await db<Array<{ workspace_id: string }>>`
     WITH candidates AS (
+      -- A first-turn call can precede the first sales-state write. Use the
+      -- verified inbound identity, never a workspace inferred from the phone.
+      SELECT membership.workspace_id
+      FROM workspace_contacts membership
+      JOIN workspaces w ON w.id = membership.workspace_id AND w.status = 'active'
+      WHERE membership.workspace_id = ${input.verified_inbound_workspace_id ?? null}::uuid
+        AND membership.contact_id = ${input.contact_id}::uuid
+        AND membership.lifecycle_status = 'active'
+      UNION
       SELECT state.workspace_id
       FROM conversation_sales_context_states_v1 AS state
       JOIN workspaces AS workspace
@@ -431,7 +442,9 @@ export async function reserveCallForDecision(
     HAVING count(DISTINCT workspace_id) = 1
   `;
   const workspaceId = workspaces[0]?.workspace_id;
-  if (!workspaceId) throw new CallRequestRejectedError('CALL_WORKSPACE_UNRESOLVED');
+  if (!workspaceId || (input.verified_inbound_workspace_id && workspaceId !== input.verified_inbound_workspace_id)) {
+    throw new CallRequestRejectedError('CALL_WORKSPACE_UNRESOLVED');
+  }
 
   const durableStates = await db<Array<{
     selected_offering_code: string | null;

@@ -29,4 +29,15 @@ describe('direct operational timing privacy',()=>{
   observeDirectWhatsApp(job,'receipt_applied',{reason:'private text'},write);
   expect(JSON.stringify(write.mock.calls)).not.toMatch(/sensitive|private text/);
  });
+ it('records hold checkpoint, attempts and stale settlement without tokens or arbitrary checkpoint text',()=>{
+  const write=vi.fn();
+  observeDirectWhatsApp({...job,attempts:27},'inbox_owner',{checkpoint:'before_model',reason:'WHATSAPP_JOB_LEASE_LOST'},write);
+  observeDirectWhatsApp(job,'inbox_settlement',{settlementChanged:false,reason:'WHATSAPP_JOB_SETTLEMENT_STALE'},write);
+  observeDirectWhatsApp(job,'inbox_owner',{checkpoint:'private customer text'},write);
+  expect(write.mock.calls[0][0]).toMatchObject({checkpoint:'before_model',inbox_attempt:27,reason:'WHATSAPP_JOB_LEASE_LOST'});
+  expect(write.mock.calls[1][0]).toMatchObject({settlement_changed:false,reason:'WHATSAPP_JOB_SETTLEMENT_STALE'});
+  expect(write.mock.calls[2][0].checkpoint).toBeNull();
+  expect(JSON.stringify(write.mock.calls)).not.toMatch(/private customer|token/);
+ });
+
 });

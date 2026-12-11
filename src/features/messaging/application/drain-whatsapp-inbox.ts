@@ -1,3 +1,4 @@
+import { observeDirectWhatsApp } from './whatsapp-direct-observability';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { metric } from '@vercel/functions';
@@ -54,21 +55,27 @@ export async function drainWhatsAppInbox(options: Options = {}) {
         const processors = options.processCapture && options.processStatus ? options as WhatsAppInboxProcessors
           : await import('./run-whatsapp-direct-job');
         const scheduledJob = { ...job, deadlineAt: deadline };
+        const processingStarted = now();
         const result = await (job.kind === 'message' ? processors.processCapture(scheduledJob) : processors.processStatus(scheduledJob));
         if (result.outcome !== 'waiting') worked++;
         const reason = result.reason && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(result.reason) ? result.reason
           : result.outcome==='done'?'PROCESSING_COMPLETED':result.outcome==='waiting'?'PROCESSING_PENDING':'OWNER_OR_SCOPE_HELD';
         const settledJob = { ...job, decisionId: result.decisionId ?? job.decisionId,
           resultReason: reason, resultKind: result.classification };
+        observeDirectWhatsApp(job, 'inbox_processing', { durationMs: now() - processingStarted, reason, decisionId: settledJob.decisionId, outcome: result.outcome === 'held' ? 'cancelled' : 'ok' });
+        const settlingStarted = now();
         const changed = result.outcome === 'done' ? await jobs.finish(settledJob)
           : await jobs.retry(settledJob, result.retryAfterMs ?? (result.outcome === 'waiting' ? 1000 : 0), result.outcome === 'held');
+        observeDirectWhatsApp(job, 'inbox_settlement', { durationMs: now() - settlingStarted, reason: changed ? reason : 'WHATSAPP_JOB_SETTLEMENT_STALE', decisionId: settledJob.decisionId, settlementChanged: changed, outcome: changed ? 'ok' : 'cancelled' });
         if (!changed) counts.stale++; else if (result.outcome === 'done') counts.completed++;
       } catch (error) {
         worked++;
         counts.failed++;
         const code = error instanceof Error && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(error.message)
           ? error.message : 'WHATSAPP_PROCESSING_FAILED';
-        await jobs.retry({ ...job, resultReason: code });
+        const changed = await jobs.retry({ ...job, resultReason: code });
+        if (!changed) counts.stale++;
+        observeDirectWhatsApp(job, 'inbox_settlement', { reason: changed ? code : 'WHATSAPP_JOB_SETTLEMENT_STALE', settlementChanged: changed, outcome: 'failed' });
         logger.warn({ event: 'whatsapp.inbox.job_failed', capture_id: job.captureId, reason: code });
       }
     }

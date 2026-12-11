@@ -143,6 +143,7 @@ Return only {"schema_version":1,"text":"your complete message"}; this narrative 
 <canonical_sales_behavior version="${STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION}">
 ${canonical}</canonical_sales_behavior>`;
     const inertInput = JSON.stringify(input).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026');
+    let repairUnsupportedText = false;
     for (const attempt of [1, 2]) {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), DEADLINE_MS);
@@ -153,7 +154,9 @@ ${canonical}</canonical_sales_behavior>`;
             method: 'POST', headers: { authorization: `Bearer ${environment.DEEPSEEK_API_KEY!.trim()}`, 'content-type': 'application/json' },
             body: JSON.stringify({
               model: AGENT_A_DEEPSEEK_MODEL,
-              instructions: instructions + (attempt === 2 && recapCourseNames(input).length > 0
+              instructions: instructions + (repairUnsupportedText
+                ? '\nRewrite the rejected draft from the verified facts only. Omit links, placeholders, internal identifiers, prices and unsupported claims. Keep the original follow-up purpose and any required verified recap.'
+                : '') + (attempt === 2 && recapCourseNames(input).length > 0
                 ? '\nFor the recap, include every required canonical course verbatim and do not invent any package terms.' : ''),
               input: inertInput,
               reasoning: { effort: 'none' }, temperature: appointment ? 0.6 : 0.2, stream: false, max_output_tokens: 500,
@@ -179,6 +182,14 @@ ${canonical}</canonical_sales_behavior>`;
         let narrative: string;
         try { narrative = validateNarrative(payload, input); }
         catch (error) {
+          if (attempt === 1 && !appointment && error instanceof Error
+            && error.message === 'AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE') {
+            repairUnsupportedText = true;
+            log({ event: 'calls.agent_a_post_call_narrative.repair_unsupported', call_id: input.call.call_id,
+              provider: 'deepseek-direct', model: AGENT_A_DEEPSEEK_MODEL,
+              canonical_prompt_version: STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION, attempt });
+            continue;
+          }
           if (attempt === 1 && error instanceof Error
             && ['AGENT_A_FOLLOWUP_INCOMPLETE_RECAP', 'AGENT_A_FOLLOWUP_UNSUPPORTED_PACKAGE'].includes(error.message)) continue;
           throw error;

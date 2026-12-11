@@ -1,3 +1,4 @@
+import { claimWhatsAppInboxFixture } from '../helpers/claimed-whatsapp-inbox-job';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { spawnSync } from 'node:child_process';
 import { existsSync,rmSync } from 'node:fs';
@@ -104,6 +105,7 @@ run('direct authorized WhatsApp delivery',()=>{
       const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE payload#>>'{message,from}'=${second.sender}`;
       const job={captureId:capture.id,scope:second.input.scope,expectedRevision:1,kind:'message' as const,token:randomUUID(),attempts:1,decisionId:null};
       pilotInput(second);
+      Object.assign(job, await claimWhatsAppInboxFixture(db, job));
       const blocked=await processCapture(job);expect(blocked).toMatchObject({outcome:'waiting',retryAfterMs:1000});
       release();await firstDelivery;
       expect(await processCapture({...job,attempts:2,decisionId:blocked.decisionId??null})).toMatchObject({outcome:'done'});

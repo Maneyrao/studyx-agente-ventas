@@ -56,6 +56,10 @@ export interface PostCallFollowupDependencies {
 const DEFAULT_LIMIT = 50;
 const DEFAULT_GRACE_SECONDS = 120;
 
+function technicalCode(value: unknown, fallback = 'FOLLOWUP_PROCESSING_FAILED'): string {
+  return typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(value) ? value : fallback;
+}
+
 export async function runPostCallFollowup(
   input: PostCallFollowupInput,
   deps: PostCallFollowupDependencies
@@ -70,6 +74,7 @@ export async function runPostCallFollowup(
   const limit = input.limit ?? DEFAULT_LIMIT;
   const graceSeconds = input.grace_seconds ?? DEFAULT_GRACE_SECONDS;
 
+  log('calls.post_call_followup.started', { trace_id: input.trace_id, call_id: input.call_id ?? null, grace_seconds: graceSeconds });
   if (!input.call_id) await deps.store.expireStaleAcceptedCalls?.({
     timeout_seconds: CALL_START_TIMEOUT_SECONDS,
   });
@@ -79,6 +84,14 @@ export async function runPostCallFollowup(
     grace_seconds: graceSeconds,
     ...(input.call_id ? { call_id: input.call_id } : {}),
   });
+  log('calls.post_call_followup.candidates', {
+    trace_id: input.trace_id, call_id: input.call_id ?? null,
+    grace_seconds: graceSeconds, count: pending.length,
+  });
+  if (pending.length === 0 && input.call_id && deps.store.explainFollowupExclusion) {
+    log('calls.post_call_followup.excluded', { trace_id: input.trace_id, call_id: input.call_id,
+      reason: await deps.store.explainFollowupExclusion(input.call_id, graceSeconds) });
+  }
   const findings: PostCallFollowupResult['findings'] = [];
   let examined = 0;
   let deferred = 0;
@@ -132,6 +145,25 @@ export async function runPostCallFollowup(
         continue;
       }
 
+      // A provider-accepted delivery needs only its missing durable marker.
+      // Reconcile before contact policy or context generation; this branch has
+      // no compositor/sender and cannot restore a revoked permission.
+      const reconciled = await deps.store.reconcileAcceptedFollowup?.(call, input.trace_id);
+      if (reconciled === 'accepted' || reconciled === 'revoked') {
+        findings.push({ call_id: call.call_id, action: reconciled === 'revoked' ? 'revoke_contact' : 'send',
+          reason: reconciled === 'revoked' ? 'DO_NOT_CONTACT' : 'PROVIDER_ACCEPTANCE_RECONCILED' });
+        if (reconciled === 'revoked') revoked++; else sent++;
+        log('calls.post_call_followup.acceptance_reconciled', { call_id: call.call_id,
+          trace_id: input.trace_id, do_not_contact: reconciled === 'revoked', receipt_is_phone_delivery: false });
+        continue;
+      }
+
+      if (revalidated?.inbound_order_ambiguous) {
+        findings.push({ call_id: call.call_id, action: 'skip', reason: 'INBOUND_ORDER_AMBIGUOUS' });
+        skipped += 1;
+        continue;
+      }
+
       if (revalidated?.conversation_resumed) {
         findings.push({ call_id: call.call_id, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
         skipped += 1;
@@ -161,6 +193,7 @@ export async function runPostCallFollowup(
       const verdict = decidePostCallFollowup({
         status: call.status,
         result: call.result,
+        reportedResult: call.reported_result,
         analysisStatus: call.analysis_status,
         paymentVerified,
         doNotContact: call.do_not_contact,
@@ -197,7 +230,12 @@ export async function runPostCallFollowup(
       // any send so concurrent workers and delivery/marker recovery use one text.
       let content = await deps.store.readFollowupNarrative(call);
       let narrativeContext: PostCallNarrativeContext | undefined;
+      let narrativeSchedule = content === null ? call.followup_schedule_version
+        : deps.store.readFollowupNarrativeSchedule ? await deps.store.readFollowupNarrativeSchedule(call) : call.followup_schedule_version;
+      let narrativePayment: boolean | null = content === null ? paymentVerified
+        : deps.store.readFollowupNarrativePayment ? await deps.store.readFollowupNarrativePayment(call) : paymentVerified;
       if (content === null) {
+        log('calls.post_call_followup.composition_started', { trace_id: input.trace_id, call_id: call.call_id });
         narrativeContext = await deps.store.loadNarrativeContext(call);
         const authored = await deps.composeFollowup({
           brief: verdict.brief,
@@ -213,7 +251,10 @@ export async function runPostCallFollowup(
         if (!authored.trim()) throw new Error('AGENT_A_FOLLOWUP_EMPTY_NARRATIVE');
         const authoredEgress = buildPostCallNarrativeEgress(authored, narrativeContext.selected_course);
         if (!verifyAuthorizedEgress({ content: authored, manifest: authoredEgress }).ok) throw new Error('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
-        content = await deps.store.commitFollowupNarrative(call, authored, narrativeContext.selected_course);
+        content = await deps.store.commitFollowupNarrative(call, authored, narrativeContext.selected_course, paymentVerified);
+        narrativePayment = deps.store.readFollowupNarrativePayment ? await deps.store.readFollowupNarrativePayment(call) : paymentVerified;
+        narrativeSchedule = deps.store.readFollowupNarrativeSchedule ? await deps.store.readFollowupNarrativeSchedule(call) : call.followup_schedule_version;
+        log('calls.post_call_followup.narrative_committed', { trace_id: input.trace_id, call_id: call.call_id });
       }
       let course = narrativeContext?.selected_course ?? null;
       if (protectedFactsInContentV1(content).some((fact) => fact.kind === 'offering')) {
@@ -222,22 +263,37 @@ export async function runPostCallFollowup(
       }
       const authorizedEgress = buildPostCallNarrativeEgress(content, course);
       if (!verifyAuthorizedEgress({ content, manifest: authorizedEgress }).ok) throw new Error('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
-      // Revalidate at the actual outbound boundary too. The first check
-      // protects the snapshot, while this one closes the gap introduced by
-      // composition and factual context reads before provider contact.
-      const outboundRevalidated = await deps.store.revalidateFollowup?.({
-        call_id: call.call_id,
-        trace_id: input.trace_id,
-      });
-      if (outboundRevalidated?.do_not_contact) {
-        findings.push({ call_id: call.call_id, action: 'revoke_contact', reason: 'DO_NOT_CONTACT' });
-        revoked += 1;
-        continue;
-      }
-
-      if (outboundRevalidated?.conversation_resumed) {
-        findings.push({ call_id: call.call_id, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
-        skipped += 1;
+      // Financial and routing state can change while the model is composing.
+      // A stale draft remains durable for audit; it is omitted under the same
+      // identity, never silently resent on a later sweep with old payment copy.
+      const currentBoundaryReason = async (): Promise<string | null> => {
+        const current = await deps.store.revalidateFollowup?.({ call_id: call.call_id,
+          trace_id: input.trace_id, expected_channel: call.channel, expected_workspace_id: call.workspace_id!,
+          ...(narrativeSchedule ? { expected_followup_schedule_version: narrativeSchedule } : {}) });
+        if (current?.do_not_contact) return 'DO_NOT_CONTACT';
+        if (await deps.store.hasAcceptedFollowup?.(call)) return null;
+        if (current?.inbound_order_ambiguous) return 'INBOUND_ORDER_AMBIGUOUS';
+        if (current?.conversation_resumed) return 'CONVERSATION_ALREADY_RESUMED';
+        if (current?.route_changed) return 'FOLLOWUP_ROUTE_CHANGED';
+        if (await deps.store.isContactBlocked(call.contact_id, call.channel)) return 'CONTACT_BLOCKED';
+        if (narrativePayment === null) return 'NARRATIVE_PAYMENT_STATE_UNKNOWN';
+        const paidNow = await deps.store.hasVerifiedPayment(call.contact_id, call.workspace_id!, call.call_id, call.provider);
+        if (paidNow !== narrativePayment) return 'PAYMENT_STATE_CHANGED';
+        if (current?.schedule_changed) return 'FOLLOWUP_SCHEDULE_CHANGED';
+        if (call.followup_schedule_version !== undefined && !narrativeSchedule) return 'NARRATIVE_SCHEDULE_STATE_UNKNOWN';
+        return null;
+      };
+      const retainReviewDisposition = async (reason: string) => {
+        if (reason === 'PAYMENT_STATE_CHANGED' || reason === 'NARRATIVE_PAYMENT_STATE_UNKNOWN' || reason === 'FOLLOWUP_SCHEDULE_CHANGED' || reason === 'NARRATIVE_SCHEDULE_STATE_UNKNOWN') {
+          const recorded = await deps.store.recordFollowupReview?.(call, { reason, trace_id: input.trace_id });
+          log('calls.post_call_followup.review_disposition', { trace_id: input.trace_id, call_id: call.call_id, reason, recorded: recorded ?? false });
+        }
+      };
+      let boundaryReason = await currentBoundaryReason();
+      if (boundaryReason) {
+        await retainReviewDisposition(boundaryReason);
+        findings.push({ call_id: call.call_id, action: boundaryReason === 'DO_NOT_CONTACT' ? 'revoke_contact' : 'skip', reason: boundaryReason });
+        if (boundaryReason === 'DO_NOT_CONTACT') revoked++; else skipped++;
         continue;
       }
 
@@ -245,7 +301,7 @@ export async function runPostCallFollowup(
       // again after that work, immediately before the physical provider send.
       // An accepted idempotent replay returns before this hook and can still
       // recover its completion marker after the chat resumes.
-      const sendBoundary: { verdict?: { do_not_contact: boolean; conversation_resumed?: boolean } } = {};
+      log('calls.post_call_followup.outbound_requested', { trace_id: input.trace_id, call_id: call.call_id, idempotency_key: `post-call:${call.call_id}` });
       const delivery = await deps.sendOutbound({
         workspaceId: call.workspace_id,
         contactId: call.contact_id,
@@ -256,27 +312,25 @@ export async function runPostCallFollowup(
         preferredChannel: call.channel,
         purpose: 'conversational',
         beforeSend: async () => {
-          sendBoundary.verdict = await deps.store.revalidateFollowup?.({ call_id: call.call_id, trace_id: input.trace_id });
-          return !sendBoundary.verdict?.do_not_contact && !sendBoundary.verdict?.conversation_resumed;
+          boundaryReason = await currentBoundaryReason();
+          log('calls.post_call_followup.physical_boundary', { trace_id: input.trace_id, call_id: call.call_id, allowed: boundaryReason === null, reason: boundaryReason });
+          return boundaryReason === null;
         },
       });
 
+      log('calls.post_call_followup.outbound_result', { trace_id: input.trace_id, call_id: call.call_id, outcome: delivery.outcome, reason: delivery.reason === null ? null : technicalCode(delivery.reason, 'OUTBOUND_UNCLASSIFIED_FAILURE'), delivery_id: delivery.deliveryId, receipt_is_phone_delivery: false });
       if (delivery.outcome !== 'sent') {
-        if (sendBoundary.verdict?.do_not_contact) {
-          findings.push({ call_id: call.call_id, action: 'revoke_contact', reason: 'DO_NOT_CONTACT' });
-          revoked += 1;
-          continue;
-        }
-        if (sendBoundary.verdict?.conversation_resumed) {
-          findings.push({ call_id: call.call_id, action: 'skip', reason: 'CONVERSATION_ALREADY_RESUMED' });
-          skipped += 1;
+        if (boundaryReason) {
+          await retainReviewDisposition(boundaryReason);
+          findings.push({ call_id: call.call_id, action: boundaryReason === 'DO_NOT_CONTACT' ? 'revoke_contact' : 'skip', reason: boundaryReason });
+          if (boundaryReason === 'DO_NOT_CONTACT') revoked++; else skipped++;
           continue;
         }
         failed += 1;
         findings.push({
           call_id: call.call_id,
           action: 'error',
-          reason: delivery.reason ?? `OUTBOUND_${delivery.outcome.toUpperCase()}`,
+          reason: technicalCode(delivery.reason ?? `OUTBOUND_${delivery.outcome.toUpperCase()}`, 'OUTBOUND_UNCLASSIFIED_FAILURE'),
         });
         continue;
       }
@@ -289,6 +343,7 @@ export async function runPostCallFollowup(
         followup: verdict.brief,
       });
 
+      log('calls.post_call_followup.marker_committed', { trace_id: input.trace_id, call_id: call.call_id });
       findings.push({
         call_id: call.call_id,
         action: 'send',
@@ -297,15 +352,16 @@ export async function runPostCallFollowup(
       sent += 1;
     } catch (error) {
       failed += 1;
-      findings.push({ call_id: call.call_id, action: 'error', reason: String(error) });
+      findings.push({ call_id: call.call_id, action: 'error', reason: technicalCode(error instanceof Error ? error.message : null) });
       log('calls.post_call_followup.failed', {
         trace_id: input.trace_id,
         call_id: call.call_id,
-        error: String(error),
+        error_code: technicalCode(error instanceof Error ? error.message : null),
       });
     }
   }
 
+  for (const finding of findings) log('calls.post_call_followup.finding', { trace_id: input.trace_id, ...finding });
   const result: PostCallFollowupResult = {
     trace_id: input.trace_id,
     examined,
@@ -319,6 +375,7 @@ export async function runPostCallFollowup(
 
   log('calls.post_call_followup.completed', {
     trace_id: input.trace_id,
+    call_id: input.call_id ?? null,
     examined,
     deferred,
     sent,

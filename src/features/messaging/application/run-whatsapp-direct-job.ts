@@ -5,8 +5,9 @@ import { runAgentATurn } from '@/features/orchestration/application/run-agent-a-
 import { observeDirectWhatsApp } from './whatsapp-direct-observability';
 
 export type DirectConfirmedTurn = { decisionId: string; traceId: string; parts: { id: string; attempt: number }[]; callId: string | null };
+export type DirectJobOwnership = boolean | { owned: boolean; reason?: string };
 export interface DirectJobPorts {
-  owns(job: WhatsAppInboxJob): Promise<boolean>;
+  owns(job: WhatsAppInboxJob): Promise<DirectJobOwnership>;
   coalesce(job: WhatsAppInboxJob): Promise<{ batchId: string }>;
   confirmed(job: WhatsAppInboxJob, batchId: string): Promise<DirectConfirmedTurn | null>;
   claim(job: WhatsAppInboxJob, batchId: string, onClaimed: () => Promise<void>): Promise<{ outcome: string; retry_after_ms?: number } | ClaimedTurn>;
@@ -19,6 +20,17 @@ export interface DirectJobPorts {
 
 /** Persisted decisions precede every generation, including a crash before job acknowledgement. */
 export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppInboxProcessors {
+  const ownershipHold = async (job: WhatsAppInboxJob, checkpoint: string): Promise<WhatsAppInboxProcessResult | null> => {
+    const started = performance.now();
+    const proof = await ports.owns(job);
+    if (typeof proof === 'boolean' ? proof : proof.owned) {
+      observeDirectWhatsApp(job, 'inbox_owner', { checkpoint, reason: 'OWNERSHIP_CONFIRMED', durationMs: performance.now() - started });
+      return null;
+    }
+    const reason = typeof proof === 'boolean' ? 'OWNERSHIP_NOT_CONFIRMED' : proof.reason ?? 'OWNERSHIP_NOT_CONFIRMED';
+    observeDirectWhatsApp(job, 'inbox_owner', { reason, checkpoint, durationMs: performance.now() - started, outcome: 'cancelled' });
+    return { outcome: 'held', reason, classification: reason === 'PILOT_SCOPE_DENIED' ? 'quarantined' : 'held' };
+  };
   return {
     async processCapture(job) {
       let stopTyping: (() => void) | undefined;
@@ -27,33 +39,43 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         return ports.deliver(job,confirmed);
       };
       try {
-        if (!await ports.owns(job)) return { outcome: 'held' };
+        const initialHold = await ownershipHold(job, 'before_coalesce');
+        if (initialHold) return initialHold;
         try { stopTyping=await ports.typingCapture?.(job); }
         catch { /* Signalling is independent from capture processing. */ }
+        const coalesceStarted = performance.now();
         const { batchId } = await ports.coalesce(job);
+        observeDirectWhatsApp(job, 'inbox_coalesce', { batchId, durationMs: performance.now() - coalesceStarted });
         const existing = await ports.confirmed(job, batchId);
         if (existing) return await deliver(existing);
-        if (!await ports.owns(job)) return { outcome: 'held' };
+        const claimHold = await ownershipHold(job, 'before_claim');
+        if (claimHold) return claimHold;
+        const claimStarted = performance.now();
         const claimed = await ports.claim(job, batchId, async () => {
           try { if(!stopTyping)stopTyping = await ports.typing?.(job, batchId); }
           catch { /* A typing failure must never cancel a claimed turn. */ }
         });
+        observeDirectWhatsApp(job, 'inbox_claim', { batchId, durationMs: performance.now() - claimStarted, reason: `BATCH_${claimed.outcome.toUpperCase()}` });
         if (claimed.outcome !== 'claimed') {
           // A concurrent owner may have committed between the read and claim.
           const committed = await ports.confirmed(job, batchId);
           if (committed) return await deliver(committed);
           return claimed.outcome === 'waiting' ? { outcome: 'waiting', retryAfterMs: claimed.retry_after_ms ?? 1000 }
-            : claimed.outcome === 'abandoned' || claimed.outcome === 'not_found' ? { outcome: 'held' }
+            : claimed.outcome === 'abandoned' || claimed.outcome === 'not_found' ? { outcome: 'held', reason: claimed.outcome === 'abandoned' ? 'BATCH_ABANDONED' : 'BATCH_NOT_FOUND' }
             : { outcome: 'waiting', retryAfterMs: 1000 };
         }
-        if (!await ports.owns(job)) return { outcome: 'held' };
+        const runHold = await ownershipHold(job, 'before_model');
+        if (runHold) return runHold;
         const committed = await ports.run(job, claimed as ClaimedTurn);
         stopTyping?.();
         stopTyping = undefined;
-        return committed ? await deliver(committed) : { outcome: 'waiting', retryAfterMs: 2000 };
+        return committed ? await deliver(committed) : { outcome: 'waiting', retryAfterMs: 2000, reason: 'TURN_NOT_COMMITTED' };
       } catch (error) {
         if (error instanceof Error && error.message === 'WHATSAPP_DIRECT_CONFIGURATION_PENDING') return { outcome: 'waiting', retryAfterMs: 30_000 };
-        if (error instanceof Error && (error.message === 'WHATSAPP_NEWER_INBOUND' || ('code' in error && error.code === 'WHATSAPP_NEWER_INBOUND'))) return { outcome: 'held' };
+        if (error instanceof Error && (error.message === 'WHATSAPP_NEWER_INBOUND' || ('code' in error && error.code === 'WHATSAPP_NEWER_INBOUND'))) {
+          observeDirectWhatsApp(job, 'inbox_processing', { reason: 'WHATSAPP_NEWER_INBOUND', outcome: 'cancelled' });
+          return { outcome: 'held', reason: 'WHATSAPP_NEWER_INBOUND', classification: 'superseded' };
+        }
         if (error instanceof Error && error.message === 'WHATSAPP_JOB_DEADLINE') return { outcome: 'waiting', retryAfterMs: 1000 };
         throw error;
       } finally { stopTyping?.(); }
@@ -79,15 +101,14 @@ export function directAgentAReadiness(environment: Readonly<Record<string, strin
 }
 
 async function configuredPorts(): Promise<DirectJobPorts> {
-  const [{ sql }, { PostgresWhatsAppRouteStore }, delivery] = await Promise.all([
-    import('@/lib/db/orchestrator'), import('../adapters/postgres-whatsapp-route-store'),
+  const { readDirectWhatsAppJobOwnership } = await import('../adapters/whatsapp-direct-job-ownership');
+  const [{ sql }, delivery] = await Promise.all([
+    import('@/lib/db/orchestrator'),
     import('../adapters/whatsapp-direct-delivery'),
   ]);
-  const routes = new PostgresWhatsAppRouteStore(sql);
   const owns = async (job: WhatsAppInboxJob) => {
-    const route = await routes.resolve(job.scope);
-    if (route?.owner !== 'meta' || route.revision !== job.expectedRevision) return false;
-    if (job.kind !== 'message' || !await isPilotCaptureAllowed(sql,job.scope,job.captureId)) return false;
+    const proof = await readDirectWhatsAppJobOwnership(sql, job);
+    if (!proof.owned) return proof;
     if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') throw new Error('WHATSAPP_DIRECT_CONFIGURATION_PENDING');
     const readiness = directAgentAReadiness();
     if (readiness) {
@@ -214,7 +235,11 @@ async function configuredPorts(): Promise<DirectJobPorts> {
         callId: committed.call_request?.call_id ?? null };
     },
     async deliver(job, turn) {
-      if (!await owns(job)) return { outcome: 'held', decisionId: turn.decisionId };
+      const proof = await owns(job);
+      if (proof !== true) {
+        observeDirectWhatsApp(job, 'inbox_owner', { reason: proof.reason, checkpoint: 'before_delivery', outcome: 'cancelled', decisionId: turn.decisionId });
+        return { outcome: 'held', reason: proof.reason, decisionId: turn.decisionId };
+      }
       try {
         const { scheduleDirectPostTurnMaintenance } = await import('./whatsapp-direct-post-turn');
         await scheduleDirectPostTurnMaintenance(job,turn);

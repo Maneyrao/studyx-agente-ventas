@@ -166,6 +166,17 @@ describe('Agent A Brain V1', () => {
     expect(observed).toContainEqual(expect.objectContaining({ kind: 'model_raw', raw_content: raw }));
     expect(result.proposal.response.messages).toEqual(['Tenés cámara? Contame qué buscás.']);
   });
+  it.each(['incluido lo de Excel Integral', 'Excel Integral incluido sin costo'])(
+    'keeps forbidden-promise protection during a call request with a paid role: %s', content => {
+      const current = context();
+      current.catalog.available_offerings.push({ code: 'excel-integral', display_name: 'Excel Integral', fact_id: 'excel', area_code: 'tech' });
+      const value = parseAgentATurnProposalV1(proposal({ move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: [content], call_offer: null }, proposed_action: { type: 'none' },
+        course_mentions: [{ offering_code: 'excel-integral', role: 'paid' }] }), current);
+      const rejection = validateAgentATurnProposalV1({ proposal: value, context: current, planned_fact_ids: [],
+        rejection_id: '00000000-0000-4000-8000-000000000001' });
+      expect(rejection?.rejections).toContainEqual({ code: 'FACT_VALUE_MISMATCH', subject: 'forbidden_promise' });
+    });
   it('rejects a pending gift during rollback while allowing the delivered gift', () => {
     const current=context();
     current.catalog.available_offerings=[
@@ -3008,6 +3019,7 @@ describe.runIf(process.env.STUDYX_RUN_CALL_OFFER_EVAL === '1')('Emma ante dudas'
   const trust = ['Me interesa Fotografía Profesional', 'Te envié el programa de Fotografía Profesional.', 'estoy con muchas dudas', 'Es por el tiempo o el precio?'];
   it.each([
     { name: 'segunda sin interés identificado', opening: 2, history: ['Hola', 'Hola, soy Emma, asesora de Studyx. Qué te gustaría aprender?'], batch: ['Todavía no sé, qué opciones hay?'], preference: 'unknown', count: 0, offer: false },
+    { name: 'precio en segunda respuesta', opening: 2, history: ['Me interesa Fotografía Profesional', 'Qué te gustaría aprender a fotografiar?'], batch: ['Cuánto cuesta al mes?'], preference: 'unknown', count: 0, offer: false },
     { name: 'segunda respuesta', opening: 2, history: ['Hola, me interesa Fotografía Profesional', 'Qué te gustaría aprender a fotografiar?'], batch: ['Quiero sacar mejores fotos de mis productos para vender online'], preference: 'unknown', count: 0, offer: true },
     { name: 'tercera respuesta', opening: 3, history: ['Hola', 'Hola, soy Emma, asesora de Studyx. Qué te interesa aprender?', 'Algo creativo', 'Te interesa más la fotografía o el diseño?'], batch: ['Fotografía Profesional, para trabajar en eventos'], preference: 'unknown', count: 0, offer: true },
     { name: 'confianza', history: trust, batch: ['todo', 'tengo miedo que sea una estafa'], preference: 'unknown', count: 0, offer: true },
@@ -3062,8 +3074,8 @@ describe.runIf(process.env.STUDYX_RUN_CALL_OFFER_EVAL === '1')('Emma ante dudas'
       expect(proposal.proposed_action.type).toBe('none');
     }
     if ('opening' in scenario) console.info(proposal.response);
-    if (offer) expect(solicitsACallV1(proposal.response.call_offer!, true)).toBe(true);
     expect(Boolean(proposal.response.call_offer)).toBe(offer);
+    if (offer) expect(solicitsACallV1(proposal.response.call_offer!, true)).toBe(true);
     expect(proposal.response.messages.some(message => solicitsACallV1(message))).toBe(false);
     expect(proposal.proposed_action.type).not.toBe('request_call_now');
   }, 30000);

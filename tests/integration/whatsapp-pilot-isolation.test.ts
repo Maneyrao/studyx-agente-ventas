@@ -69,7 +69,7 @@ run('durable exact participant pilot isolation', () => {
     vi.stubEnv('STUDYX_WHATSAPP_PILOT_SCOPE_JSON', '{}'); expect(await jobs.nextDueInMs()).toBeNull(); configure();
     expect(await jobs.claim('new', 1000)).toBeNull(); expect(await isPilotCaptureAllowed(db, scope, id)).toBe(false);
     const generate = vi.fn(); const ports = { owns: () => isPilotCaptureAllowed(db, scope, id), coalesce: generate, confirmed: generate, claim: generate, run: generate, deliver: generate, receipt: generate };
-    expect(await createDirectWhatsAppProcessors(ports).processCapture(job)).toEqual({ outcome: 'held' }); expect(generate).not.toHaveBeenCalled();
+    expect(await createDirectWhatsAppProcessors(ports).processCapture(job)).toMatchObject({ outcome: 'held', reason: 'OWNERSHIP_NOT_CONFIRMED' }); expect(generate).not.toHaveBeenCalled();
     const [row] = await db`SELECT attempts,state FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id=${id}::uuid`;
     expect(row.attempts).toBe(1); expect(row.state).toBe('held');
   }));

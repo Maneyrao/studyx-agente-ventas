@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v224' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v226' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -225,12 +225,13 @@ function mandatoryRepairDirectiveV1(context: AgentAContextV1): string {
     reason.subject === 'request_call_now'
       || (reason.subject.startsWith('call') && reason.code !== 'CALL_OFFER_MESSAGE_BOUNDARY_INVALID')
   ));
-  const callRepair = repairsCallOfferBoundary ? `
-For a duplicated call invitation, preserve the authorized invitation. Keep it only in response.call_offer and remove the duplicate invitation from response.messages. Use proposed_action=none. Do not ask for contact data until the customer accepts, and do not claim that a call was placed.`
-    : repairsCallDispatch ? `
-No call was reserved by this rejected action. For a still pending request, retain move=request_call and use proposed_action=none. Never promise a call, imply a callback is queued, or repeat a confirmation already given. If the customer already confirmed and nothing is missing, explain the call could not be started and continue helping in chat without guessing the cause.
-Ask only for missing normal call data among nombre, apellido and correo. The WhatsApp chat number is the default phone-line destination: never ask for telefono unless the customer explicitly supplied a different number and that alternate number itself needs correction. If correo is known but call_contact_requirements says written_whatsapp_confirmation_required, ask only that they type it in this chat. Keep the customer's intent and write the request naturally in the canonical voice.
-Do not claim the call was placed.` : '';
+  const callRepair = repairsCallOfferBoundary || repairsCallDispatch ? `
+Repair only the invalid call wording or field, preserving the customer's recognized request_call interpretation for this turn. A rejected proposal is not evidence that the customer did not ask to be called.
+For a still pending request, retain move=request_call and use proposed_action=none unless independently authorized below. For a requested or accepted call, this is operational coordination, not a proactive invitation: use response.messages with response.call_offer=null. Ask only for missing normal call data among nombre, apellido and correo. Follow capabilities.call_execution.next_step and call_contact_requirements from the actual context. Ask together only for genuinely missing call fields; never ask to confirm a phone or known contact summary merely to repair a sentence. The WhatsApp chat number is the default phone-line destination; request telefono only when an explicitly chosen alternate number itself needs correction. If written_whatsapp_confirmation_required applies, ask only for the written email.
+When data are complete and availability is still missing, ask once whether the customer can attend now in response.messages; do not merely say that confirmation is missing. The interpretation never authorizes execution: keep proposed_action=none unless the current authorized alternatives and fresh availability evidence independently permit request_call_now. Never inherit an action, consent, destination or immediate availability from a rejected candidate.
+If a call is already pending or active, follow its actual status without requesting another, saying it rang, connected or failed, or waiting for the customer to phone you. Emma's team calls the customer. Honor withdrawal, chat preference and call_consent_revoked.
+Only for a duplicated proactive call invitation (the customer has not requested or accepted a call), preserve the authorized invitation. Keep it only in response.call_offer and remove the duplicate invitation from response.messages. Use proposed_action=none. Do not ask for contact data until the customer accepts, and do not claim that a call was placed.
+No call was reserved by this rejected action. Do not claim the call was placed or invent a provider cause.` : '';
   const repairsOffering = rejection.rejections.some(reason => (
     reason.subject === 'offering_not_canonical'
     || reason.code === 'COURSE_NOT_RESOLVED'
@@ -265,6 +266,7 @@ The proposed bonus effect was not executed (${rejectedBonusEffects.join(', ')}).
 Use proposed_action=none for bonus effects; do not offer, hint at or present that gift as granted in this reply. Keep the course in focus, the customer's question and the commercial intent of your reply, and continue naturally from there; never invent objections or completed steps. Keep delivered_bonus_offerings and existing obligations in durable state; pending additions remain pending.`
     : repairsBonusPromise ? `
 For ladder_step_pending or forbidden_promise, remove the unauthorized promise completely.
+An ambiguous inclusion claim next to a course name (such as "incluido lo de Excel Integral") is treated as an unauthorized benefit; no gift is authorized by that wording, a request_call move or a paid role. Repair that assertion without erasing the recognized customer request_call or restarting contact collection. Keep coordination in messages with call_offer=null and follow the actual missing data or availability checkpoint.
 Do not mention, suggest or imply any bonus in this rewrite, including a generic, conditional, questioned or hinted gift. Delete every customer-visible sentence that does so. Phrases such as "puedo buscarte otra promoción", "puedo sumarte otro curso" or an unnamed future benefit are still promises and must be removed. Do not anticipate a gift or invent a quantity. This repair boundary takes precedence over the course_bonus effect contract, including previously delivered bonuses.
 Use proposed_action=none for bonus effects; do not offer, accept or request review of a bonus in this rewrite. Keep delivered_bonus_offerings and existing obligations in durable state without mentioning them; never delete them. Pending additions remain pending and unconfirmed.
 Continue naturally with the paid course under canonical_sales_behavior; never invent objections or completed steps.
@@ -396,6 +398,26 @@ Return chat_followup=null unless performing exactly one of these effects with pr
 Never report a booking outside those effects, never call because of an agreement to chat, and never leave the topic implicit if known. Compose your own brief acknowledgment.
 If a rejection lists chat_followup_not_confirmed, do not repeat the failed effect or say it was booked. Continue naturally without it, or ask only what is unclear.
 </chat_followup_contract>`;
+}
+
+function currentCallReminder(context: AgentAContextV1): string {
+  if (context.commercial_state.active_call || context.turn_rejection) return '';
+  const availability = context.capabilities.call_execution?.next_step === 'interpret_immediate'
+    ? 'Solo si pide una llamada sin definir cuándo y sin rechazar el momento actual, pregunta directamente en messages si puede atender ahora, con signo de pregunta. No anuncies que vas a llamar, no enumeres sus datos y deja call_offer en null. Si propone otro horario o dice que ahora no, respétalo sin preguntar por disponibilidad inmediata. Si la pide para ahora, sigue el contrato de ejecución sin volver a preguntar. Con request_call_now avisa brevemente que vas a llamar ahora, sin dejarlo para cuando quiera ni afirmar que ya conectó.'
+    : '';
+  return [availability, invitationOpportunity(context)].filter(Boolean).join('\n');
+}
+
+function invitationOpportunity(context: AgentAContextV1): string {
+  if (!context.capabilities.may_offer_call || context.commercial_state.call_offer_count >= 2
+    || context.commercial_state.call_preference !== 'unknown') return '';
+  if (!context.continuity?.opening_reply || context.commercial_state.call_offer_count > 0) {
+    if (!context.catalog.selected_offering) return '';
+    return 'Interpreta la duda en contexto. Una respuesta breve de indecisión después de resolver una objeción de tiempo, precio o confianza sigue siendo una duda persistente aunque no repita la objeción. En ese caso, responde con empatía en messages y propone hablar por teléfono sobre esa preocupación únicamente en response.call_offer. Para una segunda invitación hace falta un motivo nuevo. Omite la oferta ante una consulta puntual, preferencia por chat, rechazo, pedido de llamada, negociación de bonos o compra en curso.';
+  }
+  return `<opening_call_opportunity>
+On this opening turn, if the customer has identified a course, area or goal, answer their question first and put a single relevant invitation in response.call_offer. Use it instead of another discovery question. Leave it null if their interest is unclear, they ask about price, want chat, decline, already request a call, or are negotiating a bonus or checking out. An invitation never authorizes dialing.
+</opening_call_opportunity>`;
 }
 
 function currentCallEffectContractV1(context: AgentAContextV1): string {
@@ -580,6 +602,7 @@ ${currentPaymentRequirementsContractV1(context)}
 
 ${EXECUTION_CONSISTENCY_CHECK}
 
+${currentCallReminder(context)}
 ${commercialTurnPlanContextV1(context)}<canonical_sales_behavior version="${STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION}">
 ${canonicalPrompt}</canonical_sales_behavior>
 

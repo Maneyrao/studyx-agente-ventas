@@ -79,6 +79,8 @@ function brief(
 export function decidePostCallFollowup(input: {
   readonly status: CallStatus;
   readonly result: CallResult | null;
+  /** Provider report, separate from verified operational effects. */
+  readonly reportedResult?: CallResult | null;
   readonly analysisStatus: 'pending' | 'completed' | 'failed';
   readonly paymentVerified: boolean;
   readonly doNotContact?: boolean;
@@ -89,8 +91,14 @@ export function decidePostCallFollowup(input: {
     endReason = null,
   } = input;
 
-  if (doNotContact) return { action: 'revoke_contact', reason: 'DO_NOT_CONTACT' };
+  if (doNotContact || result === 'no_contactar' || input.reportedResult === 'no_contactar') return { action: 'revoke_contact', reason: 'DO_NOT_CONTACT' };
   if (status === 'cancelled') return { action: 'skip', reason: 'CALL_CANCELLED' };
+
+  if (paymentVerified && ['completed', 'failed', 'no_answer', 'timed_out'].includes(status)) return {
+    action: 'send',
+    brief: brief('payment_verified', 'confirm_verified_sale', 'verified', ['await_team_access']),
+    reason: (result ?? input.reportedResult) === 'venta_confirmada' ? 'SALE_CONFIRMED_PAYMENT_VERIFIED' : 'PAYMENT_VERIFIED',
+  };
 
   if (status === 'no_answer') {
     return {
@@ -118,7 +126,7 @@ export function decidePostCallFollowup(input: {
 
   if (status !== 'completed') return { action: 'skip', reason: 'CALL_NOT_TERMINAL' };
 
-  if (analysisStatus !== 'completed' || result === null) {
+  if (analysisStatus !== 'completed') {
     if (endReason === 'user_hangup') {
       return {
         action: 'send',
@@ -133,7 +141,15 @@ export function decidePostCallFollowup(input: {
     };
   }
 
-  switch (result) {
+  // A provider report is not a receipt for a link or an appointment. Only a
+  // reported sale selects the explicitly unverified payment path; all other
+  // cleared commercial effects stay neutral until their real receipt exists.
+  const reportedResult = result ?? (input.reportedResult === 'venta_confirmada' ? 'venta_confirmada' : null);
+  switch (reportedResult) {
+    case null:
+      return { action: 'send',
+        brief: brief('neutral_after_call', 'continue_chat', 'not_applicable', ['continue_chat']),
+        reason: 'ANALYSIS_RECEIVED_WITHOUT_VERIFIED_RESULT' };
     case 'venta_confirmada':
       return paymentVerified
         ? {
@@ -164,8 +180,6 @@ export function decidePostCallFollowup(input: {
         brief: brief('not_interested', 'close_respectfully', 'not_applicable', ['close_conversation']),
         reason: 'NOT_INTERESTED',
       };
-    case 'no_contactar':
-      return { action: 'revoke_contact', reason: 'DO_NOT_CONTACT' };
     case 'derivado_humano':
       return {
         action: 'send',
@@ -190,7 +204,7 @@ export function decidePostCallFollowup(input: {
       return {
         action: 'send',
         brief: brief('neutral_after_call', 'close_respectfully', 'not_applicable', ['continue_chat', 'close_conversation']),
-        reason: `NEUTRAL_${result.toUpperCase()}`,
+        reason: `NEUTRAL_${reportedResult.toUpperCase()}`,
       };
   }
 }

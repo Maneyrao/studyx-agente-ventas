@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
@@ -29,7 +30,7 @@ describe('Agent A canonical sales prompt authority', () => {
     expect(`## Anexo técnico\n${annex}`).toBe(TECHNICAL_ANNEX);
   });
 
-  it('keeps both generated modules byte-identical to the canonical source at v131', () => {
+  it('keeps both generated modules byte-identical to the canonical source at v132', () => {
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
     const generated = GENERATED_PATHS.map((path) => readFileSync(path, 'utf8'));
 
@@ -38,7 +39,7 @@ describe('Agent A canonical sales prompt authority', () => {
       `export const STUDYX_AGENT_A_CANONICAL_PROMPT = ${JSON.stringify(prompt)} as const;`,
     );
     expect(generated[0]).toContain(
-      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v131' as const;",
+      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v132' as const;",
     );
   });
 
@@ -53,14 +54,35 @@ describe('Agent A canonical sales prompt authority', () => {
   });
 });
 
-describe('Agent A canonical prompt v131 (Gabi manual integration)', () => {
+describe('Agent A canonical prompt v132 (Nov 30 and Dec 1 voice with current calls)', () => {
   const prompt = readFileSync(PROMPT_PATH, 'utf8');
   const authority = readFileSync(AUTHORITY_PATH, 'utf8');
 
+  it('preserves the v123 sales text from Nov 30 and Dec 1 with only the greeting clarification', () => {
+    // Both a74ebe7 and 624c419 contain the same text before the call rules.
+    const sales = prompt.split('## Llamadas')[0]!.replace(
+      ' Si sólo saluda, devuelve el saludo con sencillez. Evita anunciar tus ganas de ayudar o repetir fórmulas de entusiasmo.',
+      '',
+    );
+    expect(createHash('sha256').update(sales).digest('hex')).toBe(
+      '5cbaad61c3e1a6b2ea68c5d009ff964f6fd3615ca3655baece162a8c9486e3e5',
+    );
+  });
+
+  it('keeps the Nov 30 and Dec 1 voice and distinguishes invitations from a requested call', () => {
+    expect(authority).toContain('Escribe como en WhatsApp, no como folleto');
+    expect(authority).toContain('Evita anunciar tus ganas de ayudar');
+    expect(authority).not.toContain('Usa reacciones espontáneas cuando te nazcan');
+    expect(authority).toContain('`continuity.opening_reply` es 2 o 3');
+    expect(authority).toContain('Dudas persistentes');
+    expect(authority).toContain('haz la pregunta directamente en `response.messages` y deja `response.call_offer` en null');
+    expect(authority).toContain('«llámame ahora» autoriza `request_call_now`');
+  });
+
   it('keeps advice focused while preserving requested details and next steps', () => {
-    expect(prompt).toContain('una idea principal por turno');
-    expect(prompt).toContain('el motivo que mejor conecte el curso con lo que te contó el cliente');
-    expect(prompt).toContain('Responde todas sus preguntas y conserva las condiciones y los pasos necesarios');
+    expect(prompt).toContain('una idea por mensaje');
+    expect(prompt).toContain('lo que te contó → lo que necesita → hecho verificado del curso');
+    expect(prompt).toContain('conserva los hechos, diferencias, condiciones y próximos pasos necesarios');
   });
 
   it('mentions no 699, no scholarship and no inverted marks outside the rule that forbids them', () => {
@@ -110,7 +132,7 @@ describe('Agent A canonical prompt v131 (Gabi manual integration)', () => {
     // a classes question ended "te paso el formulario de inscripción?" right after an enrollment ask;
     // the testimonial said "tenemos egresadas que hoy cobran por sus servicios de belleza".
     expect(prompt).not.toContain('Cada respuesta tuya debe terminar con un avance');
-    for (const phrase of ['Pide la inscripción o la elección de un plan sólo ante una señal real de compra', 'nunca pidas la inscripción en dos turnos seguidos',
+    for (const phrase of ['sólo va ante una señal real', 'nunca pidas la inscripción en dos turnos seguidos',
       'no vuelvas a empujar la inscripción ni repitas el paquete', 'no es una señal',
       'nunca «cómo te acomoda pagarlo?»', 'nunca «tenemos egresadas/alumnas que…» genérico']) expect(prompt).toContain(phrase);
   });
@@ -141,16 +163,16 @@ describe('Agent A canonical prompt v131 (Gabi manual integration)', () => {
 
   it('pins the canonical source in the generator', () => {
     const generator = readFileSync('scripts/generate-agent-a-prompt-module.mjs', 'utf8');
-    expect(generator).toContain('studyx-agent-a-canonical-v131');
+    expect(generator).toContain('studyx-agent-a-canonical-v132');
     expect(generator).toContain(`lineCount !== ${prompt.match(/\n/gu)!.length}`);
   });
 
   it('finishes with one compact natural-sales consistency check', () => {
     for (const phrase of [
-      'no repitas inmediatamente la pregunta',
-      'no descargues un catálogo plano',
+      'no reformules esa misma elección',
+      'no descargues una lista plana',
       'un cierre de prueba suave',
-      'No desplaces una consulta, una objeción ni un paso operativo',
+      'no desplaces una consulta, una objeción ni un paso operativo',
     ]) expect(authority).toContain(phrase);
     expect(authority).toContain('## Comprobación final antes de responder');
   });

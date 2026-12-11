@@ -1,3 +1,4 @@
+import { bindCustomerCallInterpretationV1 } from './customer-call-interpretation'
 import type { ModelObservation } from '../observability/turn-evidence'
 import { isTurnEvidencePersistenceError } from '../observability/turn-evidence'
 import type { TurnRejectionV1 } from '../../schemas/turn-rejection'
@@ -526,7 +527,7 @@ export async function resolveAgentAPlannerlessProposalV2<
   const rejection = prepared.rejection
   const initial = prepared.effective
   const originalRejection = prepared.originalRejection ?? rejection
-  if (originalRejection) input.observe?.({ kind: 'proposal_rejected', rejection: originalRejection })
+  if (originalRejection) input.observe?.({ kind: 'proposal_rejected', boundary: 'initial', rejection: originalRejection })
   if (rejection === null) {
     const advisoryActionRejection = input.semantic_rejections === 'advisory'
       ? actionRejectionV1(initial.proposal, originalRejection, input.context)
@@ -624,13 +625,22 @@ export async function resolveAgentAPlannerlessProposalV2<
     if (salvaged) return salvaged
     throw plannerlessRejectionError(rejection)
   }
+  let candidateReturned = false
+  let repairErrorCode: string | null = null
   try {
-    const candidate = await input.repair(rejection)
+    const rawCandidate = await input.repair(rejection)
+    candidateReturned = true
+    const boundCandidate = AgentATurnProposalV1Schema.safeParse(input.initial.proposal).success
+      && AgentATurnProposalV1Schema.safeParse(rawCandidate.proposal).success
+      ? { ...rawCandidate, proposal: bindCustomerCallInterpretationV1(input.initial.proposal.move, rawCandidate.proposal, input.context) }
+      : rawCandidate
+    const candidate = boundCandidate.proposal === rawCandidate.proposal ? rawCandidate : boundCandidate
     if (candidate.proposal.repair_of?.rejection_id !== rejection.rejection_id) {
       terminalRejection = {
         ...rejection,
         rejections: [{ code: 'PROPOSAL_SCHEMA_INVALID', subject: 'repair_of.rejection_id' }],
       }
+      input.observe?.({ kind: 'proposal_rejected', boundary: 'repair_candidate', rejection: terminalRejection })
     } else {
       const repaired = preparePlannerlessProposal({
         initial: candidate, context: input.context, authorized_fact_ids: factIds,
@@ -662,11 +672,17 @@ export async function resolveAgentAPlannerlessProposalV2<
       }
       terminalRejection = repaired.rejection
       lastRepaired = repaired.effective
-      input.observe?.({ kind: 'proposal_rejected', rejection: terminalRejection })
+      input.observe?.({ kind: 'proposal_rejected', boundary: 'repair_candidate', rejection: terminalRejection })
     }
   } catch (error) {
     if (!(error instanceof Error)) throw error
     if (isTurnEvidencePersistenceError(error)) throw error
+    // Never persist an exception message: it may contain provider payloads or
+    // contact text. Only bounded internal codes distinguish failed recovery.
+    repairErrorCode = error instanceof AgentABrainError && /^BRAIN_[A-Z0-9_]{1,70}$/u.test(error.code)
+      ? error.code
+      : error.message.startsWith('PLANNERLESS_PROPOSAL_REJECTED:')
+        ? 'PLANNERLESS_PROPOSAL_REJECTED' : 'REPAIR_FAILED'
     // A transport error never opens a second rewrite or authorizes a draft.
     // Retain the last structured validation result, not any customer text.
     if (error instanceof AgentABrainError && error.code === 'BRAIN_INVALID_SCHEMA') {
@@ -701,7 +717,11 @@ export async function resolveAgentAPlannerlessProposalV2<
   const salvaged = salvageable(terminalRejection)
     ? salvage([...(lastRepaired ? [lastRepaired] : []), ...(salvageable(rejection) ? [initial] : [])]) : null
   if (salvaged) return salvaged
-  input.observe?.({ kind: 'proposal_rejected', rejection: terminalRejection })
+  input.observe?.({ kind: 'proposal_recovery_exhausted', boundary: 'recovery_exhausted',
+    candidate_returned: candidateReturned,
+    repair_failed_before_candidate: !candidateReturned && repairErrorCode !== null,
+    ...(repairErrorCode !== null ? { error_code: repairErrorCode } : {}),
+    rejection: terminalRejection })
   throw plannerlessRejectionError(terminalRejection)
 }
 

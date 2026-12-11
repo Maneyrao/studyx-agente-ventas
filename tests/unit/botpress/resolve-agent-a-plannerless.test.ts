@@ -1,3 +1,4 @@
+import type { ModelObservation } from '../../../botpress-agent/src/lib/observability/turn-evidence';
 import * as brainValidation from '../../../botpress-agent/src/lib/conversation/agent-a-brain';
 import { STUDYX_GENERAL_FACTS_V1 } from '@/shared/catalog/studyx-general-facts';
 import { describe, expect, it, vi } from 'vitest';
@@ -80,6 +81,59 @@ function generated(value: AgentATurnProposalV1) {
 }
 
 describe('resolveAgentAPlannerlessProposalV2', () => {
+  it.each(['invalid_candidate', 'transport_error', 'parser_error', 'wrong_repair_id'] as const)(
+    'distinguishes repair exhaustion from an observed candidate rejection: %s', async variant => {
+      const ctx = context();
+      const events: ModelObservation[] = [];
+      await expect(resolveAgentAPlannerlessProposalV2({ initial: generated(proposal({
+        response: { messages: ['Te llamo ahora. Coordinamos una llamada?'], call_offer: 'Coordinamos una llamada?' },
+      })), context: ctx, repair_enabled: true, observe: event => events.push(event),
+        rejection_id: '00000000-0000-4000-8000-000000000001', repair: async rejection => {
+          if (variant === 'transport_error') throw new Error('private-customer@example.test +15125550199');
+          if (variant === 'parser_error') throw new AgentABrainError('BRAIN_INVALID_SCHEMA', null, 'response.messages:invalid_union');
+          return generated(proposal({ response: { messages: [], call_offer: null },
+            repair_of: { rejection_id: variant === 'wrong_repair_id'
+              ? '00000000-0000-4000-8000-000000000099' : rejection.rejection_id, attempt: 1 } }));
+        },
+      })).rejects.toThrow('PLANNERLESS_PROPOSAL_REJECTED');
+      const rejected = events.filter(event => event.kind === 'proposal_rejected');
+      expect(rejected[0]).toMatchObject({ boundary: 'initial' });
+      const returned = variant === 'invalid_candidate' || variant === 'wrong_repair_id';
+      expect(rejected).toHaveLength(returned ? 2 : 1);
+      if (returned) expect(rejected[1]).toMatchObject({ boundary: 'repair_candidate' });
+      if (variant === 'wrong_repair_id') expect(rejected[1]!.rejection).toMatchObject({
+        rejections: [{ code: 'PROPOSAL_SCHEMA_INVALID', subject: 'repair_of.rejection_id' }],
+      });
+      const exhausted = events.filter(event => event.kind === 'proposal_recovery_exhausted');
+      expect(exhausted).toHaveLength(1);
+      expect(exhausted[0]).toMatchObject({ boundary: 'recovery_exhausted', candidate_returned: returned,
+        repair_failed_before_candidate: !returned });
+      if (variant === 'transport_error') expect(exhausted[0]!.error_code).toBe('REPAIR_FAILED');
+      if (variant === 'parser_error') expect(exhausted[0]!.error_code).toBe('BRAIN_INVALID_SCHEMA');
+      if (returned) expect(exhausted[0]).not.toHaveProperty('error_code');
+      expect(JSON.stringify(events)).not.toContain('private-customer');
+      expect(JSON.stringify(events)).not.toContain('+15125550199');
+    });
+
+  it('keeps the same-turn structured call reading through a factual repair without inheriting the action', async () => {
+    const ctx = context();
+    ctx.turn.batch_messages = [{ id: 'm1', text: 'hay alguien que me peuda llamar?' }];
+    ctx.commercial_state.call_preference = 'unknown';
+    ctx.commercial_state.call_offer_status = 'not_offered';
+    ctx.capabilities.may_request_call_now = false;
+    const initial = proposal({ move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+      response: { messages: ['Te llamo ahora. Coordinamos una llamada?'], call_offer: 'Coordinamos una llamada?' } });
+    const result = await resolveAgentAPlannerlessProposalV2({ initial: generated(initial), context: ctx,
+      repair_enabled: true, rejection_id: '00000000-0000-4000-8000-000000000001', repair: async rejection => generated(proposal({
+        move: { schema_version: 1, move: 'provide_contact_details', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: ['Puedes atender ahora?'], call_offer: null },
+        repair_of: { rejection_id: rejection.rejection_id, attempt: 1 },
+      })) });
+    expect([result.effective.proposal.move.move, ...result.effective.proposal.move.secondary_moves]).toContain('request_call');
+    expect(result.effective.proposal.proposed_action).toEqual({ type: 'none' });
+    expect(result.effective.proposal.response.call_offer).toBeNull();
+  });
+
   it.each([
     'Perfecto, entonces el teléfono queda como 1169004497.',
     'Con el correo ya tengo todo para la llamada.',

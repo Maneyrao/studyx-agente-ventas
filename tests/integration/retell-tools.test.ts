@@ -1043,6 +1043,38 @@ run('Retell P0 tools with PostgreSQL', () => {
     `).resolves.toEqual([{ result: 'no_interesado' }]);
   });
 
+  it.each([true, false])('deduplicates a voicemail note without replacing a complete result (partial first: %s)', async partialFirst => {
+    const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
+    const note = { resultado: 'buzon_de_voz', resumen: 'Casilla.', compromiso_pendiente: 'Sin compromiso' };
+    const full = { resultado: 'no_interesado', resumen: 'No desea continuar.' };
+    for (const args of partialFirst ? [note, note, full] : [full, note, note]) {
+      const result = await callTool(ids, 'registrar_resultado', args);
+      expect(result.body).toMatchObject({ ok: true, recorded: true });
+    }
+    const [row] = await db!`SELECT cs.result, count(e.id)::int AS total FROM call_sessions cs
+      JOIN call_events e ON e.call_id=cs.id AND e.event_type='analyzed'
+      WHERE cs.id=${ids.callId}::uuid GROUP BY cs.result`;
+    expect(row).toEqual({ result: 'no_interesado', total: 2 });
+  });
+
+  it('keeps the authoritative webhook when a provisional note arrives concurrently', async () => {
+    const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
+    const [toolDb, hookDb] = openIndependentLocalTestDatabases(2);
+    try {
+      const [tool] = await Promise.all([
+        callTool(ids, 'registrar_resultado', {
+          resultado: 'buzon_de_voz', resumen: 'Casilla.', compromiso_pendiente: 'Ninguno',
+        }, toolDb),
+        recordCallEvent(lifecycleAnalysis(ids, 'no_interesado'), { store: new PostgresCallStore(hookDb) }),
+      ]);
+      expect(tool.body).toMatchObject({ ok: true, recorded: true });
+      const [row] = await db!`SELECT result FROM call_sessions WHERE id=${ids.callId}::uuid`;
+      expect(row.result).toBe('no_interesado');
+    } finally {
+      await Promise.all([toolDb.end(), hookDb.end()]);
+    }
+  });
+
   it('does not grant first-writer-wins to an analyzed event with only the canonical prefix', async () => {
     const ids = await fixture({ name: 'Ana López', email: 'ana@example.test' });
     const first = lifecycleAnalysis(ids, 'no_interesado');

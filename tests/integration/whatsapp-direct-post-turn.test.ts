@@ -1,3 +1,4 @@
+import { claimWhatsAppInboxFixture } from '../helpers/claimed-whatsapp-inbox-job';
 import { recoverWhatsAppLead } from '@/features/messaging/application/recover-whatsapp-lead';
 import { randomInt,randomUUID } from 'node:crypto';
 import { afterAll,afterEach,describe,expect,it,vi } from 'vitest';
@@ -47,6 +48,7 @@ async function fixture(burst=false){
     decision:{schema_version:3,intent:'commercial',kind:'reply',response:'Podemos verlo por aquí.',response_type:'commercial_reply',business_action:null,memory_candidates:[],missing_information:[],next_state:'completed',reason_code:'INFORMATION',confidence:1,retrieval_used:null},model:{provider:'deepseek-direct',model:'fixture',prompt_version:'fixture'}});
   const queueScope:PostTurnMaintenanceScope={workspace_id:scope.workspaceId,contact_id:String(contact.contact_id),batch_id:source.batchId,decision_id:committed.decision_id,created_after:enabledAt};
   const job={scope,expectedRevision:1,captureId:source.captureId,kind:'message' as const,token:randomUUID(),attempts:1,decisionId:null};
+  Object.assign(job, await claimWhatsAppInboxFixture(db!, job));
   return {scope,queueScope,job,source,traceId,committed,capture,contactId:String(contact.contact_id),sender};
 }
 run('direct post-turn scoped maintenance and attribution',()=>{

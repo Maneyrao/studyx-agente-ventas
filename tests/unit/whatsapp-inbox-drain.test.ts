@@ -25,4 +25,13 @@ describe('direct inbox drain', () => {
     expect(jobs.retry).toHaveBeenCalledWith(expect.objectContaining({...job,resultReason:'WHATSAPP_PROCESSING_FAILED'}));
     expect(jobs.finish).not.toHaveBeenCalled();
   });
+  it('persists a superseded reason and counts rejected settlement without completing stale work', async () => {
+    const jobs = { claim: vi.fn().mockResolvedValueOnce(job).mockResolvedValue(null), finish: vi.fn(), retry: vi.fn().mockResolvedValue(false), nextDueInMs: vi.fn().mockResolvedValue(null) };
+    const result = await drainWhatsAppInbox({ enabled: true, jobs, processCapture: vi.fn().mockResolvedValue({
+      outcome: 'held', reason: 'WHATSAPP_NEWER_INBOUND', classification: 'superseded' }), processStatus: vi.fn(), deadlineMs: 1000 });
+    expect(result).toMatchObject({ stale: 1, completed: 0 });
+    expect(jobs.retry).toHaveBeenCalledWith(expect.objectContaining({ resultReason: 'WHATSAPP_NEWER_INBOUND', resultKind: 'superseded' }), 0, true);
+    expect(jobs.finish).not.toHaveBeenCalled();
+  });
+
 });

@@ -17,6 +17,7 @@ import type { CallStatus } from '../domain/call-state';
 
 export type PersistedLifecycleEvent = {
   readonly callId: string;
+  readonly eventId: string;
   readonly eventType: 'started' | 'ended' | 'analyzed';
   readonly callStatus: CallStatus;
   readonly analysisReady: boolean;
@@ -136,14 +137,16 @@ async function persistLifecycleEvent(
     if (event.event_type === 'requested') {
       throw new Error('RETELL_LIFECYCLE_REQUESTED_EVENT_INVALID');
     }
+    logger.info({ event: 'retell.lifecycle.received', call_id: correlation.callId, event_type: event.event_type, event_id: event.event_id });
     const { projection } = await recordCallEvent(event, { store: calls });
     if (afterPersisted) {
       try {
         await afterPersisted({
           callId: correlation.callId,
+          eventId: event.event_id,
           eventType: event.event_type,
           callStatus: projection.status,
-          analysisReady: projection.analysisStatus === 'completed' && projection.result !== null,
+          analysisReady: projection.analysisStatus === 'completed',
         });
       } catch (error) {
         logger.error({

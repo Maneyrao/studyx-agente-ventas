@@ -105,7 +105,7 @@ describe('Agent A post-call narrative', () => {
     expect(events).toEqual([{
       event: 'calls.agent_a_post_call_narrative.composed',
       call_id: 'call-test', provider: 'deepseek-direct', model: 'deepseek-v4-flash',
-      canonical_prompt_version: 'studyx-agent-a-canonical-v131', attempt: 1,
+      canonical_prompt_version: 'studyx-agent-a-canonical-v132', attempt: 1,
     }]);
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain('Lucas');
@@ -224,13 +224,33 @@ describe('Agent A post-call narrative', () => {
     await expect(invented(input)).rejects.toThrow('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
   });
 
+  it.each(['Sígueme en https://example.test', 'El precio es USD 5.'])('repairs unsafe text once before returning a draft: %s', async bad => {
+    const instructions: string[] = [];
+    const compose = createAgentAPostCallComposer({ environment, fetch: async (_, options) => {
+      instructions.push(JSON.parse(String(options?.body)).instructions);
+      return modelResponse(instructions.length === 1 ? bad : prose);
+    } });
+    await expect(compose(input)).resolves.toBe(prose);
+    expect(instructions).toHaveLength(2);
+    expect(instructions[1]).toContain('Rewrite the rejected draft');
+    expect(instructions[1]).not.toContain(bad);
+  });
+
+  it('fails closed on a second rejected draft without a third attempt', async () => {
+    let attempts = 0;
+    const compose = createAgentAPostCallComposer({ environment, fetch: async () => {
+      attempts++;
+      return modelResponse('Sígueme en https://example.test');
+    } });
+    await expect(compose(input)).rejects.toThrow('AGENT_A_FOLLOWUP_UNSUPPORTED_NARRATIVE');
+    expect(attempts).toBe(2);
+  });
+
   it.each([
     { output_text: 'invalid-json' },
     { output_text: JSON.stringify({ schema_version: 1, text: '' }) },
     { output_text: JSON.stringify({ schema_version: 1, text: 'El pago quedó verificado y tu inscripción está confirmada.' }) },
     { output_text: JSON.stringify({ schema_version: 1, text: 'Ya te llamamos y conversamos sobre Python.' }) },
-    { output_text: JSON.stringify({ schema_version: 1, text: 'Sígueme en https://example.test' }) },
-    { output_text: JSON.stringify({ schema_version: 1, text: 'El precio es USD 5.' }) },
   ])('rejects an invalid or unauthorized narrative without semantic retry or fallback: %j', async (payload) => {
     let attempts = 0;
     const compose = createAgentAPostCallComposer({ environment, fetch: async () => { attempts += 1; return Response.json(payload); } });

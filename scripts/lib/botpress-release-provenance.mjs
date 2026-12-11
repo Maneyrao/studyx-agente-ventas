@@ -3,14 +3,14 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 
-// Last reviewed application commit: natural sales brain v224 / prompt v131,
-// Omit invalid voice emails and verify sales against Stripe receipts.
+// Reviewed application source: bounded repair, partial Retell notes and acknowledged dispatch.
+// Brain v226 / canonical v132; Nov 30 and Dec 1 sales voice preserved.
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = '2dcb4cf72ebcff04476df0778a58b653af7970a0';
-export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v224';
-export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v131';
+export const BOT_RELEASE_BASE_SHA = '981f12f3c34423b5852dc4ff03e248d0f1ee5a42';
+export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v226';
+export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v132';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
 export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
   'botpress-agent/src/lib/observability/persist-turn-evidence.ts',

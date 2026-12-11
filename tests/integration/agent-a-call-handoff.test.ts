@@ -1,3 +1,7 @@
+import { parseDecisionAnyVersion } from '@/features/orchestration/domain/decision-v4';
+import { captureCallRecoveryInterpretationV1 } from '../../botpress-agent/src/lib/conversation/customer-call-interpretation';
+import { validationExhaustedNotice } from '../../botpress-agent/src/utils/decision-policy';
+import type { ClaimedTurn } from '../../botpress-agent/src/schemas/contracts';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { dispatchCall } from '@/features/calls/application/dispatch-call';
@@ -281,6 +285,54 @@ async function sessionsByTurn(turnId: string) {
 }
 
 run('agent a call handoff — reservation', () => {
+  it.each(['Sí, dale', 'ahora no'])(
+    'simulated full recovery dialogue persists availability without consuming invitations, then respects %s', async answer => {
+      const identity = newIdentity();
+      const request = await seedTurn(identity, 'hay alguien que me peuda llamar?');
+      const [batch] = await db!`UPDATE inbound_batches SET due_at=now()-interval '1 second'
+        WHERE id=(SELECT batch_id FROM messages WHERE id=${request}::uuid) RETURNING id`;
+      const [lease] = await db!`SELECT * FROM claim_inbound_batch(${batch.id}::uuid,'recovered-call-dialogue',120000)`;
+      // Controlled model interpretation; the real transaction below still owns
+      // consent, state projection, reservation and idempotency.
+      const rejected = { schema_version: 1, move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: ['Te llamo ahora. Coordinamos una llamada?'], call_offer: 'Coordinamos una llamada?' },
+        proposed_action: { type: 'none' }, used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null };
+      const claimed = { turn_id: request, batch: { id: batch.id, claim_token: lease.claim_token },
+        policy: { may_respond: true, allowed_response_types: ['commercial_reply'] },
+        contact: { blocked: false, consent_status: 'allowed' },
+        context: { batch_messages: [{ id: request, content: 'hay alguien que me peuda llamar?' }] },
+        sales_context: { active_call: null }, deterministic_route: null,
+        call_intake_readiness: { status: 'ready', requirements: [] } } as unknown as ClaimedTurn;
+      const decision = validationExhaustedNotice('commercial_reply', { claimed,
+        failure_codes: ['CALL_OFFER_MESSAGE_BOUNDARY_INVALID'],
+        call_interpretation: captureCallRecoveryInterpretationV1(claimed, rejected) });
+      expect(decision.reason_code).toBe('CALL_AVAILABILITY_REQUIRED');
+      const question = await commitAgentDecision({ turn_id: request, trace_id: randomUUID(), decision: parseDecisionAnyVersion(decision),
+        agent_turn_v2: { schema_version: 2, conversation_only: true, proposal: {
+          schema_version: 1, move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
+          response: { messages: [decision.response!], call_offer: null }, proposed_action: { type: 'none' },
+          used_fact_ids: [], used_memory_ids: [], memory_candidates: [], profile_updates: [], profile_requests: [], repair_of: null } },
+        supports_multi_outbound: true, model: { provider: 'botpress', model: 'policy:call-operational-continuity', prompt_version: 'test' } });
+      expect(question.call_request).toBeNull();
+      const [state] = await db!`SELECT call_offer_count,call_preference,awaiting_reply FROM conversation_sales_context_states_v1
+        WHERE conversation_id=(SELECT conversation_id FROM messages WHERE id=${request}::uuid)`;
+      expect(state).toMatchObject({ call_offer_count: 0, call_preference: 'call', awaiting_reply: 'call_or_chat' });
+      await db!`UPDATE outbound_deliveries SET state='submitted',submitted_at=clock_timestamp() WHERE message_id=${question.outbound!.id}::uuid`;
+      await db!`UPDATE outbound_deliveries SET state='delivered',delivered_at=clock_timestamp() WHERE message_id=${question.outbound!.id}::uuid`;
+      await db!`SELECT * FROM complete_inbound_batch(${batch.id}::uuid,${lease.claim_token}::uuid)`;
+      const reply = await seedTurn(identity, answer);
+      if (answer === 'ahora no') {
+        await commitPreparedAvailabilityCall(reply, 'Seguimos por acá.', 'operational');
+        expect(await sessionsByTurn(reply)).toHaveLength(0);
+      } else {
+        const first = await commitPreparedAvailabilityCall(reply);
+        const replay = await commitPreparedAvailabilityCall(reply);
+        expect(first.call_request).not.toBeNull(); expect(replay.status).toBe('duplicate');
+        expect(await sessionsByTurn(reply)).toHaveLength(1);
+      }
+      expect(await sessionsByTurn(request)).toHaveLength(0);
+    });
+
   it('persists a new offer after a terminal call from inherited course-selected state', async () => {
     const identity = newIdentity();
     const firstTurn = await seedTurn(identity, 'Llamame ahora');
@@ -759,6 +811,23 @@ run('agent a call handoff — refusals reserve nothing', () => {
     expect(await sessionsByTurn(directTurn)).toEqual([
       expect.objectContaining({ offered_by_decision_id: null }),
     ]);
+  });
+
+  it.each(['active', 'inactive'] as const)('rejects a foreign verified route even with %s membership', async status => {
+    const identity = newIdentity();
+    const turnId = await seedTurn(identity, 'Llamame ahora');
+    const [turn] = await db!`SELECT contact_id,conversation_id FROM messages WHERE id=${turnId}::uuid`;
+    const [other] = await db!`INSERT INTO workspaces (slug, display_name, status, environment)
+      VALUES (${'other-' + randomUUID()}, 'Other business', 'active', 'staging') RETURNING id`;
+    await db!`INSERT INTO workspace_contacts (workspace_id,contact_id,lifecycle_status)
+      VALUES (${other.id}::uuid,${turn.contact_id}::uuid,${status})`;
+    await expect(reserveCallForDecision(db!, {
+      verified_inbound_workspace_id: other.id, turn_id: turnId, trace_id: randomUUID(), decision_id: randomUUID(),
+      contact_id: turn.contact_id, conversation_id: turn.conversation_id, contact_name: 'Ana', phone: identity.phone,
+      consent_messages: [{ id: turnId, content: 'Llamame ahora' }],
+      course_of_interest: null, prompt_version: 'studyx-agent-a-sales-bridge-v1',
+    })).rejects.toMatchObject({ reason: 'CALL_WORKSPACE_UNRESOLVED' });
+    expect(await sessionsByTurn(turnId)).toHaveLength(0);
   });
 
   it('an incomplete durable profile is refused even when the caller supplies a spoofed phone argument', async () => {

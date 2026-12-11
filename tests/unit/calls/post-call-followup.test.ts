@@ -114,6 +114,31 @@ describe('post-call followup verdicts (spec 007)', () => {
     expect(failed).toMatchObject({ action: 'send', brief: { scenario: 'analysis_unavailable' }, reason: 'ANALYSIS_UNAVAILABLE' });
   });
 
+  it('keeps received analysis separate from a missing verified commercial result', () => {
+    expect(decidePostCallFollowup({ status: 'completed', result: null,
+      reportedResult: 'venta_confirmada', analysisStatus: 'completed', paymentVerified: false,
+      endReason: 'user_hangup' })).toMatchObject({ action: 'send',
+      brief: { scenario: 'payment_pending', payment_state: 'reported_or_pending' } });
+    expect(decidePostCallFollowup({ status: 'completed', result: null,
+      analysisStatus: 'completed', paymentVerified: false, endReason: 'user_hangup'
+    })).toMatchObject({ action: 'send', brief: { scenario: 'neutral_after_call' } });
+  });
+
+  it.each(['seguimiento_agendado', 'link_enviado_sin_pago'] as const)('does not restore the cleared %s effect from a provider report', reportedResult => {
+    const verdict = decidePostCallFollowup({ status: 'completed', result: null, reportedResult,
+      analysisStatus: 'completed', paymentVerified: false });
+    expect(verdict).toMatchObject({ action: 'send', brief: { scenario: 'neutral_after_call', allowed_next_steps: ['continue_chat'] } });
+    expect(verdict.reason).toBe('ANALYSIS_RECEIVED_WITHOUT_VERIFIED_RESULT');
+    expect(decidePostCallFollowup({ status: 'completed', result: reportedResult,
+      analysisStatus: 'completed', paymentVerified: false }).reason)
+      .toBe(reportedResult === 'seguimiento_agendado' ? 'FOLLOWUP_SCHEDULED' : 'PAYMENT_LINK_SENT');
+  });
+
+  it.each(['failed', 'no_answer', 'timed_out'] as const)('uses verified payment context even after technical terminal %s', status => {
+    expect(decidePostCallFollowup({ status, result: null, analysisStatus: 'pending', paymentVerified: true }))
+      .toMatchObject({ action: 'send', brief: { scenario: 'payment_verified', payment_state: 'verified' } });
+  });
+
   it('gates venta_confirmada on verified payment: no proof, no sale claim', () => {
     const unverified = decidePostCallFollowup({
       status: 'completed', result: 'venta_confirmada', analysisStatus: 'completed', paymentVerified: false,
@@ -311,6 +336,58 @@ describe('post-call followup delivery boundary', () => {
     expect(sentText).toBe('La redacción de Agent A que ganó la reserva.');
   });
 
+  it.each([false, true])('distinguishes legacy unknown payment snapshots, accepted=%s', async accepted => {
+    const store = storeFor({});
+    store.readFollowupNarrative = async () => 'Podemos continuar por aquí con tu consulta.';
+    store.readFollowupNarrativePayment = async () => null;
+    store.hasAcceptedFollowup = async () => accepted;
+    let senderCalls = 0;
+    const result = await runPostCallFollowup({ trace_id: 'trace-legacy' }, {
+      store, composeFollowup: async () => { throw new Error('UNEXPECTED_RECOMPOSITION'); },
+      sendOutbound: async () => {
+        senderCalls++;
+        return { outcome: 'sent', channel: 'whatsapp', deliveryId: 'accepted', providerMessageId: 'accepted', reason: null };
+      },
+    });
+    if (accepted) {
+      expect(result.sent).toBe(1);
+      expect(senderCalls).toBe(1);
+      expect(store.completed).toHaveLength(1);
+    } else {
+      expect(result.findings).toContainEqual(expect.objectContaining({ reason: 'NARRATIVE_PAYMENT_STATE_UNKNOWN' }));
+      expect(senderCalls).toBe(0);
+      expect(store.completed).toHaveLength(0);
+    }
+  });
+
+  it('records a scoped zero-candidate exclusion without customer data', async () => {
+    const store = storeFor({});
+    store.listPendingFollowups = async () => [];
+    store.explainFollowupExclusion = async () => 'ALREADY_COMPLETED';
+    const events: Array<{ event: string; fields: Record<string, unknown> }> = [];
+    await runPostCallFollowup({ trace_id: 'trace-empty', call_id: 'synthetic-call' }, {
+      store, composeFollowup, sendOutbound: async () => { throw new Error('UNEXPECTED_SEND'); },
+      log: (event, fields) => { events.push({ event, fields }); },
+    });
+    expect(events).toContainEqual({ event: 'calls.post_call_followup.candidates', fields: {
+      trace_id: 'trace-empty', call_id: 'synthetic-call', grace_seconds: 120, count: 0 } });
+    expect(events).toContainEqual({ event: 'calls.post_call_followup.excluded', fields: {
+      trace_id: 'trace-empty', call_id: 'synthetic-call', reason: 'ALREADY_COMPLETED' } });
+  });
+
+  it('normalizes untrusted sender reasons in findings and every new diagnostic log', async () => {
+    const events: unknown[] = [];
+    const result = await runPostCallFollowup({ trace_id: 'trace-reason' }, {
+      store: storeFor({}), composeFollowup,
+      sendOutbound: async () => ({ outcome: 'retryable', channel: 'whatsapp', deliveryId: null,
+        providerMessageId: null, reason: 'customer@example.test provider response secret=synthetic' }),
+      log: (event, fields) => { events.push({ event, ...fields }); },
+    });
+    expect(result.findings[0].reason).toBe('OUTBOUND_UNCLASSIFIED_FAILURE');
+    expect(JSON.stringify(events)).not.toContain('customer@example.test');
+    expect(JSON.stringify(events)).not.toContain('secret=');
+  });
+
   it('revalidates DNC after composition and never sends the newly authored draft', async () => {
     const store = storeFor({});
     let consentChecks = 0;
@@ -323,6 +400,27 @@ describe('post-call followup delivery boundary', () => {
     });
     expect(result.revoked).toBe(1);
     expect(attempts).toBe(0);
+  });
+
+  it.each(['composition', 'physical'] as const)('omits stale financial copy after payment changes at %s', async (phase) => {
+    const store = storeFor({});
+    let paid = false;
+    let physicalSends = 0;
+    store.hasVerifiedPayment = async () => paid;
+    const result = await runPostCallFollowup({ trace_id: 'payment-race' }, {
+      store, composeFollowup: async () => {
+        if (phase === 'composition') paid = true;
+        return composeFollowup();
+      }, sendOutbound: async (input) => {
+        paid = true;
+        if (!await input.beforeSend?.()) return { outcome: 'rejected_by_policy', channel: 'telegram',
+          providerMessageId: null, deliveryId: null, reason: 'OUTBOUND_SUPERSEDED' };
+        physicalSends++;
+        return { outcome: 'sent', channel: 'telegram', providerMessageId: 'fake', deliveryId: null, reason: null };
+      },
+    });
+    expect(physicalSends).toBe(0);
+    expect(result.findings).toContainEqual(expect.objectContaining({ reason: 'PAYMENT_STATE_CHANGED' }));
   });
 
   it('skips a post-call draft when Agent A resumes the chat during composition', async () => {
@@ -491,10 +589,11 @@ describe('post-call followup delivery boundary', () => {
       schema_version: 1,
       scenario: 'followup_scheduled',
     })]);
-    expect(blockedChecks).toEqual([{
+    expect(blockedChecks).toHaveLength(2);
+    expect(blockedChecks[0]).toEqual({
       contactId: '00000000-0000-4000-8000-000000000002',
       channel: 'telegram',
-    }]);
+    });
   });
 
   it('leaves retryable delivery without a completion marker', async () => {
