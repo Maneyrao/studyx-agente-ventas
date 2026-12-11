@@ -42,7 +42,11 @@ jobs:
           APPLY_PORT: '54322'
         run: bash scripts/apply-migrations.sh --seed
       - run: npm ci
+      # The Botpress agent keeps its own dependency tree, which the root typecheck and tests resolve.
+      - run: npm ci --prefix botpress-agent
       - run: npx tsc --noEmit
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
       - run: npm run lint
       - run: npm run test:unit
       - run: npm run test:integration
