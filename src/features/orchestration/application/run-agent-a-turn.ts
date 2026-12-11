@@ -209,10 +209,11 @@ function customerVisibleModelFallback(
  * configuration problem; everything else is a draft that exhausted validation.
  * The specific rejection stays in the turn diagnostics.
  */
-/** The draft failed only on how it worded a fact (price, logistics...): authorized backend answers may replace it. */
+/** The draft failed only on how it worded a price: the authorized backend price answer may replace it.
+ * Other fact mismatches (logistics, bonus, prerequisites...) keep the fact-free technical continuity. */
 export function factWordingRejectedOnlyV1(failureCodes: readonly string[]): boolean {
   return failureCodes.length > 0
-    && failureCodes.every((code) => code.startsWith(`${PLANNERLESS_REJECTION_PREFIX}FACT_VALUE_MISMATCH:`))
+    && failureCodes.every((code) => code.startsWith(`${PLANNERLESS_REJECTION_PREFIX}FACT_VALUE_MISMATCH:price`))
 }
 
 export function continuityReasonCodeV1(failureCodes: readonly string[]): ContinuityReasonCodeV1 {

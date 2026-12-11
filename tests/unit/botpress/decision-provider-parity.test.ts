@@ -1059,7 +1059,7 @@ describe('applyDecisionPolicy — provider parity', () => {
       expect(decision.reason_code).toBe('AGENT_A_VALIDATION_EXHAUSTED');
     });
 
-    it.each(['Me dan detalles sobre el plan de USD 25?', 'cuánto cuesta el plan de 25 dólares', 'me interesa el plan de US$25'])(
+    it.each(['Me dan detalles sobre el plan de USD 25?', 'cuánto cuesta el plan de 25 dólares', 'me interesa el plan de US$25', 'quiero info del plan de us$ 25', 'cuánto es el plan de US$ 25'])(
       'a question about a plan with an amount is a price question and never echoes the amount: %s', (text) => {
         const claimed = claimedTurn({
           allowed_response_types: ['commercial_reply', 'technical_fallback'],

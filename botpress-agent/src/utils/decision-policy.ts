@@ -577,7 +577,7 @@ export function modelUnavailableFallback(
  * (the amount is the customer's; only authorized prices are ever answered). */
 function asksPriceOrPlanAmount(normalized: string): boolean {
   return /\b(?:cuanto\s+(?:sale|cuesta|vale|es)|precio|costo|valor|pago|pagar|cuotas?|forma\s+de\s+pago)\b/u.test(normalized)
-    || /\bplan(?:es)?\s+de\s+(?:(?:usd|us|dolares?)\s*)?\d/u.test(normalized)
+    || /\bplan(?:es)?\s+de\s+(?:(?:usd|us|dolares?)?\s*\$?\s*)?\d/u.test(normalized)
 }
 
 /** A price question that is neither a payment report nor asked after checkout. */
