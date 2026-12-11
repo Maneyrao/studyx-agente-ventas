@@ -1091,6 +1091,12 @@ describe('claimBatch', () => {
       if (result.outcome !== 'claimed') throw new Error('expected a claim');
       expect(result).not.toHaveProperty('open_purchases');
     });
+
+    it('never blocks the turn if the reader hangs: it is omitted after its bound', async () => {
+      const result = await claimBatch(input, buildDeps({ openPurchases: () => new Promise<never>(() => {}) }));
+      if (result.outcome !== 'claimed') throw new Error('expected a claim');
+      expect(result).not.toHaveProperty('open_purchases');
+    }, 8000);
   });
 
   it('classifies a burst made only of greetings before embedding or model work', async () => {

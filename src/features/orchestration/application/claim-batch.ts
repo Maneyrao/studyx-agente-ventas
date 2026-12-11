@@ -388,6 +388,28 @@ function retrievalQuery(messages: BatchMessage[]): string {
     .trim();
 }
 
+/** The open-purchases read is informational: a slow database must never hold the turn, so it is omitted after this bound. */
+const OPEN_PURCHASES_TIMEOUT_MS = 2000;
+async function boundedOpenPurchases(
+  pending: Promise<readonly OpenPurchaseV1[]> | undefined, traceId: string,
+  log: (event: string, fields: Record<string, unknown>) => void,
+): Promise<readonly OpenPurchaseV1[]> {
+  if (!pending) return [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error('OPEN_PURCHASES_TIMEOUT')), OPEN_PURCHASES_TIMEOUT_MS);
+  });
+  try {
+    return await Promise.race([pending, timeout]);
+  } catch (error) {
+    log('orchestration.claim.open_purchases_unavailable', { trace_id: traceId,
+      error: error instanceof Error ? error.name : 'UNKNOWN' });
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const EXACT_GREETINGS = new Set([
   'hola',
   'buenas',
@@ -1229,11 +1251,7 @@ export async function claimBatch(
     courseProgramsTask,
     deps.priorAlreadySaid?.({ conversationId: claim.conversation_id!, contactId: facts.contact.id,
       sourceTurnId: facts.representative_turn_id }).catch(() => [] as readonly string[]) ?? [],
-    deps.openPurchases?.({ contactId: facts.contact.id, conversationId: claim.conversation_id! }).catch((error) => {
-      log('orchestration.claim.open_purchases_unavailable', { trace_id: input.trace_id,
-        error: error instanceof Error ? error.name : 'UNKNOWN' });
-      return [] as readonly OpenPurchaseV1[];
-    }) ?? [] as readonly OpenPurchaseV1[],
+    boundedOpenPurchases(deps.openPurchases?.({ contactId: facts.contact.id, conversationId: claim.conversation_id! }), input.trace_id, log),
   ]);
   const contactIntake = callIntakeReadiness.intake;
   const contactIntakeMissing = missingContactIntakeFieldsV1(contactIntake);
