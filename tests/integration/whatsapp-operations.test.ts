@@ -46,6 +46,15 @@ run('scoped direct operations without provider traffic',()=>{
   expect(application.checks.find(c=>c.name==='direct_schema')).toMatchObject({ready:true});
   expect(application.checks.find(c=>c.name==='direct_database_permissions')).toMatchObject({ready:true});
   expect(application.checks.find(c=>c.name==='application_database_role')).toMatchObject({ready:true});
+  // A claimed batch whose lease expired minutes ago is a turn nobody will finish: reported, never blocking readiness.
+  expect(application).toMatchObject({stuck_claimed_batches:0});
+  expect(application.checks.find(c=>c.name==='stuck_claimed_batches')).toMatchObject({required:false,ready:true});
+  const [stuck]=await db!`SELECT b.id FROM studyx_private.whatsapp_webhook_inbox i JOIN inbound_batches b ON b.id=i.direct_batch_id WHERE i.id=${captureId}::uuid`;
+  await db!`UPDATE inbound_batches SET state='claimed',claim_token=gen_random_uuid(),claimed_by='dead-worker',claimed_at=now()-interval '10 minutes',lease_until=now()-interval '5 minutes' WHERE id=${stuck.id}::uuid`;
+  const stalled=await inspectWhatsAppDirectReadiness(db!);
+  expect(stalled).toMatchObject({ready:true,stuck_claimed_batches:1});
+  expect(stalled.checks.find(c=>c.name==='stuck_claimed_batches')).toMatchObject({required:false,ready:false,reason:'STUCK_CLAIMED_BATCHES'});
+  await db!`UPDATE inbound_batches SET state='waiting',claim_token=NULL,claimed_by=NULL,claimed_at=NULL,lease_until=NULL WHERE id=${stuck.id}::uuid`;
   expect(JSON.stringify(report)).not.toContain('synthetic-secret');
   expect((await GET(new NextRequest('http://localhost/api/ready/whatsapp'))).status).toBe(401);
   expect((await GET(new NextRequest('http://localhost/api/ready/whatsapp',{headers:{authorization:'Bearer synthetic-secret'}}))).status).toBe(200);
