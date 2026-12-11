@@ -27,6 +27,8 @@ const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const draft = 'Qué te gustaría lograr con lo que aprendas?';
 
 type Transport = { requests: number; sends: number; sendTimes: number[]; instructions: string[];
+  /** Draft the stubbed DeepSeek always returns (defaults to a neutral question) and the texts WhatsApp received. */
+  draft?: string; texts?: string[];
   gate?: Promise<void>; onFirstGeneration?: () => void };
 function stubTransport(state: Transport) {
   vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
@@ -37,14 +39,14 @@ function stubTransport(state: Transport) {
       if (state.requests === 1) { state.onFirstGeneration?.(); await state.gate; }
       return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
         schema_version: 1, move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
-        response: { messages: [draft], call_offer: null }, proposed_action: { type: 'none' }, course_mentions: [],
+        response: { messages: [state.draft ?? draft], call_offer: null }, proposed_action: { type: 'none' }, course_mentions: [],
         profile_updates: [], profile_requests: [], used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null,
       }) }] }] });
     }
     if (target.hostname === 'graph.facebook.com' && target.pathname.endsWith('/messages')) {
       const body = JSON.parse(String(init?.body));
       if (body.typing_indicator) return Response.json({ success: true });
-      state.sends++; state.sendTimes.push(Date.now());
+      state.sends++; state.sendTimes.push(Date.now()); state.texts?.push(String(body.text?.body ?? ''));
       return Response.json({ messages: [{ id: `wamid.out.${randomUUID()}` }] });
     }
     throw new Error(`UNEXPECTED_EXTERNAL_TRANSPORT:${target.hostname}`);
@@ -286,5 +288,60 @@ run('direct WhatsApp production incidents', () => {
       // The idle state went back to exploring; the durable purchase is read independently of it.
       expect(instructions).toMatch(/"stage":"exploring"/u);
     } finally { vi.stubEnv('PAYMENT_LINK_ENVIRONMENT', undefined); }
+  }, 90_000);
+  /** The workspace only exposes prices when its three canonical plans are configured; this file's base fixture has one. */
+  async function withCanonicalPaymentPlans(body: () => Promise<void>) {
+    const [before] = await db`SELECT metadata FROM workspaces WHERE id=${workspaceId}::uuid`;
+    const link = (code: string) => `https://buy.stripe.com/test_${code}`;
+    await db`UPDATE workspaces SET metadata=${db.json({ payment_options: [
+      { code: 'monthly_12', currency: 'USD', total_amount: '360.00', installments: 12, installment_amount: '30.00', payment_link: link('m12') },
+      { code: 'monthly_6', currency: 'USD', total_amount: '360.00', installments: 6, installment_amount: '60.00', payment_link: link('m6') },
+      { code: 'one_time', currency: 'USD', total_amount: '360.00', installments: 1, installment_amount: '360.00', payment_link: link('one') },
+    ] })} WHERE id=${workspaceId}::uuid`;
+    try { await body(); } finally {
+      await db`UPDATE workspaces SET metadata=${db.json(before.metadata)} WHERE id=${workspaceId}::uuid`;
+    }
+  }
+  it('E4: a draft asserting an amount the customer wrote, with no authorized price to cite, never ends as «no te entendí» nor MODEL_UNAVAILABLE', async () => {
+    const transport = { ...newTransport(), texts: [] as string[],
+      draft: 'El plan de USD 25 incluye acceso completo al curso de Inglés 1.' };
+    stubTransport(transport);
+    const id = await capture(senderNumber(), 'Me dan detalles sobre el plan de USD 25?');
+    await drain('e4-wrong-amount');
+    const reasons = (await decisionsOf(await batchOf(id))).map(d => d.reason_code as string);
+    expect(transport.sends).toBeGreaterThan(0);
+    const delivered = transport.texts.join('\n');
+    expect(delivered).not.toMatch(/no te entend/iu);
+    expect(delivered).not.toMatch(/USD 25\b/u);
+    expect(reasons).not.toContain('MODEL_UNAVAILABLE');
+    expect(reasons).toContain('AGENT_A_VALIDATION_EXHAUSTED');
+  }, 90_000);
+
+  it('E4a: with the canonical plans configured the same draft is answered with the authorized price', async () => {
+    await withCanonicalPaymentPlans(async () => {
+      const transport = { ...newTransport(), texts: [] as string[],
+        draft: 'El plan de USD 25 incluye acceso completo al curso de Inglés 1.' };
+      stubTransport(transport);
+      const id = await capture(senderNumber(), 'Me dan detalles sobre el plan de USD 25?');
+      await drain('e4-plans');
+      const delivered = transport.texts.join('\n');
+      expect(delivered).not.toMatch(/no te entend/iu);
+      expect(delivered).toMatch(/USD 360/u);
+      expect(delivered).not.toMatch(/USD 25\b/u);
+      expect((await decisionsOf(await batchOf(id))).map(d => d.reason_code)).not.toContain('MODEL_UNAVAILABLE');
+    });
+  }, 90_000);
+
+  it('E4b: denying the amount the customer wrote and stating the authorized prices is accepted on the first generation', async () => {
+    await withCanonicalPaymentPlans(async () => {
+    const transport = { ...newTransport(), texts: [] as string[],
+      draft: 'No tenemos un plan de USD 25; las opciones son 12 cuotas de USD 30 o un pago de USD 360.' };
+    stubTransport(transport);
+    const id = await capture(senderNumber(), 'Me dan detalles sobre el plan de USD 25?');
+    await drain('e4-denial');
+    expect(transport.requests).toBe(1);
+    expect(transport.texts.join('\n')).toContain('No tenemos un plan de USD 25');
+    expect((await decisionsOf(await batchOf(id))).map(d => d.reason_code)).not.toContain('MODEL_UNAVAILABLE');
+    });
   }, 90_000);
 });

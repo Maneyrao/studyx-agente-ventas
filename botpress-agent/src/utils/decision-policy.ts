@@ -39,8 +39,19 @@ export function suppress(reasonCode: string): Decision {
   }
 }
 
+/**
+ * Why the turn ended on a continuity reply. MODEL_UNAVAILABLE is reserved for a
+ * genuine provider outage; a draft that kept failing validation, or a provider
+ * that is not configured, must not be reported as one.
+ */
+export type ContinuityReasonCodeV1 =
+  | 'MODEL_UNAVAILABLE'
+  | 'AGENT_A_VALIDATION_EXHAUSTED'
+  | 'AGENT_A_CONFIGURATION_MISSING'
+
 export function technicalFallback(
   responseType: 'technical_fallback' | 'commercial_reply' = 'technical_fallback',
+  reasonCode: ContinuityReasonCodeV1 = 'MODEL_UNAVAILABLE',
 ): Decision {
   return {
     schema_version: 3,
@@ -54,7 +65,7 @@ export function technicalFallback(
     memory_candidates: [],
     missing_information: [],
     next_state: 'waiting_user',
-    reason_code: 'MODEL_UNAVAILABLE',
+    reason_code: reasonCode,
     confidence: 1,
     retrieval_used: null,
   }
@@ -215,14 +226,52 @@ export function paymentRequirementsQuestionDecision(claimed: ClaimedTurn): Decis
  * their dedicated repair budget. It reuses the fact-free technical reply and
  * the same final policy boundary; it never invokes the lexical sales fallback.
  */
-export function technicalContinuityFallback(claimed: ClaimedTurn, interpretation?: CallRecoveryInterpretationV1): Decision {
+export function technicalContinuityFallback(
+  claimed: ClaimedTurn,
+  interpretation?: CallRecoveryInterpretationV1,
+  reasonCode: ContinuityReasonCodeV1 = 'MODEL_UNAVAILABLE',
+  /** Only when the rejected draft failed on its factual wording, never on an effect or a backend refusal. */
+  groundedAnswerAllowed = false,
+): Decision {
   const responseType = claimed.policy.allowed_response_types.includes('commercial_reply')
     ? 'commercial_reply'
     : 'technical_fallback'
   return applyDecisionPolicy(
-    callOperationalContinuityFallback(claimed, interpretation) ?? technicalFallback(responseType),
+    callOperationalContinuityFallback(claimed, interpretation)
+      ?? (groundedAnswerAllowed ? groundedExhaustionDecision(claimed, reasonCode) : null)
+      ?? technicalFallback(responseType, reasonCode),
     claimed,
   )
+}
+
+/**
+ * A turn whose drafts kept failing validation still has authorized, backend
+ * owned answers: the canonical price line and the catalog guidance. Only
+ * existing owner copy is reused, and it never repeats a customer-written
+ * amount. Reason codes other than a provider outage never disappear here.
+ */
+function groundedExhaustionDecision(claimed: ClaimedTurn, reasonCode: ContinuityReasonCodeV1): Decision | null {
+  if (!claimed.policy.allowed_response_types.includes('commercial_reply')) return null
+  const response = groundedPriceReplyV1(claimed)
+    ?? catalogGuidanceForTurn(claimed)?.response
+    ?? (priceQuestionAnswerable(claimed) && !claimed.sales_context.course_of_interest?.trim()
+      ? 'De qué curso te interesa conocer el precio?'
+      : null)
+  if (!response) return null
+  return {
+    schema_version: 4,
+    intent: 'commercial',
+    kind: 'reply',
+    response,
+    response_type: 'commercial_reply',
+    business_action: null,
+    memory_candidates: [],
+    missing_information: [],
+    next_state: 'waiting_user',
+    reason_code: reasonCode,
+    confidence: 1,
+    retrieval_used: null,
+  }
 }
 
 /** Customer-safe clarification after Agent A exhausts its one correction. */
@@ -446,6 +495,7 @@ export function policyRejectedStateFallback(claimed: ClaimedTurn): Decision | nu
 export function modelUnavailableFallback(
   claimed: ClaimedTurn,
   brainFailureReason?: BrainFailureReason,
+  reasonCode: ContinuityReasonCodeV1 = 'MODEL_UNAVAILABLE',
 ): Decision {
   if (claimed.deterministic_route === 'call_phone_required') {
     return callPhoneRequiredFallback(claimed)
@@ -484,7 +534,7 @@ export function modelUnavailableFallback(
       next_state: 'waiting_user',
       reason_code: brainFailureReason
         ? `BRAIN_FALLBACK_${brainFailureReason.toUpperCase()}`
-        : 'MODEL_UNAVAILABLE',
+        : reasonCode,
       confidence: 1,
       retrieval_used: null,
     }
@@ -517,26 +567,36 @@ export function modelUnavailableFallback(
     next_state: 'waiting_user',
     reason_code: brainFailureReason
       ? `BRAIN_FALLBACK_${brainFailureReason.toUpperCase()}`
-      : 'MODEL_UNAVAILABLE',
+      : reasonCode,
     confidence: 1,
     retrieval_used: null,
   }
+}
+
+/** Normalized text. A question about «el plan de USD 25» is a price question too
+ * (the amount is the customer's; only authorized prices are ever answered). */
+function asksPriceOrPlanAmount(normalized: string): boolean {
+  return /\b(?:cuanto\s+(?:sale|cuesta|vale|es)|precio|costo|valor|pago|pagar|cuotas?|forma\s+de\s+pago)\b/u.test(normalized)
+    || /\bplan(?:es)?\s+de\s+(?:(?:usd|us|dolares?)\s*)?\d/u.test(normalized)
+}
+
+/** A price question that is neither a payment report nor asked after checkout. */
+function priceQuestionAnswerable(claimed: ClaimedTurn): boolean {
+  const currentBatch = normalizeCatalogGuidanceText(
+    claimed.context.batch_messages.map((message) => message.content).join(' '),
+  )
+  const paymentReport = /\b(?:ya\s+(?:pague|abone|transferi|hice\s+el\s+pago|realice\s+el\s+pago)|hice\s+el\s+pago|pague|no\s+puedo\s+pagar|comprobante|me\s+cobr\w*|reembolso|devolucion)\b/u
+    .test(currentBatch)
+  const stage = claimed.conversation_state_v1?.stage
+  const postCheckout = stage === 'payment_link_sent' || stage === 'handoff' || stage === 'closed'
+  return asksPriceOrPlanAmount(currentBatch) && !paymentReport && !postCheckout
 }
 
 /** Owner P0 (2026-11-03): a price or payment question is answered with the
  * canonical price and plans, never with a clarification. Only backend values;
  * never for a payment report or after checkout (architect review). */
 export function groundedPriceReplyV1(claimed: ClaimedTurn): string | null {
-  const currentBatch = normalizeCatalogGuidanceText(
-    claimed.context.batch_messages.map((message) => message.content).join(' '),
-  )
-  const priceQuestion = /\b(?:cuanto\s+(?:sale|cuesta|vale|es)|precio|costo|valor|pago|pagar|cuotas?|forma\s+de\s+pago)\b/u
-    .test(currentBatch)
-  const paymentReport = /\b(?:ya\s+(?:pague|abone|transferi|hice\s+el\s+pago|realice\s+el\s+pago)|hice\s+el\s+pago|pague|no\s+puedo\s+pagar|comprobante|me\s+cobr\w*|reembolso|devolucion)\b/u
-    .test(currentBatch)
-  const stage = claimed.conversation_state_v1?.stage
-  const postCheckout = stage === 'payment_link_sent' || stage === 'handoff' || stage === 'closed'
-  const priceAnswer = priceQuestion && !paymentReport && !postCheckout ? canonicalPriceLineV1(claimed) : null
+  const priceAnswer = priceQuestionAnswerable(claimed) ? canonicalPriceLineV1(claimed) : null
   if (!priceAnswer) return null
   const course = claimed.sales_context.course_of_interest?.trim()
   // Canonical data only; no fixed closing question when a course is already in focus.

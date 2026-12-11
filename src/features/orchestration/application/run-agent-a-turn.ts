@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { DecisionSchema, type ClaimedTurn, type CommitDecisionResponse, type Decision, type TurnDiagnosticsV1 } from '../../../../botpress-agent/src/schemas/contracts'
 import { AGENT_A_PROMPT_VERSION, buildAgentASalesBridgeCompactInstructions, buildAgentASalesBridgeInstructions } from '../../../../botpress-agent/src/prompts/agent-a-sales-bridge'
 import { StudyxHttpError } from '../../../../botpress-agent/src/utils/http-portable'
-import { applyDecisionPolicy, classifyBrainFailureReason, constrainModelToAdvisory, suppress, technicalFallback, technicalContinuityFallback, paymentRequirementsQuestionDecision, modelUnavailableFallback } from '../../../../botpress-agent/src/utils/decision-policy'
+import { applyDecisionPolicy, classifyBrainFailureReason, constrainModelToAdvisory, suppress, technicalFallback, technicalContinuityFallback, paymentRequirementsQuestionDecision, modelUnavailableFallback, type ContinuityReasonCodeV1 } from '../../../../botpress-agent/src/utils/decision-policy'
 import { routeCommercialTurn, withoutPrefabCommercialCopy } from '../../../../botpress-agent/src/utils/commercial-router'
 import { generateGeminiDecision as generateGeminiUnobserved, MAX_GEMINI_DECISION_TIMEOUT_MS } from '../../../../botpress-agent/src/lib/decision/gemini-direct'
 import { generateGroqDecision as generateGroqUnobserved } from '../../../../botpress-agent/src/lib/decision/groq-direct'
@@ -198,8 +198,31 @@ function pipelinePlaceholder(memoryCandidates: Decision['memory_candidates'] = [
 function customerVisibleModelFallback(
   claimed: ClaimedTurn,
   reason?: Parameters<typeof modelUnavailableFallback>[1],
+  reasonCode?: ContinuityReasonCodeV1,
 ): Decision {
-  return modelUnavailableFallback(claimed, reason)
+  return modelUnavailableFallback(claimed, reason, reasonCode)
+}
+
+/**
+ * The persisted reason of a continuity reply names its real cause. Only a
+ * provider boundary failure is MODEL_UNAVAILABLE; a missing key/exit is a
+ * configuration problem; everything else is a draft that exhausted validation.
+ * The specific rejection stays in the turn diagnostics.
+ */
+/** The draft failed only on how it worded a fact (price, logistics...): authorized backend answers may replace it. */
+export function factWordingRejectedOnlyV1(failureCodes: readonly string[]): boolean {
+  return failureCodes.length > 0
+    && failureCodes.every((code) => code.startsWith(`${PLANNERLESS_REJECTION_PREFIX}FACT_VALUE_MISMATCH:`))
+}
+
+export function continuityReasonCodeV1(failureCodes: readonly string[]): ContinuityReasonCodeV1 {
+  if (failureCodes.some((code) => /API_KEY_MISSING/u.test(code) || code === 'DECISION_EXIT_NOT_REACHED')) {
+    return 'AGENT_A_CONFIGURATION_MISSING'
+  }
+  if (failureCodes.some((code) => isAgentAProviderFailure(classifyAgentAAttemptFailure(new Error(code))))) {
+    return 'MODEL_UNAVAILABLE'
+  }
+  return 'AGENT_A_VALIDATION_EXHAUSTED'
 }
 
 /** P:17/236 and B:71: only a complete model-authored response may be reused.
@@ -592,9 +615,11 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     let pipelineMemoryCandidates: Decision['memory_candidates'] = []
     let callRecoveryInterpretation: CallRecoveryInterpretationV1 | undefined
     let customerCallInterpretation: CustomerCallInterpretationV1 | undefined
-    const turnContinuityFallback = () => technicalContinuityFallback(owned,
+    const turnContinuityFallback = (failureCodes: readonly string[]) => technicalContinuityFallback(owned,
       latestRejection?.rejections.some(reason => reason.subject === 'call_consent_revoked')
-        ? undefined : callRecoveryInterpretation)
+        ? undefined : callRecoveryInterpretation,
+      continuityReasonCodeV1(failureCodes),
+      factWordingRejectedOnlyV1(failureCodes))
     const precommitModelAuthoredCandidates: GeneratedAgentATurnProposalV1[] = []
     let turnDiagnostics: TurnDiagnosticsV1 | null = null
     let agentAGenerationAttempts: 0 | 1 | 2 | 3 = 0
@@ -1400,7 +1425,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             // recovery retries it. No generic «no te entendí».
             if (pipelineFailureDecision?.reason_code === 'AGENT_A_CONTINUATION_REJECTED'
               && !rejectionConcernsPaymentLinkV1(latestRejection, precommitModelAuthoredCandidates.map(({ proposal }) => proposal))) {
-              pipelineFailureDecision = turnContinuityFallback()
+              pipelineFailureDecision = turnContinuityFallback(turnDiagnostics.failure_codes)
               safeLog('studyx.turn.agent_a_precommit_technical_continuity', {
                 trace_id: input.trace_id,
                 turn_id: owned.turn_id,
@@ -1721,10 +1746,12 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
           turn_id: owned.turn_id,
           error_code: errorCode(error),
         })
+        const unavailableReason = continuityReasonCodeV1([errorCode(error)]) === 'AGENT_A_CONFIGURATION_MISSING'
+          ? 'AGENT_A_CONFIGURATION_MISSING' : 'MODEL_UNAVAILABLE'
         decision = owned.policy.allowed_response_types.includes('commercial_reply')
           || owned.policy.allowed_response_types.includes('technical_fallback')
-          ? customerVisibleModelFallback(owned)
-          : suppress('MODEL_UNAVAILABLE')
+          ? customerVisibleModelFallback(owned, undefined, unavailableReason)
+          : suppress(unavailableReason)
         decisionModel = 'policy:model-unavailable'
       }
     }
@@ -1893,7 +1920,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             || (question !== null
               && await commitExhaustionDecision(question, 'policy:payment-requirements-question',
                 'commit-payment-requirements-question-v1'))
-            || await commitExhaustionDecision(turnContinuityFallback(),
+            || await commitExhaustionDecision(turnContinuityFallback(turnDiagnostics?.failure_codes ?? []),
               'policy:exhausted-technical-continuity', 'commit-exhausted-technical-continuity-v1')) {
             state.errorCode = null
             return null
@@ -2533,7 +2560,8 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
           pipelineMemoryCandidates = []
           const generationUnavailable = continuationFailure !== null
             && isAgentAProviderFailure(continuationFailure)
-          decision = turnContinuityFallback()
+          decision = turnContinuityFallback(continuationFailure === null ? rejectionCodes
+            : [...rejectionCodes, ...attemptFailureDiagnosticCodes(continuationFailure)])
           decisionProvider = 'botpress'
           decisionModel = 'policy:agent-a-authorized-floor-unavailable'
           const rejectedCallContinuity = callContinuityAgentTurnV2(decision)

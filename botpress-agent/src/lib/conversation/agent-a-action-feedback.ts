@@ -108,11 +108,20 @@ export function plannerlessActionFeedbackV1(input: {
       ? requirements?.payment
       : requirements?.identity
   const actions = authorizedPromotionActionsV1(input.context)
+  // A rejected price is corrected only from the authorized price facts, so the
+  // model must receive them; every other rejection keeps handing back none.
+  const priceFactIds = reasons.some(item => item.code === 'FACT_VALUE_MISMATCH' && item.subject === 'price')
+    ? [...new Set([
+        ...(input.context.catalog.selected_offering?.facts ?? []),
+        ...input.context.catalog.candidate_offerings.flatMap(offering => offering.facts ?? []),
+      ].filter(fact => fact.kind === 'payment_plan_price').map(fact => fact.id)
+        .concat(input.context.catalog.payment_plans.map(plan => plan.fact_id)))]
+    : []
   return {
     schema_version: 1, rejection_id: input.rejection_id, attempt: 1,
     rejections: reasons.length ? reasons : [{ code: 'ACTION_NOT_AUTHORIZED', subject: 'action' }],
     authorized_alternatives: {
-      fact_ids: [], actions,
+      fact_ids: priceFactIds, actions,
       missing_information: [...new Set([
         ...(purposeMissing ?? input.context.capabilities.intake_missing ?? []),
         ...missing,

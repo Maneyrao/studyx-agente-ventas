@@ -55,6 +55,25 @@ describe('Agent A conversation from action feedback', () => {
     expect(current.turn_rejection).toBeUndefined();
   });
 
+  it('hands the authorized price facts back when the rejection is a price mismatch', () => {
+    const current = context();
+    current.catalog.selected_offering = { code: 'ingles_1', display_name: 'Inglés 1', area_code: 'idiomas', facts: [
+      { id: 'offering:ingles_1:name:v1', kind: 'offering_name', value: 'Inglés 1' },
+      { id: 'offering:ingles_1:price:v1', kind: 'payment_plan_price', value: 'USD 360' },
+    ] };
+    current.catalog.payment_plans = [{ code: 'monthly_12', fact_id: 'payment:ingles_1:monthly_12:label:v1', label: '12 pagos mensuales de USD 30' }];
+    const rejection = plannerlessActionFeedbackV1({ context: current,
+      failure_code: 'PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:price',
+      rejection_id: '00000000-0000-4000-8000-000000000001' });
+    expect(rejection.rejections).toEqual([{ code: 'FACT_VALUE_MISMATCH', subject: 'price' }]);
+    expect(rejection.authorized_alternatives.fact_ids).toEqual([
+      'offering:ingles_1:price:v1', 'payment:ingles_1:monthly_12:label:v1']);
+    // Any other rejection keeps handing back no facts.
+    expect(plannerlessActionFeedbackV1({ context: current,
+      failure_code: 'PLANNERLESS_PROPOSAL_REJECTED:FACT_VALUE_MISMATCH:prerequisites',
+      rejection_id: '00000000-0000-4000-8000-000000000001' }).authorized_alternatives.fact_ids).toEqual([]);
+  });
+
   it('returns only call requirements when a call action is rejected', () => {
     const current = context();
     current.capabilities.intake_status = 'known';

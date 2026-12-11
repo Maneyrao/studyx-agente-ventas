@@ -1059,6 +1059,45 @@ describe('applyDecisionPolicy — provider parity', () => {
       expect(decision.reason_code).toBe('AGENT_A_VALIDATION_EXHAUSTED');
     });
 
+    it.each(['Me dan detalles sobre el plan de USD 25?', 'cuánto cuesta el plan de 25 dólares', 'me interesa el plan de US$25'])(
+      'a question about a plan with an amount is a price question and never echoes the amount: %s', (text) => {
+        const claimed = claimedTurn({
+          allowed_response_types: ['commercial_reply', 'technical_fallback'],
+          batch_message_content: text, offering_names: ['Inglés 1'], payment_options: plans,
+        });
+        const decision = technicalContinuityFallback(claimed, undefined, 'AGENT_A_VALIDATION_EXHAUSTED', true);
+        expect(decision.response).toMatch(/^El valor es USD 360 y lo puedes pagar en 12 cuotas de USD 30/u);
+        expect(decision.response).not.toMatch(/\b25\b/u);
+        expect(decision.reason_code).toBe('AGENT_A_VALIDATION_EXHAUSTED');
+      });
+
+    it('without authorized prices the same question asks which course, never «no te entendí»', () => {
+      const decision = technicalContinuityFallback(claimedTurn({
+        allowed_response_types: ['commercial_reply', 'technical_fallback'],
+        batch_message_content: 'Me dan detalles sobre el plan de USD 25?', offering_names: ['Inglés 1'], payment_options: [],
+      }), undefined, 'AGENT_A_VALIDATION_EXHAUSTED', true);
+      expect(decision.response).toBe('De qué curso te interesa conocer el precio?');
+      expect(decision.reason_code).toBe('AGENT_A_VALIDATION_EXHAUSTED');
+    });
+
+    it('keeps the technical floor, with its real reason, when the rejection was not about fact wording', () => {
+      const claimed = claimedTurn({
+        allowed_response_types: ['commercial_reply', 'technical_fallback'],
+        batch_message_content: 'Me dan detalles sobre el plan de USD 25?', offering_names: ['Inglés 1'], payment_options: plans,
+      });
+      expect(technicalContinuityFallback(claimed, undefined, 'AGENT_A_VALIDATION_EXHAUSTED')).toMatchObject({
+        response: 'Perdón, no te entendí bien, a qué te refieres?', reason_code: 'AGENT_A_VALIDATION_EXHAUSTED' });
+      expect(technicalContinuityFallback(claimed).reason_code).toBe('MODEL_UNAVAILABLE');
+    });
+
+    it('a payment report that names a plan amount keeps its precedence over the price answer', () => {
+      const decision = technicalContinuityFallback(claimedTurn({
+        allowed_response_types: ['commercial_reply', 'technical_fallback'],
+        batch_message_content: 'ya pagué el plan de USD 30', offering_names: ['Inglés 1'], payment_options: plans,
+      }), undefined, 'AGENT_A_VALIDATION_EXHAUSTED', true);
+      expect(decision.response).not.toMatch(/USD/u);
+    });
+
     it('uses the natural clarification only for an unclassifiable message', () => {
       const fallback = modelUnavailableFallback(claimedTurn({
         batch_message_content: 'mmm', offering_names: ['Inglés 1'], payment_options: plans,

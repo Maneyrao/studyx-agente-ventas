@@ -2409,7 +2409,7 @@ describe('processInboundTurn hot path', () => {
     expect(actionSpies.commit).toHaveBeenCalledTimes(1);
     expect(actionSpies.commit.mock.calls[0]![0].input).toMatchObject({
       agent_turn_v2: null,
-      decision: { kind: 'reply', reason_code: 'MODEL_UNAVAILABLE', business_action: null },
+      decision: { kind: 'reply', reason_code: 'AGENT_A_VALIDATION_EXHAUSTED', business_action: null },
     });
     expect(JSON.stringify(actionSpies.commit.mock.calls[0]![0].input)).not.toContain('sin costo extra');
     expect(actionSpies.recovery).not.toHaveBeenCalled();
@@ -3467,7 +3467,7 @@ describe('processInboundTurn hot path', () => {
 
     const commits = actionSpies.commit.mock.calls.map(call => call[0].input);
     expect(actionSpies.recovery).toHaveBeenCalledTimes(1);
-    expect(commits.at(-1)!.decision).toMatchObject({ kind: 'reply', reason_code: 'MODEL_UNAVAILABLE' });
+    expect(commits.at(-1)!.decision).toMatchObject({ kind: 'reply', reason_code: 'AGENT_A_VALIDATION_EXHAUSTED' });
     expect(commits.at(-1)!.agent_turn_v2).toBeNull();
     // The refused effect commit aside, what reached the customer never claims a link nor «no te entendí».
     expect(JSON.stringify(commits.at(-1))).not.toMatch(/suppress|te mando el enlace/iu);
@@ -3533,7 +3533,7 @@ describe('processInboundTurn hot path', () => {
 
     const commits = actionSpies.commit.mock.calls.map(call => call[0].input);
     // A non-link rejection does not use whole-turn recovery: it goes straight to the continuity floor.
-    expect(commits.at(-1)!.decision).toMatchObject({ kind: 'reply', reason_code: 'MODEL_UNAVAILABLE' });
+    expect(commits.at(-1)!.decision).toMatchObject({ kind: 'reply', reason_code: 'AGENT_A_VALIDATION_EXHAUSTED' });
     expect(commits.at(-1)!.agent_turn_v2).toBeNull();
     // The refused effect commit aside, what reached the customer never claims a link nor «no te entendí».
     expect(JSON.stringify(commits.at(-1))).not.toMatch(/suppress|te mando el enlace/iu);
@@ -3603,7 +3603,7 @@ describe('processInboundTurn hot path', () => {
 
     const commits = actionSpies.commit.mock.calls.map(call => call[0].input);
     expect(actionSpies.recovery).toHaveBeenCalledTimes(1);
-    expect(commits.at(-1)!.decision).toMatchObject({ kind: 'reply', reason_code: 'MODEL_UNAVAILABLE' });
+    expect(commits.at(-1)!.decision).toMatchObject({ kind: 'reply', reason_code: 'AGENT_A_VALIDATION_EXHAUSTED' });
     expect(commits.at(-1)!.agent_turn_v2).toBeNull();
     // The refused effect commit aside, what reached the customer never claims a link nor «no te entendí».
     expect(JSON.stringify(commits.at(-1))).not.toMatch(/suppress|te mando el enlace/iu);
@@ -3775,7 +3775,7 @@ describe('processInboundTurn hot path', () => {
       expect(actionSpies.commit.mock.calls[4]![0].input).toMatchObject({
         agent_turn_v2: null,
         decision: {
-          kind: 'reply', response_type: 'commercial_reply', reason_code: 'MODEL_UNAVAILABLE',
+          kind: 'reply', response_type: 'commercial_reply', reason_code: 'AGENT_A_VALIDATION_EXHAUSTED',
         },
       });
       expect(createMessage).toHaveBeenCalledTimes(1);
@@ -7184,7 +7184,7 @@ describe('processInboundTurn — decision provider selection', () => {
     expect(actionSpies.geminiDecision).not.toHaveBeenCalled();
     expect(actionSpies.commit.mock.calls[0]?.[0]?.input?.decision).toMatchObject({
       response_type: 'commercial_reply',
-      reason_code: 'MODEL_UNAVAILABLE',
+      reason_code: 'AGENT_A_CONFIGURATION_MISSING',
       next_state: 'waiting_user',
     });
 
