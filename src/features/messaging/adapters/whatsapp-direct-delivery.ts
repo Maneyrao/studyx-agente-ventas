@@ -96,14 +96,19 @@ async function settleConfirmedRefusal(db:DbClient,row:Attempt,deps:DirectWhatsAp
 const CANCELLABLE_HOLDS = new Set(['NEWER_INBOUND', 'WHATSAPP_WINDOW_CLOSED']);
 async function cancelUnsentPart(db: DbClient, part: AuthorizedWhatsAppPart, reason: string) {
   if (!CANCELLABLE_HOLDS.has(reason)) return;
-  const cancelled = await db`UPDATE outbound_deliveries od SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
-    WHERE od.message_id=${part.id}::uuid AND od.attempt_count=${part.attempt} AND od.provider_message_id IS NULL
-      AND od.state IN ('pending','leased','failed_retryable')
-      AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_direct_attempts a WHERE a.outbound_id=od.message_id)
-    RETURNING od.id`;
+  // One transaction (a savepoint when the caller already holds one): a delivery is never cancelled while its outbox event stays live.
+  const atomically = 'begin' in db ? db.begin.bind(db) : db.savepoint.bind(db);
+  const cancelled = await atomically(async (tx: DbClient) => {
+    const rows = await tx`UPDATE outbound_deliveries od SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
+      WHERE od.message_id=${part.id}::uuid AND od.attempt_count=${part.attempt} AND od.provider_message_id IS NULL
+        AND od.state IN ('pending','leased','failed_retryable')
+        AND NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_direct_attempts a WHERE a.outbound_id=od.message_id)
+      RETURNING od.id`;
+    if (rows.length) await tx`UPDATE outbox_events SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
+      WHERE delivery_id=${rows[0].id}::uuid AND state IN ('pending','leased','failed_retryable')`;
+    return rows;
+  });
   if (!cancelled.length) return;
-  await db`UPDATE outbox_events SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
-    WHERE delivery_id=${cancelled[0].id}::uuid AND state IN ('pending','leased','failed_retryable')`;
   // A cancelled piece fails the course-material delivery so the programme can be offered again.
   await reconcileCourseMaterialDelivery(db, { messageId: part.id });
 }
