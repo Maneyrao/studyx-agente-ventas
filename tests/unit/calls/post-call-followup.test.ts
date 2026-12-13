@@ -293,6 +293,8 @@ describe('post-call followup delivery boundary', () => {
       const store = storeFor({ status: 'failed', result: null });
       const recordFollowupFailure = vi.fn(async () => ({ attempts: 1 }));
       store.recordFollowupFailure = recordFollowupFailure;
+      const recordFollowupDeferral = vi.fn(async () => undefined);
+      store.recordFollowupDeferral = recordFollowupDeferral;
       for (let i = 0; i < 3; i++) {
         const result = await runPostCallFollowup({ trace_id: `trace-hold-${i}` }, {
           store,
@@ -302,6 +304,8 @@ describe('post-call followup delivery boundary', () => {
         expect(result.sent).toBe(0);
       }
       expect(recordFollowupFailure).not.toHaveBeenCalled();
+      expect(recordFollowupDeferral).toHaveBeenCalledTimes(3);
+      expect(recordFollowupDeferral).toHaveBeenCalledWith({ call_id: expect.any(String), reason });
     });
 
   it('still records a failed attempt for a real send failure', async () => {

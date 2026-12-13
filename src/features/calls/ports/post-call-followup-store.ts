@@ -127,4 +127,13 @@ export interface PostCallFollowupStore {
     readonly call_id: string;
     readonly error_code: string;
   }): Promise<{ readonly attempts: number }>;
+
+  /**
+   * Defer a follow-up held for an operational reason: retry in ~2 minutes
+   * without spending an attempt. Optional so narrow test doubles keep their surface.
+   */
+  recordFollowupDeferral?(input: {
+    readonly call_id: string;
+    readonly reason: string;
+  }): Promise<void>;
 }

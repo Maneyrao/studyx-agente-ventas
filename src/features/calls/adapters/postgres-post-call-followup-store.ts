@@ -846,6 +846,18 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     return { attempts: row?.attempts ?? 0 };
   }
 
+  async recordFollowupDeferral(input: {
+    call_id: string;
+    reason: string;
+  }): Promise<void> {
+    await this.db`
+      UPDATE call_sessions
+      SET post_call_followup_last_error = ${input.reason},
+          post_call_followup_next_at = now() + interval '2 minutes'
+      WHERE id = ${input.call_id}::uuid
+    `;
+  }
+
   async markFollowupCompleted(input: {
     call_id: string;
     contact_id: string;

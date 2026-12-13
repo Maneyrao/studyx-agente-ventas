@@ -83,6 +83,19 @@ async function recordFailedAttempt(
   }
 }
 
+async function recordDeferral(
+  deps: PostCallFollowupDependencies,
+  call: { readonly call_id: string },
+  reason: string,
+): Promise<void> {
+  if (!deps.store.recordFollowupDeferral) return;
+  try {
+    await deps.store.recordFollowupDeferral({ call_id: call.call_id, reason });
+  } catch {
+    // Retry bookkeeping must never mask the original hold.
+  }
+}
+
 export async function runPostCallFollowup(
   input: PostCallFollowupInput,
   deps: PostCallFollowupDependencies
@@ -352,8 +365,9 @@ export async function runPostCallFollowup(
         failed += 1;
         const failureReason = technicalCode(delivery.reason ?? `OUTBOUND_${delivery.outcome.toUpperCase()}`, 'OUTBOUND_UNCLASSIFIED_FAILURE');
         findings.push({ call_id: call.call_id, action: 'error', reason: failureReason });
-        // A hold proves nothing was sent for an operational reason; it must not exhaust the retry budget.
-        if (!isOperationalHold(failureReason)) await recordFailedAttempt(deps, call, input.trace_id, failureReason);
+        // A hold proves nothing was sent for an operational reason: defer without spending an attempt.
+        if (isOperationalHold(failureReason)) await recordDeferral(deps, call, failureReason);
+        else await recordFailedAttempt(deps, call, input.trace_id, failureReason);
         continue;
       }
 

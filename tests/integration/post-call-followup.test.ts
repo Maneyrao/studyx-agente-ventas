@@ -1585,6 +1585,52 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       } finally { harness.restore(); }
     });
 
+    const holdSender = (reason: string) => async () => ({ outcome: 'retryable' as const, channel: 'whatsapp' as const, providerMessageId: null, deliveryId: null, reason });
+    const composeOk = (callId: string) => () => composeFollowup({
+      brief: { schema_version: 1, scenario: 'call_failed' } as never,
+      call: { call_id: callId } as never, context: { customer: { contact_intake: {} }, selected_course: null, call_context: { course_interest: 'Python' } } as never,
+    });
+
+    it('defers a webhook-path follow-up held operationally without spending an attempt, and retell-recovery sends it once after next_at', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      const compose = composeOk(fixture.callId);
+      const harness = await setup(fixture, compose);
+      try {
+        const held = await runPostCallFollowup(
+          { trace_id: randomUUID(), call_id: fixture.callId, grace_seconds: 0 },
+          { store, composeFollowup: compose, sendOutbound: holdSender('WHATSAPP_ROUTE_STALE_OR_IN_FLIGHT') },
+        );
+        expect(held.sent).toBe(0);
+        expect(await attemptsOf(fixture.callId)).toEqual({ attempts: 0, error: 'WHATSAPP_ROUTE_STALE_OR_IN_FLIGHT', due: true });
+        await harness.cron();
+        expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(0);
+        await sql`UPDATE call_sessions SET post_call_followup_next_at = now() - interval '1 second' WHERE id = ${fixture.callId}::uuid`;
+        expect((await harness.cron()).status).toBe(200);
+        expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
+        expect(await systemCallResultEventCount(fixture.callId)).toBe(1);
+        await harness.cron();
+        expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
+      } finally { harness.restore(); }
+    });
+
+    it('does not retry a held follow-up whose call ended more than 24 hours ago', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      let calls = 0;
+      const compose = async () => { calls += 1; return composeOk(fixture.callId)(); };
+      const harness = await setup(fixture, compose);
+      try {
+        await runPostCallFollowup(
+          { trace_id: randomUUID(), call_id: fixture.callId, grace_seconds: 0 },
+          { store, composeFollowup: compose, sendOutbound: holdSender('DIRECT_DISABLED') },
+        );
+        const before = calls;
+        await sql`UPDATE call_sessions SET completed_at = now() - interval '25 hours', post_call_followup_next_at = now() - interval '1 second' WHERE id = ${fixture.callId}::uuid`;
+        await harness.cron();
+        expect(calls).toBe(before);
+        expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(0);
+      } finally { harness.restore(); }
+    });
+
     it('does not retry a failed follow-up before next_at even when it is a freshly recovered call', async () => {
       const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
       let calls = 0;

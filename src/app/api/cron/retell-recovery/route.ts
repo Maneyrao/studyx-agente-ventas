@@ -29,8 +29,10 @@ export async function GET(request: Request) {
             OR cs.completed_at < now() - interval '120 seconds')
           AND (cs.post_call_followup_next_at IS NULL OR cs.post_call_followup_next_at <= now())
           )
-          -- Short retry of a failed follow-up (attempts 1..2, then it stops).
-          OR (cs.post_call_followup_attempts BETWEEN 1 AND 2 AND cs.post_call_followup_next_at <= now()))
+          -- Short retry of a failed (attempts 1..2) or operationally held (attempts 0) follow-up,
+          -- only while the call is under 24 h old so a lasting hold is not retried forever.
+          OR (cs.post_call_followup_attempts BETWEEN 0 AND 2 AND cs.post_call_followup_next_at IS NOT NULL
+            AND cs.post_call_followup_next_at <= now() AND cs.completed_at > now() - interval '24 hours'))
         AND NOT EXISTS (SELECT 1 FROM channel_events ce WHERE ce.event_kind = 'system_call_result'
           AND ce.external_event_id = 'system:call_result:' || cs.id::text)
       ORDER BY cs.retell_recovered_at DESC NULLS LAST LIMIT 3
