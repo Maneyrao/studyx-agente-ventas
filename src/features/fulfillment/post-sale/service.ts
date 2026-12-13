@@ -1,4 +1,4 @@
-import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
+import { laneOn, SYSTEM_JOB_LEASE_LOST } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import { fallbackPostSaleNarrative } from '@/shared/conversation/post-sale-instructions';
@@ -419,6 +419,12 @@ export async function deliverNotification(id: string, input: { claim_token: stri
       event_key: `${evidenceKey}:egress-rejection`, payload: { code: 'POST_SALE_EGRESS_INVALID', subject: 'post_sale_narrative' },
     }, db);
     return { outcome: 'invalid_content' as const, reason: 'POST_SALE_EGRESS_INVALID' as const };
+  }
+  // A lane job whose lease lapsed must not freeze the row as ambiguous: hand it back so the new lease holder sends it.
+  if (input.leaseGuard && !await input.leaseGuard()) {
+    await db`UPDATE post_sale_notifications SET status='queued', lease_until=NULL
+      WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='processing' AND claim_token=${input.claim_token}::uuid`;
+    return { outcome: 'queued' as const, reason: SYSTEM_JOB_LEASE_LOST };
   }
   const [locked] = await db<Array<{ id: string }>>`
     UPDATE post_sale_notifications SET status = 'ambiguous', last_error_code = 'SEND_IN_PROGRESS'

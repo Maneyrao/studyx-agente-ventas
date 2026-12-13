@@ -97,6 +97,23 @@ run('post-sale on the WhatsApp system job lane (STUDYX_LANE_POST_SALE)', () => {
     expect((await jobs(f))[0]).toMatchObject({ state: 'completed', settlement_kind: 'completed' });
   });
 
+  it('a handler that outlived its lease hands the row back as queued instead of freezing it ambiguous', async () => {
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true'); laneOn();
+    const f = await fixture(); const h = harness();
+    await dispatchNotifications(f.paymentId, h.deps);
+    const lanes = new PostgresWhatsAppInboxJobs(db!, f.scope);
+    const stale = await lanes.claimWork('worker-a', 60_000, 300);
+    if (!stale || !('systemJobId' in stale)) throw new Error('expected a system job');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    expect(await runPostSaleLaneJob(stale, h.deps)).toMatchObject({ outcome: 'retryable', reason: 'SYSTEM_JOB_LEASE_LOST' });
+    expect(h.sender).not.toHaveBeenCalled();
+    expect(await ledger(f)).toMatchObject({ status: 'queued' });
+    const fresh = await lanes.claimWork('worker-b', 60_000, 30_000);
+    if (!fresh || !('systemJobId' in fresh)) throw new Error('expected the reclaimed job');
+    expect(await runPostSaleLaneJob(fresh, h.deps)).toMatchObject({ outcome: 'sent' });
+    expect(h.sent).toHaveLength(1);
+  });
+
   it('does not re-claim a queued row from dispatchNotifications', async () => {
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true'); laneOn();
     const f = await fixture(); const h = harness();
