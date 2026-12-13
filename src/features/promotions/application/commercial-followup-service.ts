@@ -986,9 +986,12 @@ export async function deliverCommercialFollowupV1(
     readonly claim_token: string;
     readonly botpress_conversation_id: string;
     readonly narrative: z.infer<typeof CommercialFollowupNarrativeSchema>;
+    /** When composing began; callers that compose the narrative themselves pass the time they started. Defaults to now. */
+    readonly composed_after?: Date;
   },
   deps: { readonly db?: postgres.Sql; readonly sender?: ManagedOutboundSender; readonly consumer?: 'meta' | 'botpress' } = {},
 ) {
+  const composedAfter = input.composed_after ?? new Date();
   const db = deps.db ?? await defaultDatabase();
   const narrative = CommercialFollowupNarrativeSchema.parse(input.narrative);
   const prepared = await db.begin(async (tx) => {
@@ -1060,7 +1063,7 @@ export async function deliverCommercialFollowupV1(
     `;
     if (!locked[0]) return { outcome: 'claim_lost' as const };
     if (queue) {
-      await queueOnWhatsAppLane(tx, { id, source, route: queue, claimToken: input.claim_token, message: outboundMessage, authorization });
+      await queueOnWhatsAppLane(tx, { id, source, route: queue, claimToken: input.claim_token, message: outboundMessage, authorization, composedAfter });
       return { outcome: 'queued' as const };
     }
     return { outcome: 'ready' as const, source, authorization, outboundMessage };
@@ -1193,12 +1196,13 @@ export async function scheduleCommercialFollowupRetryV1(
   if (source?.route_current && source.route_owner === 'meta' && source.due_at.getTime() <= Date.now()) {
     const claim = await claimCommercialFollowupV1(id, source.botpress_conversation_id, `meta:${id}`, {db,consumer:'meta'});
     if (!claim.claimed) return {scheduled:false as const,provider_event_id:null};
+    const composedAfter = new Date();
     try {
       const { composeCommercialFollowupNarrative } = await import('./compose-commercial-followup');
       const { executeCommercialFollowup } = await import('@/shared/conversation/commercial-followup-generation');
       const delivered = await executeCommercialFollowup({claim,
         generate:()=>source.whatsapp_narrative ? Promise.resolve(CommercialFollowupNarrativeSchema.parse(source.whatsapp_narrative)) : composeCommercialFollowupNarrative(claim,deps.fetchImpl),
-        deliver:narrative=>deliverCommercialFollowupV1(id,{claim_token:claim.claim_token,botpress_conversation_id:source.botpress_conversation_id,narrative},{db,consumer:'meta'}),
+        deliver:narrative=>deliverCommercialFollowupV1(id,{claim_token:claim.claim_token,botpress_conversation_id:source.botpress_conversation_id,narrative,composed_after:composedAfter},{db,consumer:'meta'}),
       });
       return {scheduled:delivered.outcome === 'sent' || delivered.outcome === 'queued',provider_event_id:null,...(delivered.outcome==='held'?{held:true}:{} )};
     } catch {
@@ -1408,7 +1412,7 @@ type CourseBonusLanePayload = {
 
 async function queueOnWhatsAppLane(tx: postgres.TransactionSql, input: {
   id: string; source: FollowupSource; route: OwnedWhatsAppRoute; claimToken: string; message: string;
-  authorization: ReturnType<typeof buildAuthorizedEgress>;
+  authorization: ReturnType<typeof buildAuthorizedEgress>; composedAfter: Date;
 }) {
   const { id, source, route } = input;
   const payload: CourseBonusLanePayload = {
@@ -1418,7 +1422,7 @@ async function queueOnWhatsAppLane(tx: postgres.TransactionSql, input: {
   };
   await tx`SELECT studyx_private.whatsapp_system_enqueue(${source.workspace_id}::uuid,${route.scope.wabaId},${route.scope.phoneNumberId},
     ${source.contact_id}::uuid,'course_bonus',${id}::uuid,${'course-bonus-followup:' + id},${tx.json(payload as never)},
-    ${tx.json({ owner: route.owner, revision: route.revision })},${new Date().toISOString()}::timestamptz,'contact_hours',
+    ${tx.json({ owner: route.owner, revision: route.revision })},${input.composedAfter.toISOString()}::timestamptz,'contact_hours',
     ${route.windowExpiresAt}::timestamptz,${source.expires_at ? source.expires_at.toISOString() : null}::timestamptz)`;
 }
 

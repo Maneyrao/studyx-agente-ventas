@@ -68,6 +68,8 @@ export async function sendCallAppointmentReminders(deps: {
         totals.blocked += 1;
         return;
       }
+      // Taken before composing: anything the contact writes while the reminder is being composed makes it stale.
+      const composedAfter = (deps.now ?? (() => new Date()))();
       const text = appointment.reminder_text ?? (template ? APPOINTMENT_TEMPLATE_TEXT : await deps.compose({
         brief: { schema_version: 1, scenario: 'appointment_availability', objective: 'confirm_appointment_availability',
           payment_state: 'not_applicable', allowed_next_steps: ['continue_chat'] },
@@ -85,7 +87,7 @@ export async function sendCallAppointmentReminders(deps: {
       if (!verifyAuthorizedEgress({content: text, manifest: authorizedEgress}).ok) throw new Error('UNSUPPORTED_REMINDER');
       if (!await deps.store.prepare(appointment, text)) return;
       if (lane && appointment.lane && deps.store.enqueue) {
-        if (await deps.store.enqueue(appointment, { ...appointment.lane, composedAfter: (deps.now ?? (() => new Date()))(),
+        if (await deps.store.enqueue(appointment, { ...appointment.lane, composedAfter,
           payload: { destination: appointment.destination, text, authorizedEgress, workspaceId: appointment.workspace_id,
             contactId: appointment.contact_id, conversationId: appointment.conversation_id, revision: appointment.revision,
             useTemplate: appointment.use_template, userPhone: appointment.user_phone, botPhoneNumberId: appointment.bot_phone_number_id } })) queued += 1;

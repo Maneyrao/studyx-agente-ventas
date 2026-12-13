@@ -266,4 +266,14 @@ run('chat follow-ups on the per-chat WhatsApp system lane', () => {
     expect((await systemJobs(f.job.id))[0]).toMatchObject({ state: 'completed', settler_pending: false });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+  it('stamps composed_after before composing, so a message that arrives while composing supersedes the follow-up', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    let composingAt = 0;
+    await sendChatFollowups({ store: new PostgresChatFollowups(db), sender: (to: string) => createManagedOutboundSender(db, to, undefined, true, undefined, true),
+      compose: async () => { composingAt = Date.now(); await new Promise(resolve => setTimeout(resolve, 50)); return 'Retomamos por aquí?'; } });
+    const [job] = await systemJobs(f.job.id);
+    expect(new Date(job.composed_after).getTime()).toBeLessThanOrEqual(composingAt);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
 });

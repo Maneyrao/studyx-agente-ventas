@@ -82,6 +82,8 @@ export async function sendChatFollowups(deps: {
           return;
         }
       }
+      // Taken before composing: anything the contact writes while the message is being composed makes it stale.
+      const composedAfter = (deps.now ?? (() => new Date()))();
       const text = (row.resume_text ?? await deps.compose({ academyName, firstName, topic: row.topic })).trim();
       const authorizedEgress = buildAuthorizedEgress({ content: text, authorized_urls: [], protected_facts: [] });
       if (!text || !verifyAuthorizedEgress({ content: text, manifest: authorizedEgress }).ok) {
@@ -94,7 +96,6 @@ export async function sendChatFollowups(deps: {
         return;
       }
       if (lane && destination.route && deps.store.enqueue) {
-        const composedAfter = (deps.now ?? (() => new Date()))();
         const windowExpiresAt = quietHours?.windowExpiresAt;
         if (windowExpiresAt && await deps.store.enqueue(row, {
           ...destination.route, composedAfter, windowExpiresAt,

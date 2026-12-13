@@ -152,7 +152,8 @@ export const SILENCE_AMBIGUOUS_REASON = /AMBIGUOUS|TIMEOUT|UNREADABLE|MESSAGE_ID
  * lease: the cron cannot re-claim it and the settler closes it. The guarded CAS runs first and the job is enqueued in
  * the SAME transaction only if it won, so a stopped or re-leased offer never gets a job. Returns whether it queued.
  */
-export async function queueSilenceOffer(db: DbClient, scope: Scope, row: Offer, text: string, authorizedEgress: unknown): Promise<boolean> {
+export async function queueSilenceOffer(db: DbClient, scope: Scope, row: Offer, text: string, authorizedEgress: unknown,
+  composedAfter: Date = new Date()): Promise<boolean> {
   const payload = { workspaceSlug: scope.workspaceSlug, phoneId: scope.phoneId, decisionId: row.decision_id, leaseToken: row.lease_token,
     workspaceId: row.workspace_id, contactId: row.contact_id, conversationId: row.conversation_id, destination: row.destination,
     callOfferCount: row.call_offer_count, routeSnapshot: row.route_snapshot, text, authorizedEgress };
@@ -164,7 +165,7 @@ export async function queueSilenceOffer(db: DbClient, scope: Scope, row: Offer, 
     if (!won.length) return false;
     await tx`SELECT studyx_private.whatsapp_system_enqueue(${row.workspace_id}::uuid,${row.waba_id},${scope.phoneId},${row.contact_id}::uuid,
       'silence_offer',${row.decision_id}::uuid,${'silence-call:' + row.decision_id},${JSON.stringify(payload)}::text::jsonb,
-      ${JSON.stringify(row.route_snapshot)}::text::jsonb,now(),'contact_hours',NULL,${notAfter}::timestamptz)`;
+      ${JSON.stringify(row.route_snapshot)}::text::jsonb,${composedAfter.toISOString()}::timestamptz,'contact_hours',NULL,${notAfter}::timestamptz)`;
     return true;
   };
   return 'begin' in db ? await (db as postgres.Sql).begin(tx => queue(tx as unknown as DbClient)) as boolean : queue(db);
@@ -194,6 +195,8 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
       now: (deps.now ?? (() => new Date()))(),
     }).allowed) { counts.deferred++; return; }
     try {
+      // Taken before composing: anything the contact writes while the offer is being composed makes it stale.
+      const composedAfter = (deps.now ?? (() => new Date()))();
       const { text, authorizedEgress } = await variedInvitation(row, deps.compose);
       if (!await stillSilent(db, scope, row)) return stop();
       const saved = await db`UPDATE agent_a_silence_offers SET body=${text}
@@ -201,7 +204,7 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
           AND delivery_id IS NULL AND stopped_at IS NULL RETURNING decision_id`;
       if (!saved.length) return;
       if (silenceOfferLaneEnabled() && row.route_snapshot.owner === 'meta' && row.waba_id) {
-        if (await queueSilenceOffer(db, scope, row, text, authorizedEgress)) counts.queued = (counts.queued ?? 0) + 1;
+        if (await queueSilenceOffer(db, scope, row, text, authorizedEgress, composedAfter)) counts.queued = (counts.queued ?? 0) + 1;
         return;
       }
       const result = await deps.sender(row.destination, () => reserveSlot(db, scope, row))({

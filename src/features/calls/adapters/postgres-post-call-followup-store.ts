@@ -857,7 +857,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       await tx`
         SELECT studyx_private.whatsapp_system_enqueue(${call.workspace_id!}::uuid, ${route.scope.wabaId}, ${route.scope.phoneNumberId},
           ${call.contact_id}::uuid, 'post_call', ${call.call_id}::uuid, ${`post-call:${call.call_id}`}, ${tx.json(payload as never)},
-          ${tx.json({ owner: 'meta' })}, now(), 'none', NULL,
+          ${tx.json({ owner: 'meta' })}, ${(input.composed_after ?? new Date()).toISOString()}::timestamptz, 'none', NULL,
           (SELECT COALESCE(completed_at, updated_at) + interval '24 hours' FROM call_sessions WHERE id = ${call.call_id}::uuid))`;
       return 'queued' as const;
     });

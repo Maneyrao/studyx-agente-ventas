@@ -121,6 +121,8 @@ export interface PostCallFollowupStore {
     readonly narrative_schedule: string | null;
     readonly narrative_payment: boolean | null;
     readonly trace_id: string;
+    /** When composing began (defaults to now): a contact message after it makes the follow-up stale. */
+    readonly composed_after?: Date;
   }): Promise<'queued' | 'not_lane' | 'skipped'>;
 
   /** Durable completion marker written only after a provider accepts the message. */

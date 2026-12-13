@@ -288,6 +288,8 @@ export async function runPostCallFollowup(
 
       // Agent A owns this message too. Persist the first authored draft before
       // any send so concurrent workers and delivery/marker recovery use one text.
+      // Taken before composing: anything the contact writes while the follow-up is being composed makes it stale.
+      const composedAfter = new Date();
       let content = await deps.store.readFollowupNarrative(call);
       let narrativeContext: PostCallNarrativeContext | undefined;
       let narrativeSchedule = content === null ? call.followup_schedule_version
@@ -346,7 +348,7 @@ export async function runPostCallFollowup(
       // carries everything the send needs; the ledger row is parked until the lane settles it.
       if (laneOn('POST_CALL') && call.channel === 'whatsapp' && deps.store.enqueueLaneFollowup) {
         const lane = await deps.store.enqueueLaneFollowup({ call, content, authorizedEgress, brief: verdict.brief,
-          narrative_schedule: narrativeSchedule ?? null, narrative_payment: narrativePayment, trace_id: input.trace_id });
+          narrative_schedule: narrativeSchedule ?? null, narrative_payment: narrativePayment, trace_id: input.trace_id, composed_after: composedAfter });
         if (lane !== 'not_lane') {
           log('calls.post_call_followup.lane_enqueued', { trace_id: input.trace_id, call_id: call.call_id, lane, idempotency_key: `post-call:${call.call_id}` });
           findings.push({ call_id: call.call_id, action: 'skip', reason: lane === 'queued' ? 'QUEUED_ON_LANE' : 'LANE_LEDGER_NOT_CLAIMABLE' });
