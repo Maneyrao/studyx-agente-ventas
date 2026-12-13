@@ -5,6 +5,7 @@ import type { ComposePostCallFollowup, PostCallNarrativeContext } from '../ports
 import type { SendOutboundMessageInput, SendOutboundMessageResult } from '@/features/messaging/application/send-outbound-message';
 import { protectedFactsInContentV1, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import { CALL_START_TIMEOUT_SECONDS } from '../domain/call-timeouts';
+import { logger } from '@/lib/observability/structured-log';
 
 /**
  * Spec 007 — el sweep que cierra el loop B→A: una llamada en estado terminal
@@ -58,6 +59,25 @@ const DEFAULT_GRACE_SECONDS = 120;
 
 function technicalCode(value: unknown, fallback = 'FOLLOWUP_PROCESSING_FAILED'): string {
   return typeof value === 'string' && /^[A-Z][A-Z0-9_]{0,127}$/.test(value) ? value : fallback;
+}
+
+const MAX_FOLLOWUP_ATTEMPTS = 3;
+
+async function recordFailedAttempt(
+  deps: PostCallFollowupDependencies,
+  call: { readonly call_id: string },
+  traceId: string,
+  errorCode: string,
+): Promise<void> {
+  if (!deps.store.recordFollowupFailure) return;
+  try {
+    const { attempts } = await deps.store.recordFollowupFailure({ call_id: call.call_id, error_code: errorCode });
+    if (attempts >= MAX_FOLLOWUP_ATTEMPTS) {
+      logger.error({ event: 'calls.post_call_followup.exhausted', trace_id: traceId, call_id: call.call_id, attempts, error_code: errorCode });
+    }
+  } catch {
+    // Retry bookkeeping must never mask the original failure.
+  }
 }
 
 export async function runPostCallFollowup(
@@ -327,11 +347,9 @@ export async function runPostCallFollowup(
           continue;
         }
         failed += 1;
-        findings.push({
-          call_id: call.call_id,
-          action: 'error',
-          reason: technicalCode(delivery.reason ?? `OUTBOUND_${delivery.outcome.toUpperCase()}`, 'OUTBOUND_UNCLASSIFIED_FAILURE'),
-        });
+        const failureReason = technicalCode(delivery.reason ?? `OUTBOUND_${delivery.outcome.toUpperCase()}`, 'OUTBOUND_UNCLASSIFIED_FAILURE');
+        findings.push({ call_id: call.call_id, action: 'error', reason: failureReason });
+        await recordFailedAttempt(deps, call, input.trace_id, failureReason);
         continue;
       }
 
@@ -352,7 +370,9 @@ export async function runPostCallFollowup(
       sent += 1;
     } catch (error) {
       failed += 1;
-      findings.push({ call_id: call.call_id, action: 'error', reason: technicalCode(error instanceof Error ? error.message : null) });
+      const failureCode = technicalCode(error instanceof Error ? error.message : null);
+      findings.push({ call_id: call.call_id, action: 'error', reason: failureCode });
+      await recordFailedAttempt(deps, call, input.trace_id, failureCode);
       log('calls.post_call_followup.failed', {
         trace_id: input.trace_id,
         call_id: call.call_id,

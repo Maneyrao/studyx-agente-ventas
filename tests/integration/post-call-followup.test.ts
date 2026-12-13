@@ -28,6 +28,8 @@ import { PostgresRetellContactToolStore } from '@/features/calls/adapters/postgr
 import * as config from '@/lib/config';
 import * as dispatchProvider from '@/app/api/agent/calls/[call_id]/dispatch/route-dependencies';
 import * as managedOutbound from '@/features/messaging/adapters/managed-outbound';
+import * as retellRecovery from '@/features/calls/adapters/retell-recovery';
+import { logger } from '@/lib/observability/structured-log';
 import * as agentANarrative from '@/features/calls/adapters/agent-a-post-call-narrative';
 import type { ComposePostCallFollowupInput } from '@/features/calls/ports/post-call-followup-composer';
 import { buildPostCallNarrativeEgress } from '@/features/calls/domain/post-call-narrative-egress';
@@ -1522,6 +1524,98 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       expect(sends).toHaveLength(1);
       expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
     } finally { selection.mockRestore();composer.mockRestore();vi.unstubAllGlobals();vi.unstubAllEnvs(); }
+  });
+
+  describe('short-interval retry via the retell-recovery cron (#8)', () => {
+    const attemptsOf = async (callId: string) => (await sql<Array<{ attempts: number; error: string | null; due: boolean | null }>>`
+      SELECT post_call_followup_attempts AS attempts, post_call_followup_last_error AS error,
+             post_call_followup_next_at > now() AS due
+      FROM call_sessions WHERE id = ${callId}::uuid
+    `)[0];
+    const makeSender = () => (input: Parameters<typeof sendOutboundMessage>[0]) => sendOutboundMessage(input, {
+      identities: new PostgresChannelIdentityStore(sql), channels: { whatsapp: postCallChannel }, preferenceOrder: ['whatsapp'],
+      contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
+      sideEffectAuthorizer: { authorize: async () => ({ allowed: true as const, reason: null }) }, db: sql,
+    });
+    async function setup(fixture: { workspaceId: string }, compose: () => Promise<string>) {
+      const [workspace] = await sql<Array<{ slug: string }>>`SELECT slug FROM workspaces WHERE id = ${fixture.workspaceId}::uuid`;
+      vi.stubEnv('CRON_SECRET', 'retry-cron-secret');
+      vi.stubEnv('RETELL_API_KEY', 'retry-retell-key');
+      const spies = [
+        vi.spyOn(config, 'loadBusinessWorkspaceConfig').mockReturnValue({ workspaceSlug: workspace.slug } as never),
+        vi.spyOn(retellRecovery, 'recoverRetellCalls').mockResolvedValue({} as never),
+        vi.spyOn(agentANarrative, 'createAgentAPostCallComposer').mockReturnValue(compose as never),
+        vi.spyOn(managedOutbound, 'createManagedOutboundSender').mockReturnValue(makeSender() as never),
+      ];
+      const { GET } = await import('@/app/api/cron/retell-recovery/route');
+      return {
+        cron: () => GET(new Request('http://localhost/api/cron/retell-recovery', { headers: { authorization: 'Bearer retry-cron-secret' } })),
+        restore: () => { spies.forEach((spy) => spy.mockRestore()); vi.unstubAllEnvs(); },
+      };
+    }
+    const firstAttempt = (callId: string, compose: () => Promise<string>) => runPostCallFollowup(
+      { trace_id: randomUUID(), call_id: callId, grace_seconds: 0 },
+      { store, composeFollowup: compose, sendOutbound: makeSender() },
+    );
+
+    it('retries a failed follow-up after next_at and sends it once', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      let calls = 0;
+      const compose = async () => {
+        calls += 1;
+        if (calls === 1) throw new Error('COMPOSER_UNAVAILABLE');
+        return composeFollowup({
+          brief: { schema_version: 1, scenario: 'call_failed' } as never,
+          call: { call_id: fixture.callId } as never, context: { customer: { contact_intake: {} }, selected_course: null, call_context: { course_interest: 'Python' } } as never,
+        });
+      };
+      const harness = await setup(fixture, compose);
+      try {
+        expect((await firstAttempt(fixture.callId, compose)).failed).toBe(1);
+        expect(await attemptsOf(fixture.callId)).toEqual({ attempts: 1, error: 'COMPOSER_UNAVAILABLE', due: true });
+        expect((await harness.cron()).status).toBe(200);
+        expect(calls).toBe(1);
+        await sql`UPDATE call_sessions SET post_call_followup_next_at = now() - interval '1 second' WHERE id = ${fixture.callId}::uuid`;
+        expect((await harness.cron()).status).toBe(200);
+        expect(calls).toBe(2);
+        expect(await systemCallResultEventCount(fixture.callId)).toBe(1);
+        expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
+        await harness.cron();
+        expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
+      } finally { harness.restore(); }
+    });
+
+    it('excludes an exhausted call from the daily listPendingFollowups sweep', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      const listed = async () => (await store.listPendingFollowups({ limit: 500, grace_seconds: 0, call_id: fixture.callId }))
+        .map((call) => call.call_id);
+      expect(await listed()).toEqual([fixture.callId]);
+      await sql`UPDATE call_sessions SET post_call_followup_attempts = 2 WHERE id = ${fixture.callId}::uuid`;
+      expect(await listed()).toEqual([fixture.callId]);
+      await sql`UPDATE call_sessions SET post_call_followup_attempts = 3 WHERE id = ${fixture.callId}::uuid`;
+      expect(await listed()).toEqual([]);
+    });
+
+    it('stops after the third failure and logs exhaustion', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      let calls = 0;
+      const compose = async (): Promise<string> => { calls += 1; throw new Error('COMPOSER_UNAVAILABLE'); };
+      const harness = await setup(fixture, compose);
+      const errors = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+      const makeDue = () => sql`UPDATE call_sessions SET post_call_followup_next_at = now() - interval '1 second' WHERE id = ${fixture.callId}::uuid`;
+      try {
+        await firstAttempt(fixture.callId, compose);
+        await makeDue(); await harness.cron();
+        expect(await attemptsOf(fixture.callId)).toMatchObject({ attempts: 2, due: true });
+        expect(errors).not.toHaveBeenCalled();
+        await makeDue(); await harness.cron();
+        expect(await attemptsOf(fixture.callId)).toEqual({ attempts: 3, error: 'COMPOSER_UNAVAILABLE', due: null });
+        expect(errors).toHaveBeenCalledWith(expect.objectContaining({ event: 'calls.post_call_followup.exhausted', call_id: fixture.callId }));
+        await harness.cron();
+        expect(calls).toBe(3);
+        expect(await systemCallResultEventCount(fixture.callId)).toBe(0);
+      } finally { errors.mockRestore(); harness.restore(); }
+    });
   });
 
 });
