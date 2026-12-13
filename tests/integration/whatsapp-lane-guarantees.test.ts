@@ -194,9 +194,7 @@ run('per-chat WhatsApp lane guarantees', () => {
     expect(calls).toEqual([a1.id, b1.id, a1.id, a2.id, a3.id]);
   });
 
-  // KNOWN GAP: whatsapp_system_job_blocked ignores earlier jobs in state 'held', so a held head does not fence the contact's later jobs.
-  // Remove `.fails` once the lane fences them.
-  it.fails('G6 an uncertain send freezes only that contact', async () => {
+  it('G6 an uncertain send freezes only that contact', async () => {
     const a = await chat(); const b = await chat();
     const a1 = await enqueue(a.contactId); const a2 = await enqueue(a.contactId); const b1 = await enqueue(b.contactId);
     const calls: string[] = [];
@@ -211,6 +209,11 @@ run('per-chat WhatsApp lane guarantees', () => {
     expect(calls).not.toContain(a2.id);
     expect((await state(a2.id)).state).toBe('pending');
     expect(await state(b1.id)).toMatchObject({ state: 'completed' });
+    // Past the unconfirmed-send timeout the contact is released; the held job itself is never resent.
+    await db`UPDATE studyx_private.whatsapp_system_jobs SET settled_at=now()-interval '16 minutes' WHERE id=${a1.id}::uuid`;
+    await drain('uncertain-3', { handler });
+    expect(calls.filter(id => id === a1.id)).toHaveLength(1);
+    expect(await state(a2.id)).toMatchObject({ state: 'completed' });
   });
 
   it('G7 quiet hours are judged at execution time', async () => {

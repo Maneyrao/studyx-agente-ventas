@@ -32,6 +32,8 @@ CREATE INDEX whatsapp_system_jobs_chat_open ON studyx_private.whatsapp_system_jo
   WHERE state IN ('pending','leased');
 CREATE INDEX whatsapp_system_jobs_due ON studyx_private.whatsapp_system_jobs
   (workspace_id, waba_id, phone_number_id, enqueued_at, id) WHERE state IN ('pending','leased');
+CREATE INDEX whatsapp_system_jobs_contact_held ON studyx_private.whatsapp_system_jobs (workspace_id, contact_id, settled_at)
+  WHERE state = 'held';
 ALTER TABLE studyx_private.whatsapp_system_jobs ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON studyx_private.whatsapp_system_jobs FROM PUBLIC,anon,authenticated,orchestrator_role,service_role;
 
@@ -75,7 +77,12 @@ LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
     WHERE j.chat_key=s.chat_key AND e.kind='message' AND j.state IN ('pending','leased'))
   OR studyx_private.whatsapp_contact_inbound_pending(s.workspace_id,s.contact_id)
   OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_system_jobs o WHERE o.chat_key=s.chat_key AND o.state IN ('pending','leased')
-    AND (o.enqueued_at,o.id)<(s.enqueued_at,s.id))))
+    AND (o.enqueued_at,o.id)<(s.enqueued_at,s.id))
+  -- An uncertain send freezes only that contact: nothing more from the system goes out to it while the provider may
+  -- still deliver. The held job itself is never resent; after 15 minutes (past the 10-minute unconfirmed-send timeout)
+  -- the contact's later jobs may proceed.
+  OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_system_jobs h WHERE h.workspace_id=s.workspace_id AND h.contact_id=s.contact_id
+    AND h.id<>s.id AND h.state='held' AND h.settled_at > clock_timestamp() - interval '15 minutes')))
 $$;
 -- scope_system: NULL/'' = no system jobs (turn-only callers); '*' = every chat; otherwise only the chat of that sender id.
 -- system_lease_ms: system leases are short (a dead worker fences the chat's turns), clamped to 60 s.
