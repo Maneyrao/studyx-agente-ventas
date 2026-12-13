@@ -816,6 +816,8 @@ export function buildAgentAContextV1(
       sales_profile: salesProfile,
       ...(claimed.sale_continuity && claimed.sale_continuity.status !== 'none'
         ? { sale_continuity: claimed.sale_continuity } : {}),
+      ...(claimed.open_purchases && claimed.open_purchases.length > 0
+        ? { open_purchases: claimed.open_purchases } : {}),
       negotiation: {
         price_objections: {
           count: claimed.negotiation_facts?.price_objection_count ?? null,

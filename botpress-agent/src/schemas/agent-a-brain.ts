@@ -272,6 +272,23 @@ export const AgentAContextV1Schema = z.object({
       courses_in_package_after_next_offer: z.number().int().min(2).max(4).optional(),
       accepted_at: z.string().min(1).nullable(),
     }).strict().nullable().optional(),
+    /** Durable checkouts of this chat's sale family (no URL). Informational: never selects a course or authorizes an action. Absent = none. */
+    open_purchases: z.array(z.object({
+      offering_code: IdentifierSchema,
+      offering_name: z.string().trim().min(1).max(240),
+      plan_code: PaymentPlanSchema.nullable(),
+      status: z.enum(['reserved', 'creating_checkout', 'creation_ambiguous', 'pending', 'paid']),
+      environment: z.enum(['test', 'live']),
+      link_delivered_at: z.string().nullable(),
+      paid_at: z.string().nullable(),
+      fulfillment: z.object({
+        enrollment_status: z.enum(['active', 'already_enrolled']),
+        access_message_status: z.enum([
+          'pending', 'dispatched', 'processing', 'sent', 'ambiguous', 'dead_letter', 'cancelled',
+        ]).nullable(),
+        access_sent_at: z.string().nullable(),
+      }).strict().optional(),
+    }).strict()).max(3).optional(),
     /** Verified sale continuity from a linked WhatsApp conversation. Absent = none. */
     sale_continuity: z.object({
       status: z.enum(['none', 'single', 'ambiguous']),

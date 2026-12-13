@@ -102,10 +102,13 @@ function paymentOptionMatchesOffering(
 
 const URL_PATTERN = /https?:\/\/[^\s<>"')]+/giu;
 
+// `us$ 25`, `25 dolares` (accents are folded before matching) are USD. A bare
+// `$25` is deliberately NOT USD: in this market it is as likely ARS.
 const MONEY_PATTERNS = [
-  /\b(usd|ars|eur)\s*\$?\s*(\d[\d.,]*)/giu,
-  /(\d[\d.,]*)\s*(usd|ars|eur)\b/giu,
+  /(?<![\p{L}\d])(usd|ars|eur|us\$)\s*\$?\s*(\d[\d.,]*)/giu,
+  /(\d[\d.,]*)\s*(usd|ars|eur|dolar(?:es)?)(?![\p{L}\d])/giu,
 ] as const;
+const USD_SPELLINGS = /^(?:us\$|dolar(?:es)?)$/u;
 
 const DURATION_PATTERN =
   /\b(\d+(?:[.,]\d+)?)\s*(minutos?|horas?|d[ií]as?|semanas?|mes(?:es)?|a[nñ]os?|clases?|m[oó]dulos?)\b/giu;
@@ -297,7 +300,7 @@ function extractMoney(text: string): string[] {
       const [currency, amount] = /^\d/u.test(match[1]!)
         ? [match[2]!, match[1]!]
         : [match[1]!, match[2]!];
-      found.push(`${currency} ${canonicalAmount(amount)}`);
+      found.push(`${USD_SPELLINGS.test(currency) ? 'usd' : currency} ${canonicalAmount(amount)}`);
     }
   }
   return found;
@@ -310,14 +313,14 @@ const PAYMENT_COUNT_WORDS: Readonly<Record<string, number>> = {
 const PAYMENT_COUNT = `(?:\\d+|${Object.keys(PAYMENT_COUNT_WORDS).join('|')})`;
 const PAYMENT_PLAN_PATTERN = new RegExp(
   `\\b(${PAYMENT_COUNT})\\s*(?:(pagos?|cuotas?)(?:\\s+mensuales?)?|([x×])|de(?=\\s+(?:usd|ars|eur)\\b))`
-    + `(?:\\s*(?:de|por|a))?\\s*(?:(?:usd|ars|eur)\\s*\\$?\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*(?:usd|ars|eur)\\b|\\d[\\d.,]*)?`,
+    + `(?:\\s*(?:de|por|a))?\\s*(?:(?:usd|ars|eur|us\\$)\\s*\\$?\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*(?:usd|ars|eur|dolar(?:es)?)(?![\\p{L}\\d])|\\d[\\d.,]*)?`,
   'gu',
 );
 
 // Remove only the explicitly denied monetary object from the inspection copy,
 // never the remainder of a sentence. A following positive offer is inspected
 // regardless of its conjunction. The original customer-facing text is untouched.
-const PAYMENT_AMOUNT = `(?:(?:usd|ars|eur)\\s*\\$?\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*(?:usd|ars|eur)\\b)`;
+const PAYMENT_AMOUNT = `(?:(?:usd|ars|eur|us\\$)\\s*\\$?\\s*\\d[\\d.,]*|\\d[\\d.,]*\\s*(?:usd|ars|eur|dolar(?:es)?)(?![\\p{L}\\d]))`;
 const COUNTED_PAYMENT_OBJECT = `${PAYMENT_COUNT}\\s*(?:pagos?|cuotas?)\\b(?:\\s+mensuales?)?(?:\\s+(?:de|por|a)\\s+${PAYMENT_AMOUNT})?`;
 const PAYMENT_OBJECT = `(?:(?:(?:el|la|un|una|ningun|ninguna|este|esta|ese|esa|otro|otra|los|las)\\s+)?(?:plan(?:es)?|opcion(?:es)?|alternativas?)\\b(?:\\s*(?::|\\b(?:de|en|con)\\b)\\s*${COUNTED_PAYMENT_OBJECT})?|${COUNTED_PAYMENT_OBJECT}|${PAYMENT_AMOUNT})`;
 const DENIED_PAYMENT = new RegExp(
@@ -327,17 +330,37 @@ const DENIED_PAYMENT = new RegExp(
   'gu',
 );
 const DENIED_PAYMENT_SUFFIX = new RegExp(`${PAYMENT_OBJECT}\\s+(?:no|nunca|tampoco)\\s+(?:(?:lo|se)\\s+)?(?:esta|estan)\\s+(?:disponibles?|habilitad[oa]s?|autorizad[oa]s?)\\b`, 'gu');
+// A plan identified only by an amount ("un plan de USD 25"). Denying it is
+// accepted ONLY when the customer wrote that same amount in the current
+// message: the customer asked about an option that does not exist. Nothing here
+// strips an affirmative use, and nothing applies without the customer's text.
+const PLAN_AMOUNT_OBJECT = `(?:(?:el|la|un|una|ningun|ninguna|este|esta|ese|esa|otro|otra)\\s+)?(?:plan(?:es)?|opcion(?:es)?|alternativas?)\\s+(?:de|por|a)\\s+${PAYMENT_AMOUNT}`;
+const DENIED_CUSTOMER_PLAN_PREFIX = new RegExp(
+  `\\b(?:no|nunca|tampoco)\\s+(?:(?:lo|se)\\s+)?(?:ofrezco|ofrecemos|ofrece|tengo|tenemos|hay|contamos|existe|existen)\\s+(?:(?:en|con|de|mas)\\s+)*${PLAN_AMOUNT_OBJECT}`, 'gu');
+const DENIED_CUSTOMER_PLAN_SUFFIX = new RegExp(
+  `${PLAN_AMOUNT_OBJECT}\\s+(?:no|nunca|tampoco)\\s+(?:(?:lo|se)\\s+)?(?:existen?|(?:esta|estan)\\s+(?:disponibles?|habilitad[oa]s?|autorizad[oa]s?)|ofrecemos|ofrece|tenemos|manejamos)\\b`, 'gu');
 const DENIED_COORDINATED_PAYMENT = new RegExp(`\\bni\\s+${PAYMENT_OBJECT}`, 'gu');
 const DENIES_COMMERCIAL_AVAILABILITY = /\b(?:no|nunca|tampoco)\s+(?:(?:lo|la|los|las|te)\s+)?(?:ofrezco|ofrecemos|ofrece|tengo|tenemos|hay|contamos|existe|existen)\b/u;
 
-function assertedPaymentClauses(sentence: string): string[] {
+function deniedCustomerAmountPlans(normalized: string, customerAmounts: ReadonlySet<string>): string {
+  if (customerAmounts.size === 0) return normalized;
+  const deniesOnlyCustomerAmounts = (match: string) => {
+    const amounts = extractMoney(match);
+    return amounts.length > 0 && amounts.every(amount => customerAmounts.has(amount)) ? ' ' : match;
+  };
+  return normalized.replace(DENIED_CUSTOMER_PLAN_PREFIX, deniesOnlyCustomerAmounts)
+    .replace(DENIED_CUSTOMER_PLAN_SUFFIX, deniesOnlyCustomerAmounts);
+}
+
+function assertedPaymentClauses(sentence: string, customerAmounts: ReadonlySet<string> = NO_AMOUNTS): string[] {
   const normalized = normalize(sentence);
   const isQuestion = normalized.trim().endsWith('?');
   // An offered choice still asserts availability, even with question marks.
   const offersChoice = /\b(?:queres|quieres|preferis|prefieres|elegis|te\s+(?:gustaria|sirve|parece))\b/u.test(normalized)
     || /\b(?:podes|puedes|podemos|puedo|podrias)\s+(?:pagar|abonar|hacer|dar|ofrecer|elegir)\p{L}*\b/u.test(normalized);
   if (isQuestion && !offersChoice) return [];
-  let asserted = normalized.replace(DENIED_PAYMENT, ' ').replace(DENIED_PAYMENT_SUFFIX, ' ');
+  let asserted = deniedCustomerAmountPlans(normalized, customerAmounts)
+    .replace(DENIED_PAYMENT, ' ').replace(DENIED_PAYMENT_SUFFIX, ' ');
   // One availability predicate can deny unlike coordinated objects:
   // "No ofrecemos Mecánica ni 2 cuotas" denies both. Strip only the payment
   // object after `ni`; later positive predicates remain inspectable.
@@ -348,20 +371,33 @@ function assertedPaymentClauses(sentence: string): string[] {
     .split(/,(?!\d)|;|:|\b(?:pero|aunque|sino|sin embargo)\b/u);
 }
 
+const NO_AMOUNTS: ReadonlySet<string> = new Set();
+
+/** Amounts the customer wrote in the current batch; absent text means none. */
+export interface CustomerAmountScopeV1 { readonly customer_text?: string }
+function customerAmountsOf(scope?: CustomerAmountScopeV1): ReadonlySet<string> {
+  return scope?.customer_text ? new Set(extractMoney(scope.customer_text)) : NO_AMOUNTS;
+}
+
 /** Shared assertion scope for monetary fact extraction on both sides of commit. */
-export function assertedCommercialClausesV1(content: string): readonly string[] {
-  return splitSentences(content).flatMap((segment) => assertedPaymentClauses(segment.text));
+export function assertedCommercialClausesV1(content: string, scope?: CustomerAmountScopeV1): readonly string[] {
+  const customerAmounts = customerAmountsOf(scope);
+  return splitSentences(content).flatMap((segment) => assertedPaymentClauses(segment.text, customerAmounts));
 }
 
 /** Only asserted prices; denied availability and clarification questions are not offers. */
-export function assertedCommercialPricesV1(content: string): readonly string[] {
-  return [...new Set(assertedCommercialClausesV1(content).flatMap(extractMoney))];
+export function assertedCommercialPricesV1(content: string, scope?: CustomerAmountScopeV1): readonly string[] {
+  return [...new Set(assertedCommercialClausesV1(content, scope).flatMap(extractMoney))];
 }
 
-function paymentPlanViolations(sentence: string, canonical: CanonicalTruthSetV1): CommercialTruthViolationV1[] {
+function paymentPlanViolations(
+  sentence: string,
+  canonical: CanonicalTruthSetV1,
+  customerAmounts: ReadonlySet<string>,
+): CommercialTruthViolationV1[] {
   if (canonical.payment_plans === undefined) return [];
   const violations: CommercialTruthViolationV1[] = [];
-  for (const clause of assertedPaymentClauses(sentence)) {
+  for (const clause of assertedPaymentClauses(sentence, customerAmounts)) {
     let hasExplicitPlan = false;
     for (const match of clause.matchAll(PAYMENT_PLAN_PATTERN)) {
       // An elided list item ("12 pagos de USD 30, 6 de USD 60") belongs
@@ -456,17 +492,18 @@ function sentenceViolations(
   canonical: CanonicalTruthSetV1,
   authorizedPrices: ReadonlySet<string>,
   authorizedDurations: ReadonlySet<string>,
+  scope?: CustomerAmountScopeV1,
 ): CommercialTruthViolationV1[] {
   const violations: CommercialTruthViolationV1[] = [];
   const normalized = normalize(sentence);
 
-  for (const price of assertedCommercialPricesV1(sentence)) {
+  for (const price of assertedCommercialPricesV1(sentence, scope)) {
     if (!authorizedPrices.has(price)) {
       violations.push({ code: 'PRICE_NOT_CANONICAL', value: price });
     }
   }
 
-  violations.push(...paymentPlanViolations(sentence, canonical));
+  violations.push(...paymentPlanViolations(sentence, canonical, customerAmountsOf(scope)));
 
   for (const match of normalized.matchAll(DURATION_PATTERN)) {
     const duration = `${canonicalAmount(match[1]!)} ${match[2]!}`;
@@ -642,6 +679,8 @@ export function enforceCommercialTruthV1(input: {
   readonly content: string;
   readonly authorized_urls: readonly string[];
   readonly canonical: CanonicalTruthSetV1;
+  /** The current batch's customer text. Only lets a denial of an amount the customer wrote pass. */
+  readonly customer_text?: string;
 }): CommercialTruthVerdictV1 {
   // La URL es la única frontera que sigue siendo del turno completo: entregar
   // el resto de un mensaje que además incluía un cobro falso sería peor que
@@ -671,6 +710,7 @@ export function enforceCommercialTruthV1(input: {
       input.canonical,
       authorizedPrices,
       authorizedDurations,
+      { customer_text: input.customer_text },
     );
     if (sentenceFailures.length === 0) {
       kept.push(segment);

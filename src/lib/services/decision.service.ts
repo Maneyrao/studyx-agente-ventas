@@ -1,6 +1,6 @@
 import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
 import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
-import { ownsWhatsAppTurnRoute, assertFreshWhatsAppInbound } from '@/features/messaging/adapters/whatsapp-turn-ownership';
+import { ownsWhatsAppTurnRoute, inspectWhatsAppInboundFreshness, WhatsAppNewerInboundError } from '@/features/messaging/adapters/whatsapp-turn-ownership';
 import { isRestrictedLocalMetaTestTurn, isRestrictedMetaTestCommit } from '@/features/messaging/adapters/restricted-meta-test-turn';
 import type { WhatsAppScope } from '@/features/messaging/ports/whatsapp-route';
 import { isCheckoutLockedV1 } from '@/features/payments/application/negotiation-payment-state';
@@ -673,6 +673,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
 
     const turn = await loadTurnPolicy(validatedInput.turn_id, db);
     let verifiedInboundWorkspaceId: string | undefined;
+    let supersededByInboxCapture = false;
     const restrictedLocalPilot = turn.channel === 'whatsapp' && turn.provider === 'whatsapp_cloud'
       && isRestrictedMetaTestCommit(validatedInput) && await isRestrictedLocalMetaTestTurn(db, turn.id);
     if (!restrictedLocalPilot && turn.channel === 'whatsapp' && turn.transport_workspace_id
@@ -683,10 +684,17 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       })) throw new DecisionPolicyError('WHATSAPP_ROUTE_NOT_OWNER');
     if (!restrictedLocalPilot && turn.channel === 'whatsapp' && turn.provider === 'whatsapp_cloud' && turn.transport_workspace_id
       && turn.whatsapp_business_phone_number_id) {
-      await assertFreshWhatsAppInbound(db, { sourceTurnId: turn.id, scope: {
+      const freshness = await inspectWhatsAppInboundFreshness(db, { sourceTurnId: turn.id, scope: {
         workspaceId: turn.transport_workspace_id, wabaId: turn.integration_id.split(':')[0],
         phoneNumberId: turn.whatsapp_business_phone_number_id,
       } });
+      if (!freshness.fresh) {
+        // A newer signed capture that is ingestible and still has a live job will answer the customer:
+        // persist this stale proposal as suppressed (below) so the batch can finish. Anything else
+        // (no proof, quarantined/held newer capture, legacy callers) keeps the held-and-throw contract.
+        if (!(freshness.supersedable && validatedInput.supports_turn_supersession === true)) throw new WhatsAppNewerInboundError();
+        supersededByInboxCapture = true;
+      }
       // Only after the route lock and the exact inbound receipt/thread check.
       if (validatedInput.transport_ownership) verifiedInboundWorkspaceId = turn.transport_workspace_id;
     }
@@ -714,7 +722,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         ORDER BY message_occurrence_v1(newer.metadata, newer.created_at), newer.conversation_seq
         LIMIT 1
       `;
-      if (newerInbound.length > 0) {
+      if (newerInbound.length > 0 || supersededByInboxCapture) {
         const suppressed = await db<Array<{ id: string }>>`
           INSERT INTO agent_decisions (
             turn_id, trace_id, schema_version, intent, decision_kind, response,
@@ -749,7 +757,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           action: 'agent.decision.superseded_by_newer_inbound',
           entity_type: 'agent_decision',
           entity_id: suppressedDecisionId,
-          payload: { turn_id: turn.id, newer_turn_id: newerInbound[0]!.id },
+          payload: { turn_id: turn.id, newer_turn_id: newerInbound[0]?.id ?? null },
           event_key: `decision:${suppressedDecisionId}:superseded`,
           correlation_id: validatedInput.trace_id,
           causation_id: turn.id,
@@ -1582,9 +1590,15 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         ?? (committedBusinessAction?.type === 'offer_course_bonus'
           ? committedBusinessAction.interest_offering_code
           : null);
+      // Only the model-owned route may deny an amount the customer wrote; the
+      // read is skipped everywhere else so no other turn changes behaviour.
+      const commercialCustomerText = validatedInput.agent_turn_v2 != null
+        ? (await loadBatchMessages()).map(message => message.content).join('\n')
+        : undefined;
       const inspectCommercialText = (content: string) => enforceCommercialTruthV1({
         content,
         authorized_urls: authorizedUrls,
+        ...(commercialCustomerText === undefined ? {} : { customer_text: commercialCustomerText }),
         canonical: {
           ...canonicalTruth,
           authorized_promo_expires_at: courseBonusCapability?.sales_flow?.promo_expires_at ?? null,

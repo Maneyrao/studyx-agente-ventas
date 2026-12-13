@@ -39,6 +39,11 @@ export interface CommitClaimedDecisionInput extends CommitDecisionInput {
 
 export interface CommitClaimedDecisionDependencies {
   readonly store: OrchestrationStore;
+  /**
+   * Leave the batch claimed for the caller to close after it has delivered the reply
+   * (direct WhatsApp: delivery first, then an idempotent close from the persisted decision).
+   */
+  readonly deferClose?: boolean;
 }
 
 export type BatchCompletionOutcome = CompleteBatchOutcome | 'skipped' | 'error';
@@ -59,6 +64,9 @@ export async function commitClaimedDecision(
   if (result.status === 'rejected' || input.batch_id === null || input.claim_token === null) {
     return { ...result, batch_completion: 'skipped' };
   }
+
+  // Reported as 'skipped': the Botpress response contract has no value for "closed later".
+  if (deps.deferClose) return { ...result, batch_completion: 'skipped' };
 
   try {
     const completion = await deps.store.completeBatch({

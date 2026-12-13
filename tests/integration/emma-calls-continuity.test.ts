@@ -193,11 +193,12 @@ run('Emma: call interpretation, inbox recovery and post-call continuity together
     expect(await db`SELECT id FROM call_sessions WHERE contact_id=${profile.contact_id}::uuid`).toHaveLength(0);
     const states = await db`SELECT state,settlement_kind,last_reason_code FROM studyx_private.whatsapp_inbox_jobs
       WHERE capture_id=ANY(${captures}::uuid[])`;
-    expect(states).toContainEqual(expect.objectContaining({ state: 'completed' }));
-    // A superseded generation is deliberately held, rather than falsely
-    // marked successful. Its specific terminal reason must survive settling.
-    expect(states).toContainEqual(expect.objectContaining({ state: 'held', settlement_kind: 'superseded',
-      last_reason_code: 'WHATSAPP_NEWER_INBOUND' }));
+    // By design (batch lifecycle fix): the superseded generation is persisted as a suppressed decision and its
+    // job completes, so the batch terminates and never fences the newer capture behind a held job.
+    expect(states).toEqual([expect.objectContaining({ state: 'completed' }), expect.objectContaining({ state: 'completed' })]);
+    expect(await db`SELECT d.decision_kind,d.reason_code FROM agent_decisions d JOIN messages m ON m.id=d.turn_id
+      WHERE m.contact_id=${profile.contact_id}::uuid AND d.decision_kind='suppress'`)
+      .toEqual([expect.objectContaining({ reason_code: 'SUPERSEDED_BY_NEWER_INBOUND' })]);
   }, 90000);
 
   it('suppresses a post-call draft when the same chat resumes through the inbox during composition', async () => {

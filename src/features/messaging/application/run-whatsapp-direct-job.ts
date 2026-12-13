@@ -3,6 +3,7 @@ import type { WhatsAppInboxJob, WhatsAppInboxProcessors, WhatsAppInboxProcessRes
 import type { ClaimedTurn } from '../../../../botpress-agent/src/schemas/contracts';
 import { runAgentATurn } from '@/features/orchestration/application/run-agent-a-turn';
 import { observeDirectWhatsApp } from './whatsapp-direct-observability';
+import { logger } from '@/lib/observability/structured-log';
 
 export type DirectConfirmedTurn = { decisionId: string; traceId: string; parts: { id: string; attempt: number }[]; callId: string | null };
 export type DirectJobOwnership = boolean | { owned: boolean; reason?: string };
@@ -13,6 +14,8 @@ export interface DirectJobPorts {
   claim(job: WhatsAppInboxJob, batchId: string, onClaimed: () => Promise<void>): Promise<{ outcome: string; retry_after_ms?: number } | ClaimedTurn>;
   run(job: WhatsAppInboxJob, claimed: ClaimedTurn): Promise<DirectConfirmedTurn | null>;
   deliver(job: WhatsAppInboxJob, confirmed: DirectConfirmedTurn): Promise<WhatsAppInboxProcessResult>;
+  /** Idempotent: completes a still-claimed batch using its persisted decision as proof. */
+  closeBatch?(job: WhatsAppInboxJob, batchId: string): Promise<void>;
   receipt(job: WhatsAppInboxJob): Promise<void | WhatsAppInboxProcessResult>;
   typing?(job: WhatsAppInboxJob, batchId: string): Promise<() => void>;
   typingCapture?(job: WhatsAppInboxJob): Promise<() => void>;
@@ -34,9 +37,15 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
   return {
     async processCapture(job) {
       let stopTyping: (() => void) | undefined;
-      const deliver=async (confirmed:DirectConfirmedTurn)=>{
+      // The committed reply goes out first; the batch is closed afterwards from the persisted decision.
+      // A failed close is logged and retried by the next job of the batch or by the stale-batch sweep.
+      const deliver=async (confirmed:DirectConfirmedTurn,batchId:string)=>{
         stopTyping?.();stopTyping=undefined;
-        return ports.deliver(job,confirmed);
+        try { return await ports.deliver(job,confirmed); }
+        finally {
+          try { await ports.closeBatch?.(job,batchId); }
+          catch (error) { logger.warn({ event: 'whatsapp.direct.batch_close_failed', capture_id: job.captureId, batch_id: batchId, error: String(error) }); }
+        }
       };
       try {
         const initialHold = await ownershipHold(job, 'before_coalesce');
@@ -47,7 +56,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         const { batchId } = await ports.coalesce(job);
         observeDirectWhatsApp(job, 'inbox_coalesce', { batchId, durationMs: performance.now() - coalesceStarted });
         const existing = await ports.confirmed(job, batchId);
-        if (existing) return await deliver(existing);
+        if (existing) return await deliver(existing,batchId);
         const claimHold = await ownershipHold(job, 'before_claim');
         if (claimHold) return claimHold;
         const claimStarted = performance.now();
@@ -59,7 +68,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         if (claimed.outcome !== 'claimed') {
           // A concurrent owner may have committed between the read and claim.
           const committed = await ports.confirmed(job, batchId);
-          if (committed) return await deliver(committed);
+          if (committed) return await deliver(committed,batchId);
           return claimed.outcome === 'waiting' ? { outcome: 'waiting', retryAfterMs: claimed.retry_after_ms ?? 1000 }
             : claimed.outcome === 'abandoned' || claimed.outcome === 'not_found' ? { outcome: 'held', reason: claimed.outcome === 'abandoned' ? 'BATCH_ABANDONED' : 'BATCH_NOT_FOUND' }
             : { outcome: 'waiting', retryAfterMs: 1000 };
@@ -69,7 +78,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         const committed = await ports.run(job, claimed as ClaimedTurn);
         stopTyping?.();
         stopTyping = undefined;
-        return committed ? await deliver(committed) : { outcome: 'waiting', retryAfterMs: 2000, reason: 'TURN_NOT_COMMITTED' };
+        return committed ? await deliver(committed,batchId) : { outcome: 'waiting', retryAfterMs: 2000, reason: 'TURN_NOT_COMMITTED' };
       } catch (error) {
         if (error instanceof Error && error.message === 'WHATSAPP_DIRECT_CONFIGURATION_PENDING') return { outcome: 'waiting', retryAfterMs: 30_000 };
         if (error instanceof Error && (error.message === 'WHATSAPP_NEWER_INBOUND' || ('code' in error && error.code === 'WHATSAPP_NEWER_INBOUND'))) {
@@ -223,6 +232,10 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       }
       const { claimConfiguredBatch } = await import('@/features/orchestration/application/claim-configured-batch');
       return claimConfiguredBatch({ batch_id: batchId, trace_id: job.captureId, claimed_by: `whatsapp-direct:${job.token}` }, onClaimed);
+    },
+    async closeBatch(_job, batchId) {
+      const { orchestrationStore } = await import('@/features/orchestration/adapters/postgres-orchestration-store');
+      await orchestrationStore.completeBatchByDecision(batchId);
     },
     async run(job, owned) {
       const { createConfiguredDirectTurnPorts } = await import('./whatsapp-direct-turn-ports');

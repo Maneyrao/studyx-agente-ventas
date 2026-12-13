@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: studyx_test
+        ports:
+          # 54322 is an approved disposable port in tests/helpers/db.ts.
+          - 54322:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://postgres@127.0.0.1:54322/studyx_test
+      STUDYX_REQUIRE_INTEGRATION_DB: 'true'
+      BUSINESS_WORKSPACE_SLUG: studyx
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Apply migrations and seed
+        env:
+          APPLY_PORT: '54322'
+        run: bash scripts/apply-migrations.sh --seed
+      - run: npm ci
+      # The Botpress agent keeps its own dependency tree, which the root typecheck and tests resolve.
+      - run: npm ci --prefix botpress-agent
+      - run: npx tsc --noEmit
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+      - run: npm run lint
+      - run: npm run test:unit
+      - run: npm run test:integration

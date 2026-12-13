@@ -1,4 +1,5 @@
 import { inspectLocalTestDatabaseUrl } from '../helpers/db';
+import { integrationDatabaseIsRequired } from './require-integration-db';
 
 process.env.TZ = 'UTC';
 // Decision commits now persist the commercial state on every turn. The real
@@ -18,6 +19,9 @@ const database = inspectLocalTestDatabaseUrl(process.env.TEST_DATABASE_URL);
 // safe value the only reachable one, no matter how the suite connects.
 if (database.allowed) {
   process.env.DATABASE_URL = database.url;
+} else if (integrationDatabaseIsRequired(process.env)) {
+  // CI must never turn "no database" into a green run of zero tests.
+  throw new Error(`Integration database required but unavailable: ${database.reason}`);
 } else {
   // Suites skip in this branch, but imports still have to resolve. Point at an
   // address nothing is listening on rather than leaving a live remote URL in

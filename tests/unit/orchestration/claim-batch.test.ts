@@ -237,6 +237,7 @@ function buildDeps(options: {
   contactIntake?: ClaimBatchDependencies['contactIntake'];
   callIntakeReadiness?: ClaimBatchDependencies['callIntakeReadiness'];
   paymentVerification?: ClaimBatchDependencies['paymentVerification'];
+  openPurchases?: ClaimBatchDependencies['openPurchases'];
 } = {}): ClaimBatchDependencies & { store: OrchestrationStore } {
   const messages = options.messagesResult ?? [
     { id: 'm1', conversation_seq: 1, content: 'hola', created_at: '2026-08-11T12:00:00.000Z', message_type: 'text' },
@@ -275,6 +276,7 @@ function buildDeps(options: {
     })),
     callIntakeReadiness: options.callIntakeReadiness,
     paymentVerification: options.paymentVerification ?? (async () => null),
+    ...(options.openPurchases ? { openPurchases: options.openPurchases } : {}),
   } as ClaimBatchDependencies & { store: OrchestrationStore };
 }
 
@@ -1061,6 +1063,40 @@ describe('claimBatch', () => {
 
     if (result.outcome !== 'claimed') throw new Error('expected a claim');
     expect(result.payment_verification).toEqual(paymentVerification);
+  });
+
+  describe('open purchases of the verified sale family', () => {
+    const purchase = {
+      offering_code: 'excel_integral', offering_name: 'Excel Integral', plan_code: 'one_time' as const,
+      status: 'reserved' as const, environment: 'test' as const,
+      link_delivered_at: '2026-12-10T15:00:00.000Z', paid_at: null,
+    };
+
+    it('carries them without a selected course, asking the reader for this contact and conversation', async () => {
+      const openPurchases = vi.fn(async () => [purchase]);
+      const result = await claimBatch(input, buildDeps({ openPurchases }));
+      if (result.outcome !== 'claimed') throw new Error('expected a claim');
+      expect(result.open_purchases).toEqual([purchase]);
+      expect(openPurchases).toHaveBeenCalledWith({ contactId: expect.any(String), conversationId: expect.any(String) });
+    });
+
+    it('omits the field when there is nothing open', async () => {
+      const result = await claimBatch(input, buildDeps({ openPurchases: async () => [] }));
+      if (result.outcome !== 'claimed') throw new Error('expected a claim');
+      expect(result).not.toHaveProperty('open_purchases');
+    });
+
+    it('never blocks the turn if the reader fails', async () => {
+      const result = await claimBatch(input, buildDeps({ openPurchases: async () => { throw new Error('DB_DOWN'); } }));
+      if (result.outcome !== 'claimed') throw new Error('expected a claim');
+      expect(result).not.toHaveProperty('open_purchases');
+    });
+
+    it('never blocks the turn if the reader hangs: it is omitted after its bound', async () => {
+      const result = await claimBatch(input, buildDeps({ openPurchases: () => new Promise<never>(() => {}) }));
+      if (result.outcome !== 'claimed') throw new Error('expected a claim');
+      expect(result).not.toHaveProperty('open_purchases');
+    }, 8000);
   });
 
   it('classifies a burst made only of greetings before embedding or model work', async () => {

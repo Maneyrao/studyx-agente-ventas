@@ -2881,3 +2881,36 @@ describe('Opening invitation for a new lead', () => {
     }
   });
 });
+
+describe('open purchases projection', () => {
+  const purchase = {
+    offering_code: 'excel_integral', offering_name: 'Excel Integral', plan_code: 'one_time' as const,
+    status: 'reserved' as const, environment: 'test' as const,
+    link_delivered_at: '2026-12-10T15:00:00.000Z', paid_at: null,
+  };
+
+  it('is informational: shown in commercial_state without selecting, authorizing or staging anything', () => {
+    const baseline = buildAgentAContextV1(claimedTurn())!;
+    const claimed = claimedTurn();
+    claimed.open_purchases = [purchase];
+    const context = buildAgentAContextV1(claimed)!;
+    expect(context.commercial_state.open_purchases).toEqual([purchase]);
+    expect(context.commercial_state.selected_offering_code).toBe(baseline.commercial_state.selected_offering_code);
+    expect(context.commercial_state.selected_payment_plan).toBe(baseline.commercial_state.selected_payment_plan);
+    expect(context.commercial_state.stage).toBe(baseline.commercial_state.stage);
+    expect(context.capabilities).toEqual(baseline.capabilities);
+  });
+
+  it('is absent when the claim has none', () => {
+    const claimed = claimedTurn();
+    expect(buildAgentAContextV1(claimed)!.commercial_state).not.toHaveProperty('open_purchases');
+    claimed.open_purchases = [];
+    expect(buildAgentAContextV1(claimed)!.commercial_state).not.toHaveProperty('open_purchases');
+  });
+
+  it('never carries a URL', () => {
+    const claimed = claimedTurn();
+    claimed.open_purchases = [purchase];
+    expect(JSON.stringify(buildAgentAContextV1(claimed)!.commercial_state.open_purchases)).not.toMatch(/https?:/u);
+  });
+});

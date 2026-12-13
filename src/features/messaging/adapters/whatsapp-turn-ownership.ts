@@ -16,10 +16,17 @@ export class WhatsAppNewerInboundError extends Error {
   constructor() { super('WHATSAPP_NEWER_INBOUND'); this.name = 'WhatsAppNewerInboundError'; }
 }
 
+/**
+ * `supersedable` is true only when a newer capture exists that is ingestible (same predicate the
+ * inbox uses before ingesting) and still has a live job, i.e. something will certainly answer it.
+ * A missing proof is never "newer": it reports `supersedable: false`.
+ */
+export type WhatsAppInboundFreshness = { fresh: true } | { fresh: false; supersedable: boolean };
+
 /** Run after the route lock in the same transaction that confirms effects/profile writes. */
-export async function assertFreshWhatsAppInbound(db: DbClient, input: {
+export async function inspectWhatsAppInboundFreshness(db: DbClient, input: {
   scope: WhatsAppScope; sourceTurnId: string;
-}): Promise<void> {
+}): Promise<WhatsAppInboundFreshness> {
   const s = input.scope;
   const [source]=await db<{contact_id:string;conversation_id:string;sender_id:string}[]>`SELECT m.contact_id,m.conversation_id,si.sender_id
     FROM messages m JOIN conversations c ON c.id=m.conversation_id AND c.contact_id=m.contact_id
@@ -27,7 +34,7 @@ export async function assertFreshWhatsAppInbound(db: DbClient, input: {
       AND si.workspace_id=${s.workspaceId}::uuid AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
     WHERE m.id=${input.sourceTurnId}::uuid`;
   if(!source || !await isPilotConversationAllowed(db,{workspaceId:s.workspaceId,contactId:source.contact_id,conversationId:source.conversation_id},source.sender_id,'turn')) throw new Error('PILOT_SCOPE_DENIED');
-  const [proof] = await db<{ fresh: boolean }[]>`
+  const [proof] = await db<{ fresh: boolean; supersedable: boolean }[]>`
     WITH origin AS (
       SELECT m.batch_id, si.sender_id
       FROM messages m JOIN channel_events e ON e.id=m.source_event_id
@@ -48,15 +55,29 @@ export async function assertFreshWhatsAppInbound(db: DbClient, input: {
         AND i.phone_number_id=${s.phoneNumberId} AND i.kind='message'
         AND i.payload#>>'{message,from}'=o.sender_id
       ORDER BY i.occurred_at DESC,i.received_at DESC,i.id DESC LIMIT 1
-    ) SELECT NOT EXISTS (
-      SELECT 1 FROM studyx_private.whatsapp_webhook_inbox newer
-      WHERE newer.workspace_id=${s.workspaceId}::uuid AND newer.business_account_id=${s.wabaId}
-        AND newer.phone_number_id=${s.phoneNumberId} AND newer.kind='message'
-        AND newer.payload#>>'{message,from}'=latest.sender_id
-        AND newer.direct_batch_id IS DISTINCT FROM latest.batch_id
-        AND (newer.occurred_at,newer.received_at,newer.id)>(latest.occurred_at,latest.received_at,latest.id)
-    ) AS fresh FROM latest`;
-  if (!proof?.fresh) throw new WhatsAppNewerInboundError();
+    ), newer AS (
+      SELECT n.id,n.preview_batch_id FROM latest
+      JOIN studyx_private.whatsapp_webhook_inbox n ON n.workspace_id=${s.workspaceId}::uuid AND n.business_account_id=${s.wabaId}
+        AND n.phone_number_id=${s.phoneNumberId} AND n.kind='message'
+        AND n.payload#>>'{message,from}'=latest.sender_id
+        AND n.direct_batch_id IS DISTINCT FROM latest.batch_id
+        AND (n.occurred_at,n.received_at,n.id)>(latest.occurred_at,latest.received_at,latest.id)
+    ) SELECT NOT EXISTS (SELECT 1 FROM newer) AS fresh,
+      EXISTS (SELECT 1 FROM newer WHERE newer.preview_batch_id IS NULL -- inbox_claim never creates a job for preview captures
+        AND studyx_private.whatsapp_capture_ingestible(newer.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})
+        -- Jobs are created lazily by the first claim: no row yet still means a job will be created.
+        AND NOT EXISTS (SELECT 1 FROM studyx_private.whatsapp_inbox_jobs j WHERE j.capture_id=newer.id AND j.state NOT IN ('pending','leased'))
+      ) AS supersedable
+    FROM latest`;
+  if (!proof) return { fresh: false, supersedable: false };
+  return proof.fresh ? { fresh: true } : { fresh: false, supersedable: proof.supersedable };
+}
+
+/** Throwing contract for callers that cannot supersede (profile capture, recovery feedback). */
+export async function assertFreshWhatsAppInbound(db: DbClient, input: {
+  scope: WhatsAppScope; sourceTurnId: string;
+}): Promise<void> {
+  if (!(await inspectWhatsAppInboundFreshness(db, input)).fresh) throw new WhatsAppNewerInboundError();
 }
 
 /** Call inside the effect transaction: the lock fences a concurrent route change. */

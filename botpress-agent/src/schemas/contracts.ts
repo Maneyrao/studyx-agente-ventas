@@ -621,6 +621,24 @@ const IncomingClaimCourseBonusLadderV1Schema = z.preprocess((raw) => {
   return { retention_used: legacy.data.retention_used ?? false, previous_turn_asked_price_question: false }
 }, CourseBonusLadderV1Schema)
 
+/** A durable checkout of the chat's sale family. Informational only: carries no URL and authorizes nothing. */
+const OpenPurchaseV1Schema = z.object({
+  offering_code: z.string().min(1).max(160),
+  offering_name: z.string().min(1).max(240),
+  plan_code: z.enum(['monthly_12', 'monthly_6', 'one_time']).nullable(),
+  status: z.enum(['reserved', 'creating_checkout', 'creation_ambiguous', 'pending', 'paid']),
+  environment: z.enum(['test', 'live']),
+  link_delivered_at: z.string().nullable(),
+  paid_at: z.string().nullable(),
+  fulfillment: z.object({
+    enrollment_status: z.enum(['active', 'already_enrolled']),
+    access_message_status: z.enum([
+      'pending', 'dispatched', 'processing', 'sent', 'ambiguous', 'dead_letter', 'cancelled',
+    ]).nullable(),
+    access_sent_at: z.string().nullable(),
+  }).strict().optional(),
+}).strict()
+
 const ActionRequirementV1Schema = z.object({
   action: z.enum(['send_payment_link', 'send_test_payment_link']),
   ready: z.boolean(),
@@ -684,6 +702,7 @@ export const ClaimedTurnSchema = z.object({
       access_sent_at: z.string().nullable(),
     }).strict().nullable().optional(),
   }).strict().nullable().optional(),
+  open_purchases: z.array(OpenPurchaseV1Schema).max(3).optional(),
   negotiation_facts: RecordedNegotiationFactsV1Schema.nullable().optional(),
   sales_profile: SalesProfileMemoriesV1Schema.nullable().optional(),
   /** Top-level and additive: what a payment-link action still lacks (owner 2026-11-18). Never nest in strict objects. */

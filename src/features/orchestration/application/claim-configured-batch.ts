@@ -123,6 +123,14 @@ export async function claimConfiguredBatch(input: { batch_id: string; trace_id: 
             ...purchase,
           });
         },
+        openPurchases: async (purchase) => {
+          const { readOpenPurchasesV1 } = await import('@/features/payments/application/read-open-purchases');
+          return readOpenPurchasesV1({
+            workspace_slug: workspaceSlug,
+            contact_id: purchase.contactId,
+            conversation_id: purchase.conversationId,
+          });
+        },
         courseBonusCapability: async (input) => {
           const [{ readCourseBonusCapabilityV1 }, { sql }] = await Promise.all([
             import('@/features/promotions/application/read-course-bonus-capability'),

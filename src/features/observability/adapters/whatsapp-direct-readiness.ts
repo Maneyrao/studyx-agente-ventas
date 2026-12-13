@@ -8,7 +8,7 @@ async function bounded<T>(query:PromiseLike<T>&{cancel?:()=>unknown}):Promise<T>
 /** Bounded read-only schema/role/route checks. No provider calls or writes. */
 export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Record<string,string|undefined>>=process.env) {
  const configuration=inspectWhatsAppDirectEnvironment(env),checks=[...configuration.checks];
- let owner:string|null=null,revision:number|null=null;
+ let owner:string|null=null,revision:number|null=null,stuckClaimedBatches:number|null=null;
  const add=(name:string,ready:boolean,reason:string)=>checks.push({name,required:true,ready,configured:ready,reason:ready?null:reason} satisfies WhatsAppCapabilityCheck);
  try {
   const query=db<{schema_ready:boolean;role_ready:boolean;application_role:boolean}[]>`
@@ -58,7 +58,17 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
    owner=route?.owner??null;revision=route?Number(route.revision):null;
    const expected=env.STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION;
    add('direct_route',owner==='meta'&&(!expected||Number(expected)===revision),'DIRECT_ROUTE_OWNER_OR_REVISION_MISMATCH');
+   // Claimed turns whose lease expired over 2 min ago: a live job re-claims within seconds, so nobody will finish these.
+   // Reported only (not required); its own failure never flips readiness.
+   try{
+    const [stuck]=await bounded(db<{count:number}[]>`SELECT count(DISTINCT b.id)::int AS count FROM studyx_private.whatsapp_webhook_inbox i
+      JOIN inbound_batches b ON b.id=i.direct_batch_id
+      WHERE i.workspace_id=${scope.workspaceId}::uuid AND i.business_account_id=${scope.wabaId} AND i.phone_number_id=${scope.phoneNumberId}
+        AND b.state='claimed' AND b.lease_until<clock_timestamp()-interval '2 minutes'`);
+    stuckClaimedBatches=stuck?.count??0;
+   }catch{stuckClaimedBatches=null;}
+   checks.push({name:'stuck_claimed_batches',required:false,ready:stuckClaimedBatches===0,configured:stuckClaimedBatches!==null,reason:stuckClaimedBatches===0?null:stuckClaimedBatches===null?'STUCK_CLAIMED_BATCHES_UNKNOWN':'STUCK_CLAIMED_BATCHES'});
   }else add('direct_route',false,'CHANNEL_SCOPE_MISMATCH');
  }catch{add('direct_database',false,'DIRECT_DATABASE_UNAVAILABLE');}
- return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stabilization_mode:configuration.stabilizationMode,stabilization_blocks:configuration.stabilizationBlocks};
+ return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stuck_claimed_batches:stuckClaimedBatches,stabilization_mode:configuration.stabilizationMode,stabilization_blocks:configuration.stabilizationBlocks};
 }
