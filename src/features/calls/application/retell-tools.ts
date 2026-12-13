@@ -528,6 +528,10 @@ function normalizedCatalogIdentity(value: string): string {
     .replace(/\s+/gu, ' ');
 }
 
+function normalizedAcademyIdentity(value: string): string {
+  return normalizedCatalogIdentity(value).replace(/^academia(?: de)?(?: |$)/u, '');
+}
+
 function safeCatalogLabel(value: unknown): value is string {
   if (
     typeof value !== 'string'
@@ -583,24 +587,30 @@ function resolveCourseCandidates(
   }
   const courseIdentity = normalizedCatalogIdentity(requestedCourse);
   const academyIdentity = requestedAcademy
-    ? normalizedCatalogIdentity(requestedAcademy)
+    ? normalizedAcademyIdentity(requestedAcademy) || null
     : null;
-  const matches = offerings.filter((offering) => {
+  const courseMatches = offerings.filter((offering) => {
     if (
       !safeCatalogCode(offering.code)
       || !safeCatalogLabel(offering.display_name)
       || (offering.academy !== null && !safeCatalogLabel(offering.academy))
       || (offering.aliases?.some((alias) => !safeCatalogLabel(alias)) ?? false)
     ) return false;
-    if (
-      academyIdentity !== null
-      && (offering.academy === null
-        || normalizedCatalogIdentity(offering.academy) !== academyIdentity)
-    ) return false;
     const canonicalIdentities = [offering.code, offering.display_name, ...(offering.aliases ?? [])]
       .map(normalizedCatalogIdentity);
     return canonicalIdentities.includes(courseIdentity);
   });
+  if (academyIdentity === null) {
+    return courseMatches.map(({ code, display_name }) => ({ code, display_name }));
+  }
+  const matches = courseMatches.filter((offering) => (
+    offering.academy !== null && normalizedAcademyIdentity(offering.academy) === academyIdentity
+  ));
+  // A caller-supplied academy that matches nothing must not hide an otherwise
+  // unambiguous course.
+  if (matches.length === 0 && courseMatches.length === 1) {
+    return courseMatches.map(({ code, display_name }) => ({ code, display_name }));
+  }
   return matches.map(({ code, display_name }) => ({ code, display_name }));
 }
 

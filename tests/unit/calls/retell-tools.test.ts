@@ -429,7 +429,6 @@ describe('Retell P0 tool boundary', () => {
   });
 
   it.each([
-    ['wrong academy', { curso: offering.display_name, academia: 'Academia Incorrecta' }],
     ['extra promotion text', { curso: `${offering.display_name} con promoción` }],
     ['unique typo', { curso: 'Reparación de Celulare' }],
   ])('requires an entire exact canonical identity and academy: %s', async (_case, args) => {
@@ -460,6 +459,62 @@ describe('Retell P0 tool boundary', () => {
     expect(JSON.stringify(diagnostics)).not.toContain('must be discarded');
     expect(JSON.stringify(diagnostics)).not.toContain('recording_url');
     log.mockRestore();
+  });
+
+  it.each([
+    'salud y bienestar',
+    'Academia de Salud y Bienestar',
+    'academia salud y bienestar',
+  ])('matches the academy ignoring a leading "academia de" (%s)', async (academia) => {
+    const deps = dependencies();
+    const mass = {
+      ...offering,
+      code: 'masoterapia',
+      display_name: 'Masoterapia',
+      metadata: { ...offering.metadata, academy: 'Academia de Salud y Bienestar', aliases: [] },
+    };
+    deps.business.loadCompleteIndex.mockResolvedValue(rawIndex([
+      { code: mass.code, display_name: mass.display_name, metadata: mass.metadata },
+    ]));
+    deps.business.loadByCode.mockResolvedValue(rawContext({ offerings: [mass] }));
+
+    const result = await invoke('consultar_curso', envelope('consultar_curso', {
+      curso: 'masoterapia',
+      academia,
+    }), deps);
+
+    expect(result.body).toMatchObject({ ok: true, curso: { codigo: 'masoterapia' } });
+  });
+
+  it('falls back to the course alone when the academy filter leaves nothing and one offering matches', async () => {
+    const result = await invoke('consultar_curso', envelope('consultar_curso', {
+      curso: offering.display_name,
+      academia: 'Academia Incorrecta',
+    }));
+
+    expect(result.body).toMatchObject({ ok: true, curso: { codigo: offering.code } });
+  });
+
+  it('does not guess among homonyms when the academy is wrong', async () => {
+    const deps = dependencies();
+    const south = { ...offering, metadata: { ...offering.metadata, academy: 'Academia Sur' } };
+    const north = {
+      ...offering,
+      code: 'reparacion_celulares_norte',
+      metadata: { ...offering.metadata, academy: 'Academia Norte', aliases: ['arreglo norte'] },
+    };
+    deps.business.loadCompleteIndex.mockResolvedValue(rawIndex([
+      { code: south.code, display_name: south.display_name, metadata: south.metadata },
+      { code: north.code, display_name: north.display_name, metadata: north.metadata },
+    ]));
+
+    const result = await invoke('consultar_curso', envelope('consultar_curso', {
+      curso: offering.display_name,
+      academia: 'Academia Incorrecta',
+    }), deps);
+
+    expect(result.body).toMatchObject({ ok: false, error: { code: 'COURSE_UNAVAILABLE' } });
+    expect(deps.business.loadByCode).not.toHaveBeenCalled();
   });
 
   it('uses an exact academy filter to disambiguate canonical homonyms', async () => {
