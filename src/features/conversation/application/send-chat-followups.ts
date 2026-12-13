@@ -17,7 +17,21 @@ export interface DueChatFollowup {
 type Destination = {
   address: string; academyName: string; firstName: string | null;
   quietHours?: { phoneE164: string | null; workspaceTimezone: string; windowExpiresAt: Date };
+  /** Set when the number is owned by the direct (Meta) route. */
+  route?: { revision: number; wabaId: string; phoneNumberId: string };
 };
+/** Everything the lane's handler needs to send what this cron composed. */
+export type ChatFollowupLanePayload = {
+  address: string; text: string; authorizedEgress: ReturnType<typeof buildAuthorizedEgress>;
+  workspaceId: string; contactId: string; conversationId: string;
+};
+export type ChatFollowupLaneJob = {
+  wabaId: string; phoneNumberId: string; revision: number; payload: ChatFollowupLanePayload;
+  composedAfter: Date; windowExpiresAt: Date;
+};
+export const chatFollowupKey = (id: string) => `agent-a-chat-followup:${id}`;
+/** STUDYX_LANE_CHAT_FOLLOWUP=true moves the send onto the per-chat system lane (Meta-owned routes only). */
+const laneEnabled = () => process.env.STUDYX_LANE_CHAT_FOLLOWUP === 'true';
 export interface ChatFollowupStore {
   expire(): Promise<void>;
   claimDue(): Promise<DueChatFollowup[]>;
@@ -26,6 +40,8 @@ export interface ChatFollowupStore {
   finish(row: DueChatFollowup, deliveryId: string | null, reason: string | null): Promise<void>;
   /** Move a leased booking to a later time and release the lease. */
   defer(row: DueChatFollowup, until: Date): Promise<void>;
+  /** Hand the composed follow-up to the system lane and mark it queued so this cron does not claim it again. */
+  enqueue?(row: DueChatFollowup, job: ChatFollowupLaneJob): Promise<boolean>;
 }
 export type ComposeChatFollowup = (input: { academyName: string; firstName: string | null; topic: string }) => Promise<string>;
 
@@ -38,6 +54,8 @@ export async function sendChatFollowups(deps: {
   await deps.store.expire();
   const due = await deps.store.claimDue();
   const counts = { sent: 0, blocked: 0, retryable: 0 };
+  const lane = laneEnabled();
+  const queued = { queued: 0 };
   await Promise.all(due.map(async (row) => {
     try {
       const destination = await deps.store.destination(row);
@@ -74,9 +92,18 @@ export async function sendChatFollowups(deps: {
         counts.blocked += 1;
         return;
       }
+      if (lane && destination.route && deps.store.enqueue) {
+        const composedAfter = (deps.now ?? (() => new Date()))();
+        const windowExpiresAt = quietHours?.windowExpiresAt;
+        if (windowExpiresAt && await deps.store.enqueue(row, {
+          ...destination.route, composedAfter, windowExpiresAt,
+          payload: { address, text, authorizedEgress, workspaceId: row.workspace_id, contactId: row.contact_id, conversationId: row.conversation_id },
+        })) queued.queued += 1;
+        return;
+      }
       const result = await deps.sender(address)({
         workspaceId: row.workspace_id, contactId: row.contact_id, conversationId: row.conversation_id,
-        idempotencyKey: `agent-a-chat-followup:${row.id}`, text, authorizedEgress,
+        idempotencyKey: chatFollowupKey(row.id), text, authorizedEgress,
         preferredChannel: 'whatsapp', purpose: 'conversational',
       });
       if (isWhatsAppOperationalHold(result.reason)) { counts.retryable += 1; return; }
@@ -97,5 +124,5 @@ export async function sendChatFollowups(deps: {
       counts.retryable += 1;
     }
   }));
-  return counts;
+  return lane ? { ...counts, ...queued } : counts;
 }

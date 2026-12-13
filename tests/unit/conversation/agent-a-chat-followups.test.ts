@@ -56,6 +56,23 @@ describe('scheduled Agent A chat follow-ups', () => {
     expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, 'delivery', null);
   });
 
+  it('hands the composed message to the system lane instead of sending when the lane flag is on and the route is Meta', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    try {
+      const f = setup();
+      const enqueue = vi.fn(async () => true);
+      const windowExpiresAt = new Date('2026-12-04T12:00:00Z');
+      f.store.destination.mockResolvedValue({ ...destination, route: { revision: 3, wabaId: 'w', phoneNumberId: 'p' },
+        quietHours: { phoneE164: null, workspaceTimezone: 'UTC', windowExpiresAt } });
+      expect(await sendChatFollowups({ ...f, store: { ...f.store, enqueue }, now: () => new Date('2026-12-03T16:00:00Z') }))
+        .toEqual({ sent: 0, blocked: 0, retryable: 0, queued: 1 });
+      expect(f.send).not.toHaveBeenCalled();
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(row, expect.objectContaining({ revision: 3, windowExpiresAt,
+        payload: expect.objectContaining({ address: destination.address, text: 'Hola, Sol! Retomamos lo de los niveles de inglés?' }) }));
+      expect(f.store.finish).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
   describe('quiet hours', () => {
     const quiet = (windowExpiresAt: string) => ({
       ...destination,
