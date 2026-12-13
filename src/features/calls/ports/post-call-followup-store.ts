@@ -109,6 +109,20 @@ export interface PostCallFollowupStore {
     readonly trace_id: string;
   }): Promise<void>;
 
+  /**
+   * Hands the already-authored, boundary-checked follow-up to the WhatsApp system job lane and parks the ledger
+   * row. Claims the row with a guarded UPDATE and enqueues in the same transaction. 'not_lane' (route not Meta-owned) means the caller sends itself; 'skipped' means the row is not claimable.
+   */
+  enqueueLaneFollowup?(input: {
+    readonly call: TerminalCallForFollowup;
+    readonly content: string;
+    readonly authorizedEgress: unknown;
+    readonly brief: PostCallFollowupBriefV1;
+    readonly narrative_schedule: string | null;
+    readonly narrative_payment: boolean | null;
+    readonly trace_id: string;
+  }): Promise<'queued' | 'not_lane' | 'skipped'>;
+
   /** Durable completion marker written only after a provider accepts the message. */
   markFollowupCompleted(input: {
     readonly call_id: string;
