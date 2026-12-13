@@ -3,7 +3,7 @@ import { createManagedOutboundSender, type ManagedOutboundSender } from '../../a
 import {
   reserveSlot, stillSilent, stopSilenceOffer, SILENCE_AMBIGUOUS_REASON, SILENCE_RETRY_REASON,
 } from '@/features/conversation/application/silence-call-offers';
-import { systemJobHandlers, systemJobSettlers, type SystemJobHandler, type SystemJobSettler } from '../run-whatsapp-system-job';
+import type { SystemJobHandler, SystemJobSettler } from '../run-whatsapp-system-job';
 
 type Payload = {
   workspaceSlug: string; phoneId: string; decisionId: string; leaseToken: string; workspaceId: string; contactId: string;
@@ -56,7 +56,3 @@ export function createSilenceOfferSettler(db: DbClient): SystemJobSettler {
     await stopSilenceOffer(db, ref);
   };
 }
-
-const lazyDb = async () => (await import('@/lib/db/orchestrator')).sql as unknown as DbClient;
-systemJobHandlers.silence_offer = async job => createSilenceOfferHandler(await lazyDb())(job);
-systemJobSettlers.silence_offer = async (job, settlement) => createSilenceOfferSettler(await lazyDb())(job, settlement);

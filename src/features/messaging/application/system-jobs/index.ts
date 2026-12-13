@@ -2,4 +2,4 @@
 import './chat-followup';
 import './course-bonus';
 import './post-call';
-import './silence-offer';
+import './silence-offer-lane';
