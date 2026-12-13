@@ -144,6 +144,9 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
    FROM promotion_offers o WHERE o.id=j.offer_id AND j.whatsapp_route->>'owner'='meta' AND j.status IN ('pending','processing','ambiguous')
    AND o.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
    AND NOT studyx_private.whatsapp_pilot_conversation_allowed(o.workspace_id,o.contact_id,o.conversation_id,${jsonbParam(db,policy)},'followup')`;
+    // A quarantined follow-up that was queued on the lane must not leave a live system job behind.
+    await db`SELECT studyx_private.course_bonus_lane_settle(coalesce(array_agg(j.id),'{}'::uuid[]),'PILOT_SCOPE_DENIED') FROM course_bonus_followups j
+   WHERE j.pilot_quarantined_at IS NOT NULL AND j.status='ambiguous' AND j.terminal_reason='COURSE_BONUS_LANE_QUEUED'`;
     await db`UPDATE call_sessions j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
      FROM conversations c,studyx_private.whatsapp_scoped_identities si,studyx_private.whatsapp_routes r
      WHERE c.id=j.conversation_id AND c.contact_id=j.contact_id AND si.canonical_thread_id=c.channel_thread_id AND si.contact_id=j.contact_id

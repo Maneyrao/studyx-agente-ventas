@@ -1438,8 +1438,9 @@ export async function sendQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob,
   deps: { readonly db?: postgres.Sql; readonly sender?: ManagedOutboundSender } = {}): Promise<SystemSendResult> {
   const db = deps.db ?? await defaultDatabase();
   const payload = job.payload as CourseBonusLanePayload;
-  const [ledger] = await db<Array<{ status: string; claim_token: string | null }>>`
-    SELECT status, claim_token FROM course_bonus_followups WHERE id = ${payload.followupId}::uuid`;
+  const [ledger] = await db<Array<{ status: string; claim_token: string | null; quarantined: boolean }>>`
+    SELECT status, claim_token, pilot_quarantined_at IS NOT NULL AS quarantined FROM course_bonus_followups WHERE id = ${payload.followupId}::uuid`;
+  if (ledger?.quarantined) return { outcome: 'rejected_by_policy', reason: 'PILOT_SCOPE_DENIED' };
   if (ledger?.status === 'sent') return { outcome: 'sent', reason: null };
   if (ledger?.status !== 'ambiguous' || ledger.claim_token !== payload.claimToken) {
     return { outcome: 'rejected_by_policy', reason: 'COURSE_BONUS_LEDGER_CLOSED' };
@@ -1451,6 +1452,10 @@ export async function sendQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob,
     WHERE id = ${payload.followupId}::uuid AND expected_conversation_seq IS NOT NULL`;
   const source = await followupSource(db, payload.followupId);
   if (!source) return { outcome: 'rejected_by_policy', reason: 'FOLLOWUP_CONTEXT_MISSING' };
+  if (source.route_owner === 'meta' && !await isPilotConversationAllowed(db, { workspaceId: source.workspace_id,
+    contactId: source.contact_id, conversationId: source.conversation_id }, source.botpress_conversation_id, 'followup')) {
+    return { outcome: 'rejected_by_policy', reason: 'PILOT_SCOPE_DENIED' };
+  }
   const cancelled = await cancellationReason(db, source);
   if (cancelled) {
     await cancelQueuedFollowup(db, payload, cancelled);
@@ -1479,10 +1484,9 @@ export async function settleQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob, 
   const db = deps.db ?? await defaultDatabase();
   const payload = job.payload as CourseBonusLanePayload;
   const { state, classification, reason } = settlement;
-  if (state === 'pending') {
-    await db`UPDATE course_bonus_followups SET terminal_reason = ${reason} WHERE id = ${payload.followupId}::uuid
-      AND status = 'ambiguous' AND claim_token = ${payload.claimToken}::uuid`;
-  } else if (classification === 'superseded') {
+  // A retry/reschedule leaves the row exactly as queued (the job carries the reason): the queued marker must survive.
+  if (state === 'pending') return;
+  if (classification === 'superseded') {
     await cancelQueuedFollowup(db, payload, 'NEWER_CONVERSATION_ACTIVITY');
   } else if (classification === 'expired') {
     await cancelQueuedFollowup(db, payload, reason);

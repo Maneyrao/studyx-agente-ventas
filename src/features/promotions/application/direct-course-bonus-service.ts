@@ -364,8 +364,10 @@ export async function offerDirectCourseBonusV1(db: DbClient, input: OfferDirectC
         const previous = offer;
         await tx`UPDATE promotion_offers SET status='cancelled',cancel_reason='NEGOTIATION_REOPENED'
           WHERE id=${previous.id}::uuid`;
-        await tx`UPDATE course_bonus_followups SET status='cancelled',terminal_reason='NEGOTIATION_REOPENED'
-          WHERE offer_id=${previous.id}::uuid AND status='pending'`;
+        const reopened = await tx<Array<{ id: string }>>`UPDATE course_bonus_followups SET status='cancelled',terminal_reason='NEGOTIATION_REOPENED'
+          WHERE offer_id=${previous.id}::uuid AND (status='pending' OR (status='ambiguous' AND terminal_reason='COURSE_BONUS_LANE_QUEUED'))
+          RETURNING id`;
+        await tx`SELECT studyx_private.course_bonus_lane_settle(${reopened.map(row => row.id)}::uuid[],'NEGOTIATION_REOPENED')`;
         const [successor] = await tx<OfferRow[]>`INSERT INTO promotion_offers(workspace_id,contact_id,conversation_id,
           promotion_id,paid_offering_id,package_mode,predecessor_offer_id)
           VALUES (${input.workspace_id}::uuid,${input.contact_id}::uuid,${input.conversation_id}::uuid,
@@ -403,8 +405,10 @@ export async function offerDirectCourseBonusV1(db: DbClient, input: OfferDirectC
       replacedExpiresAt=offer.expires_at ?? null;
       // History is kept: the old cycle is cancelled, never rewritten.
       await tx`UPDATE promotion_offers SET status='cancelled',cancel_reason='CUSTOMER_REPLACED_BONUS' WHERE id=${offer.id}::uuid`;
-      await tx`UPDATE course_bonus_followups SET status='cancelled',terminal_reason='CUSTOMER_REPLACED_BONUS'
-        WHERE offer_id=${offer.id}::uuid AND status='pending'`;
+      const replaced = await tx<Array<{ id: string }>>`UPDATE course_bonus_followups SET status='cancelled',terminal_reason='CUSTOMER_REPLACED_BONUS'
+        WHERE offer_id=${offer.id}::uuid AND (status='pending' OR (status='ambiguous' AND terminal_reason='COURSE_BONUS_LANE_QUEUED'))
+        RETURNING id`;
+      await tx`SELECT studyx_private.course_bonus_lane_settle(${replaced.map(row => row.id)}::uuid[],'CUSTOMER_REPLACED_BONUS')`;
       offer=undefined;
     }
     if (offer) {

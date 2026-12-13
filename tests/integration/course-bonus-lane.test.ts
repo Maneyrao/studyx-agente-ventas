@@ -8,7 +8,8 @@ import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgr
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
 import { ingestDirectWhatsAppCapture } from '@/lib/services/ingestion.service';
-import { commitCommercialActionV1, scheduleCommercialFollowupRetryV1, sendQueuedCourseBonusFollowupV1,
+import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { claimCommercialFollowupV1, deliverCommercialFollowupV1, commitCommercialActionV1, scheduleCommercialFollowupRetryV1, sendQueuedCourseBonusFollowupV1,
   settleQueuedCourseBonusFollowupV1 } from '@/features/promotions/application/commercial-followup-service';
 
 // Quiet hours depend on the wall clock: each test picks the state it needs.
@@ -119,7 +120,7 @@ run('course bonus follow-ups on the per-chat WhatsApp lane', () => {
     const job = await jobFor(f.id);
     expect(job).toMatchObject({ state: 'pending', last_reason_code: 'QUIET_HOURS_DEFERRED' });
     expect(new Date(job.next_attempt_at).getTime()).toBeGreaterThan(Date.now() + 3_000_000);
-    expect(await ledger(f.id)).toMatchObject({ status: 'ambiguous', terminal_reason: 'QUIET_HOURS_DEFERRED' });
+    expect(await ledger(f.id)).toMatchObject({ status: 'ambiguous', terminal_reason: 'COURSE_BONUS_LANE_QUEUED' });
     quiet.closed = false;
     await db`UPDATE studyx_private.whatsapp_system_jobs SET next_attempt_at=now() WHERE id=${job.id}::uuid`;
     await drain(f);
@@ -172,6 +173,62 @@ run('course bonus follow-ups on the per-chat WhatsApp lane', () => {
     // The handler re-run after the ledger closed does not send again either.
     expect(await sendQueuedCourseBonusFollowupV1(claimed, { db })).toMatchObject({ outcome: 'sent' });
     expect(graphSends).toBe(1);
+  });
+
+  it('failed claim CAS (lease lost) enqueues nothing and leaves the ledger untouched', async () => {
+    const f = await due(true);
+    const claim = await claimCommercialFollowupV1(f.id, f.sender, `meta:${f.id}`, { db, consumer: 'meta' });
+    if (!claim.claimed) throw new Error('fixture must claim');
+    await db`UPDATE course_bonus_followups SET lease_until=now()-interval '1 second' WHERE id=${f.id}::uuid`;
+    const result = await deliverCommercialFollowupV1(f.id, { claim_token: claim.claim_token, botpress_conversation_id: f.sender,
+      narrative: narrative as never }, { db, consumer: 'meta' });
+    expect(result).toEqual({ outcome: 'claim_lost' });
+    expect(await jobFor(f.id)).toBeUndefined();
+    expect(await ledger(f.id)).toMatchObject({ status: 'processing' });
+  });
+
+  it('cancel while queued: the closing path settles the job and nothing is sent', async () => {
+    const f = await due(true);
+    await scheduleCommercialFollowupRetryV1(f.id, 0, { db, fetchImpl: f.fetcher });
+    // Same statements the sibling cancel paths run (negotiation reopened / bonus replaced / unsent decision).
+    const closed = await db`UPDATE course_bonus_followups SET status='cancelled',terminal_reason='CUSTOMER_REPLACED_BONUS'
+      WHERE id=${f.id}::uuid AND (status='pending' OR (status='ambiguous' AND terminal_reason='COURSE_BONUS_LANE_QUEUED')) RETURNING id`;
+    expect(closed).toHaveLength(1);
+    await db`SELECT studyx_private.course_bonus_lane_settle(${closed.map(row => row.id)}::uuid[],'CUSTOMER_REPLACED_BONUS')`;
+    expect(await jobFor(f.id)).toMatchObject({ state: 'completed', settlement_kind: 'superseded', last_reason_code: 'CUSTOMER_REPLACED_BONUS' });
+    await drain(f);
+    expect(graphSends).toBe(0);
+  });
+
+  it('offer cancelled while queued: the handler closes the ledger instead of sending', async () => {
+    const f = await due(true);
+    await scheduleCommercialFollowupRetryV1(f.id, 0, { db, fetchImpl: f.fetcher });
+    await db`UPDATE promotion_offers SET status='cancelled',cancel_reason='MANUAL' WHERE id=(SELECT offer_id FROM course_bonus_followups WHERE id=${f.id}::uuid)`;
+    await drain(f);
+    expect(graphSends).toBe(0);
+    expect(await ledger(f.id)).toMatchObject({ status: 'cancelled', terminal_reason: 'OFFER_NOT_PENDING' });
+    expect(await jobFor(f.id)).toMatchObject({ state: 'dead' });
+  });
+
+  it('quarantine while queued: the pilot sweep settles the job; a quarantined row is never sent', async () => {
+    const f = await due(true);
+    await scheduleCommercialFollowupRetryV1(f.id, 0, { db, fetchImpl: f.fetcher });
+    // The chat leaves the pilot scope: the effect-queue sweep quarantines the ledger row and must close its job.
+    stubWhatsAppPilotFixture(f.scope, '+15129999999', ['turn', 'message', 'followup']);
+    await quarantinePilotEffectQueue(db, 'followup');
+    expect((await db`SELECT pilot_quarantined_at FROM course_bonus_followups WHERE id=${f.id}::uuid`)[0].pilot_quarantined_at).not.toBeNull();
+    expect(await jobFor(f.id)).toMatchObject({ state: 'completed', settlement_kind: 'superseded', last_reason_code: 'PILOT_SCOPE_DENIED' });
+    expect(graphSends).toBe(0);
+  });
+
+  it('quarantine set directly on the ledger row: the handler refuses to send and leaves the row alone', async () => {
+    const f = await due(true);
+    await scheduleCommercialFollowupRetryV1(f.id, 0, { db, fetchImpl: f.fetcher });
+    await db`UPDATE course_bonus_followups SET pilot_quarantined_at=now(),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${f.id}::uuid`;
+    await drain(f);
+    expect(graphSends).toBe(0);
+    expect(await jobFor(f.id)).toMatchObject({ state: 'dead', last_reason_code: 'PILOT_SCOPE_DENIED' });
+    expect(await ledger(f.id)).toMatchObject({ status: 'ambiguous' });
   });
 
   it('flag off: the writer sends directly and nothing is queued', async () => {
