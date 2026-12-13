@@ -103,7 +103,7 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
   if(effect==='enrollment' || effect==='post_sale'){
     const payments=effect==='enrollment'
       ? await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN fulfillment_jobs j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','failed_retryable','leased') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))`
-      : await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN post_sale_notifications j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','dispatched','processing','ambiguous') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))`;
+      : await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN post_sale_notifications j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','dispatched','processing','queued','ambiguous') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))`;
     for(const p of payments)if(!await isPilotPaymentEffectAllowed(db,{paymentId:p.id,workspaceId:p.workspace_id,contactId:p.contact_id},effect)){
       if(effect==='enrollment')await db`UPDATE fulfillment_jobs SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE payment_id=${p.id}::uuid`;
       else await db`UPDATE post_sale_notifications SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE payment_id=${p.id}::uuid`;
@@ -129,7 +129,7 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
  FROM payments p,conversations c,studyx_private.whatsapp_scoped_identities si,studyx_private.whatsapp_routes r
  WHERE j.payment_id=p.id AND (p.source_conversation_id IS NULL OR c.id=p.source_conversation_id) AND c.contact_id=p.contact_id AND si.canonical_thread_id=c.channel_thread_id
  AND si.contact_id=p.contact_id AND si.workspace_id=p.workspace_id AND r.workspace_id=si.workspace_id AND r.waba_id=si.waba_id AND r.phone_number_id=si.phone_number_id
- AND r.owner='meta' AND r.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug})) AND (${phoneNumberId}::text IS NULL OR r.phone_number_id=${phoneNumberId}) AND j.status IN ('pending','dispatched','processing','ambiguous')
+ AND r.owner='meta' AND r.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug})) AND (${phoneNumberId}::text IS NULL OR r.phone_number_id=${phoneNumberId}) AND j.status IN ('pending','dispatched','processing','queued','ambiguous')
  AND (p.source_conversation_id IS NULL OR NOT studyx_private.whatsapp_pilot_conversation_allowed(p.workspace_id,p.contact_id,c.id,${jsonbParam(db,policy)},'post_sale'))`;
   if (effect === 'followup') {
     await db`UPDATE agent_a_chat_followups j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'

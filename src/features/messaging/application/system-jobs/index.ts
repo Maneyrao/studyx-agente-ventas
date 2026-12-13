@@ -4,3 +4,4 @@ import './course-bonus';
 import './post-call';
 import './silence-offer-lane';
 import './appointment-reminder';
+import './post-sale';

@@ -78,7 +78,7 @@ export async function readOpenPurchasesV1(input: {
              AND verified.position = promised.position AND verified.enrollment_status IN ('active', 'already_enrolled'))
      )
     LEFT JOIN LATERAL (
-      SELECT notification.status, notification.sent_at FROM post_sale_notifications AS notification
+      SELECT CASE WHEN notification.status = 'queued' THEN 'processing' ELSE notification.status END AS status, notification.sent_at FROM post_sale_notifications AS notification
       WHERE notification.payment_id = payment.id AND notification.kind = 'access_ready'
       ORDER BY notification.created_at DESC, notification.id DESC LIMIT 1
     ) AS access_notification ON true
