@@ -7,7 +7,8 @@ ALTER TABLE studyx_private.whatsapp_send_intents ADD CONSTRAINT whatsapp_send_in
   CHECK(phase IN ('reserved','sending','settled','uncertain','abandoned'));
 
 -- Only a delivery/outbox row failed by this timeout can come back, and only to
--- `leased` (the state an unconfirmed send had), when exact receipt evidence arrives.
+-- `leased` (the state an unconfirmed send had), when exact receipt evidence arrives:
+-- the code must already be on the row and the receipt's provider message id must be set.
 CREATE OR REPLACE FUNCTION public.enforce_outbound_delivery_transition()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -19,7 +20,8 @@ BEGIN
     RETURN NEW;
   END IF;
 
-  IF OLD.state = 'dead_letter' AND NEW.state = 'leased' AND OLD.last_error_code = 'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT' THEN
+  IF OLD.state = 'dead_letter' AND NEW.state = 'leased' AND OLD.last_error_code = 'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'
+     AND NEW.provider_message_id IS NOT NULL THEN
     NEW.version := OLD.version + 1;
     RETURN NEW;
   END IF;
@@ -63,7 +65,8 @@ BEGIN
       MESSAGE = 'Outbox event identity and payload are immutable';
   END IF;
 
-  IF OLD.state = 'dead_letter' AND NEW.state = 'leased' AND OLD.last_error_code = 'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT' THEN
+  IF OLD.state = 'dead_letter' AND NEW.state = 'leased' AND OLD.last_error_code = 'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'
+     AND EXISTS (SELECT 1 FROM public.outbound_deliveries d WHERE d.id = NEW.delivery_id AND d.provider_message_id IS NOT NULL) THEN
     RETURN NEW;
   END IF;
 

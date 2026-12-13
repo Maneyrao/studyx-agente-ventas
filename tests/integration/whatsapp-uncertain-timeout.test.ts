@@ -108,6 +108,23 @@ run('uncertain WhatsApp send timeout',()=>{
     const [fn]=await db`SELECT pg_get_functiondef('studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)'::regprocedure) AS def`;
     expect(fn.def).not.toContain('write_audit_log');
   });
+  it('refuses to revive a timed-out delivery or its outbox event without a provider message id',async()=>{
+    const f=await prepare();await makeUncertain(f);await age(f,11);
+    const {scope}=f.input;
+    await db`SELECT studyx_private.whatsapp_timeout_uncertain_sends(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId})`;
+    const {delivery}=await probe(f);
+    expect(delivery.state).toBe('dead_letter');
+    await expect(db`UPDATE outbox_events SET state='leased' WHERE delivery_id=${delivery.id}::uuid`).rejects.toThrow(/terminal/);
+    await expect(db`UPDATE outbound_deliveries SET state='leased' WHERE id=${delivery.id}::uuid`).rejects.toThrow(/terminal/);
+    // Setting the code first and leasing afterwards is the same: no receipt evidence, no revival.
+    const other=await prepare();await makeUncertain(other);
+    await db`UPDATE outbound_deliveries SET state='dead_letter' WHERE message_id=${other.input.parts[0].id}::uuid`;
+    await db`UPDATE outbound_deliveries SET last_error_code='WHATSAPP_SEND_UNCONFIRMED_TIMEOUT' WHERE message_id=${other.input.parts[0].id}::uuid`;
+    await expect(db`UPDATE outbound_deliveries SET state='leased' WHERE message_id=${other.input.parts[0].id}::uuid`).rejects.toThrow(/terminal/);
+    // With the receipt's id the revival is allowed.
+    await db`UPDATE outbound_deliveries SET state='leased',provider_message_id=${other.wamid} WHERE message_id=${other.input.parts[0].id}::uuid`;
+    expect((await probe(other)).delivery).toMatchObject({state:'leased',provider_message_id:other.wamid});
+  });
   it('settles the original as sent when a late receipt arrives after abandonment',async()=>{
     const f=await prepare();await makeUncertain(f);await age(f,11);
     const {scope}=f.input;
