@@ -1,6 +1,6 @@
 import { decidePostCallFollowup } from '../domain/post-call-followup';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
-import type { PostCallFollowupStore } from '../ports/post-call-followup-store';
+import type { PostCallFollowupStore, TerminalCallForFollowup } from '../ports/post-call-followup-store';
 import { buildPostCallNarrativeEgress } from '../domain/post-call-narrative-egress';
 import type { ComposePostCallFollowup, PostCallNarrativeContext } from '../ports/post-call-followup-composer';
 import type { SendOutboundMessageInput, SendOutboundMessageResult } from '@/features/messaging/application/send-outbound-message';
@@ -94,6 +94,29 @@ async function recordDeferral(
   } catch {
     // Retry bookkeeping must never mask the original hold.
   }
+}
+
+/**
+ * Why an authored follow-up must not go out right now (null = clear). Shared by the sweep and by the
+ * system-job handler, which re-runs it at the physical boundary.
+ */
+export async function postCallBoundaryReason(store: PostCallFollowupStore, call: TerminalCallForFollowup, traceId: string,
+  narrativeSchedule: string | null | undefined, narrativePayment: boolean | null): Promise<string | null> {
+  const current = await store.revalidateFollowup?.({ call_id: call.call_id,
+    trace_id: traceId, expected_channel: call.channel, expected_workspace_id: call.workspace_id!,
+    ...(narrativeSchedule ? { expected_followup_schedule_version: narrativeSchedule } : {}) });
+  if (current?.do_not_contact) return 'DO_NOT_CONTACT';
+  if (await store.hasAcceptedFollowup?.(call)) return null;
+  if (current?.inbound_order_ambiguous) return 'INBOUND_ORDER_AMBIGUOUS';
+  if (current?.conversation_resumed) return 'CONVERSATION_ALREADY_RESUMED';
+  if (current?.route_changed) return 'FOLLOWUP_ROUTE_CHANGED';
+  if (await store.isContactBlocked(call.contact_id, call.channel)) return 'CONTACT_BLOCKED';
+  if (narrativePayment === null) return 'NARRATIVE_PAYMENT_STATE_UNKNOWN';
+  const paidNow = await store.hasVerifiedPayment(call.contact_id, call.workspace_id!, call.call_id, call.provider);
+  if (paidNow !== narrativePayment) return 'PAYMENT_STATE_CHANGED';
+  if (current?.schedule_changed) return 'FOLLOWUP_SCHEDULE_CHANGED';
+  if (call.followup_schedule_version !== undefined && !narrativeSchedule) return 'NARRATIVE_SCHEDULE_STATE_UNKNOWN';
+  return null;
 }
 
 export async function runPostCallFollowup(
@@ -302,23 +325,8 @@ export async function runPostCallFollowup(
       // Financial and routing state can change while the model is composing.
       // A stale draft remains durable for audit; it is omitted under the same
       // identity, never silently resent on a later sweep with old payment copy.
-      const currentBoundaryReason = async (): Promise<string | null> => {
-        const current = await deps.store.revalidateFollowup?.({ call_id: call.call_id,
-          trace_id: input.trace_id, expected_channel: call.channel, expected_workspace_id: call.workspace_id!,
-          ...(narrativeSchedule ? { expected_followup_schedule_version: narrativeSchedule } : {}) });
-        if (current?.do_not_contact) return 'DO_NOT_CONTACT';
-        if (await deps.store.hasAcceptedFollowup?.(call)) return null;
-        if (current?.inbound_order_ambiguous) return 'INBOUND_ORDER_AMBIGUOUS';
-        if (current?.conversation_resumed) return 'CONVERSATION_ALREADY_RESUMED';
-        if (current?.route_changed) return 'FOLLOWUP_ROUTE_CHANGED';
-        if (await deps.store.isContactBlocked(call.contact_id, call.channel)) return 'CONTACT_BLOCKED';
-        if (narrativePayment === null) return 'NARRATIVE_PAYMENT_STATE_UNKNOWN';
-        const paidNow = await deps.store.hasVerifiedPayment(call.contact_id, call.workspace_id!, call.call_id, call.provider);
-        if (paidNow !== narrativePayment) return 'PAYMENT_STATE_CHANGED';
-        if (current?.schedule_changed) return 'FOLLOWUP_SCHEDULE_CHANGED';
-        if (call.followup_schedule_version !== undefined && !narrativeSchedule) return 'NARRATIVE_SCHEDULE_STATE_UNKNOWN';
-        return null;
-      };
+      const currentBoundaryReason = (): Promise<string | null> =>
+        postCallBoundaryReason(deps.store, call, input.trace_id, narrativeSchedule, narrativePayment);
       const retainReviewDisposition = async (reason: string) => {
         if (reason === 'PAYMENT_STATE_CHANGED' || reason === 'NARRATIVE_PAYMENT_STATE_UNKNOWN' || reason === 'FOLLOWUP_SCHEDULE_CHANGED' || reason === 'NARRATIVE_SCHEDULE_STATE_UNKNOWN') {
           const recorded = await deps.store.recordFollowupReview?.(call, { reason, trace_id: input.trace_id });
@@ -331,6 +339,19 @@ export async function runPostCallFollowup(
         findings.push({ call_id: call.call_id, action: boundaryReason === 'DO_NOT_CONTACT' ? 'revoke_contact' : 'skip', reason: boundaryReason });
         if (boundaryReason === 'DO_NOT_CONTACT') revoked++; else skipped++;
         continue;
+      }
+
+      // Lane: a Meta-owned WhatsApp route sends through the per-chat system job lane, not from here. The job
+      // carries everything the send needs; the ledger row is parked until the lane settles it.
+      if (process.env.STUDYX_LANE_POST_CALL === 'true' && call.channel === 'whatsapp' && deps.store.enqueueLaneFollowup) {
+        const lane = await deps.store.enqueueLaneFollowup({ call, content, authorizedEgress, brief: verdict.brief,
+          narrative_schedule: narrativeSchedule ?? null, narrative_payment: narrativePayment, trace_id: input.trace_id });
+        if (lane !== 'not_lane') {
+          log('calls.post_call_followup.lane_enqueued', { trace_id: input.trace_id, call_id: call.call_id, lane, idempotency_key: `post-call:${call.call_id}` });
+          findings.push({ call_id: call.call_id, action: 'skip', reason: lane === 'queued' ? 'QUEUED_ON_LANE' : 'LANE_LEDGER_NOT_CLAIMABLE' });
+          skipped += 1;
+          continue;
+        }
       }
 
       // The sender performs additional awaited policy/lease work. Recheck
