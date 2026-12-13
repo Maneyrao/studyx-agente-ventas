@@ -122,7 +122,7 @@ describe('bounded Retell post-call analysis', () => {
     expect(event.payload.analysis).toMatchObject({ result: 'link_enviado_sin_pago' });
   });
 
-  it('treats omitted Retell booleans as false in a partially extended webhook export', () => {
+  it('omits missing fields (never invents false) in a partially extended webhook export', () => {
     const partial = completeWebhook();
     const custom = (partial.call as { call_analysis: { custom_analysis_data: Record<string, unknown> } })
       .call_analysis.custom_analysis_data;
@@ -130,16 +130,15 @@ describe('bounded Retell post-call analysis', () => {
     delete custom.pidio_humano;
     delete custom.pidio_no_contactar;
     delete custom.pregunto_si_es_ia;
-    expect(mapRetellLifecycleEvent(partial, callId).payload).toMatchObject({
-      event_type: 'analyzed',
-      analysis: {
-        link_pago_enviado: true,
-        pago_confirmado: false,
-        pidio_humano: false,
-        pidio_no_contactar: false,
-        pregunto_si_es_ia: false,
-      },
-    });
+    delete custom.nivel_interes;
+    delete custom.objecion_principal;
+    expect(RetellLifecycleWebhookSchema.safeParse(partial).success).toBe(true);
+    const event = mapRetellLifecycleEvent(RetellLifecycleWebhookSchema.parse(partial), callId);
+    if (!('analysis' in event.payload)) throw new Error('expected analyzed event');
+    expect(event.payload.analysis).toMatchObject({ link_pago_enviado: true });
+    for (const key of ['pago_confirmado', 'pidio_humano', 'pidio_no_contactar', 'pregunto_si_es_ia', 'objecion_principal']) {
+      expect(event.payload.analysis).not.toHaveProperty(key);
+    }
   });
 
   it('maps the complete 14-field analysis while discarding transcript and recording data', () => {
@@ -230,14 +229,6 @@ describe('bounded Retell post-call analysis', () => {
     };
     expect(RetellLifecycleWebhookSchema.safeParse(valid).success).toBe(true);
   });
-
-  it.each(['nivel_interes', 'objecion_principal'] as const)(
-    'rejects null for required complete enum field %s',
-    (field) => {
-      const invalid = completeWebhook({ [field]: null });
-      expect(RetellLifecycleWebhookSchema.safeParse(invalid).success).toBe(false);
-    },
-  );
 
   it('preserves the real legacy export containing objecion_principal without requiring complete booleans', () => {
     const legacy = completeWebhook() as unknown as {
