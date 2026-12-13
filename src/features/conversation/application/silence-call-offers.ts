@@ -196,7 +196,8 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
     }).allowed) { counts.deferred++; return; }
     try {
       // Taken before composing: anything the contact writes while the offer is being composed makes it stale.
-      const composedAfter = (deps.now ?? (() => new Date()))();
+      // Wall clock, not deps.now (which only drives the quiet-hours rule): it is compared with the contact's real messages.
+      const composedAfter = new Date();
       const { text, authorizedEgress } = await variedInvitation(row, deps.compose);
       if (!await stillSilent(db, scope, row)) return stop();
       const saved = await db`UPDATE agent_a_silence_offers SET body=${text}
