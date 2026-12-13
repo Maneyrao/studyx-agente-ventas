@@ -19,13 +19,30 @@ export interface DueCallAppointment {
   readonly use_template: boolean;
   readonly user_phone: string;
   readonly bot_phone_number_id: string;
+  /** Set only when the number is owned by the direct (Meta) route: what a system job must pin. */
+  readonly lane?: { revision: number; wabaId: string; phoneNumberId: string; notAfter: Date };
 }
+
+/** Everything the lane's handler needs to send what this cron composed. */
+export type AppointmentReminderLanePayload = {
+  destination: string; text: string; authorizedEgress: ReturnType<typeof buildAuthorizedEgress>;
+  workspaceId: string; contactId: string; conversationId: string; revision: number;
+  useTemplate: boolean; userPhone: string; botPhoneNumberId: string;
+};
+export type AppointmentReminderLaneJob = {
+  wabaId: string; phoneNumberId: string; revision: number; payload: AppointmentReminderLanePayload;
+  composedAfter: Date; notAfter: Date;
+};
+/** STUDYX_LANE_APPOINTMENT_REMINDER=true moves the send onto the per-chat system lane (Meta-owned routes only). */
+const laneEnabled = () => process.env.STUDYX_LANE_APPOINTMENT_REMINDER === 'true';
 
 export interface CallAppointmentReminderStore {
   expire(): Promise<void>;
   claimDue(): Promise<DueCallAppointment[]>;
   prepare(appointment: DueCallAppointment, text: string): Promise<boolean>;
   finish(appointment: DueCallAppointment, result: { deliveryId: string | null; reason: string | null }): Promise<void>;
+  /** Hand the prepared reminder to the system lane and mark it queued so this cron does not claim it again. */
+  enqueue?(appointment: DueCallAppointment, job: AppointmentReminderLaneJob): Promise<boolean>;
 }
 
 /** Never places a call. Only returns a WhatsApp question with one idempotency key per revision. */
@@ -34,10 +51,13 @@ export async function sendCallAppointmentReminders(deps: {
   compose: ComposePostCallFollowup;
   sender(destination: string, template?: AppointmentTemplateTarget): ManagedOutboundSender;
   template?: ReturnType<typeof appointmentTemplateConfig>;
-}): Promise<{ sent: number; blocked: number; retryable: number }> {
+  now?: () => Date;
+}): Promise<{ sent: number; blocked: number; retryable: number; queued?: number }> {
   await deps.store.expire();
   const work = await deps.store.claimDue();
   const totals = { sent: 0, blocked: 0, retryable: 0 };
+  const lane = laneEnabled();
+  let queued = 0;
   await Promise.all(work.map(async (appointment) => {
     try {
       const template = appointment.use_template && deps.template?.botPhoneNumberId === appointment.bot_phone_number_id
@@ -63,6 +83,13 @@ export async function sendCallAppointmentReminders(deps: {
       const authorizedEgress = buildAuthorizedEgress({ content: text, authorized_urls: [], protected_facts: [] });
       if (!verifyAuthorizedEgress({content: text, manifest: authorizedEgress}).ok) throw new Error('UNSUPPORTED_REMINDER');
       if (!await deps.store.prepare(appointment, text)) return;
+      if (lane && appointment.lane && deps.store.enqueue) {
+        if (await deps.store.enqueue(appointment, { ...appointment.lane, composedAfter: (deps.now ?? (() => new Date()))(),
+          payload: { destination: appointment.destination, text, authorizedEgress, workspaceId: appointment.workspace_id,
+            contactId: appointment.contact_id, conversationId: appointment.conversation_id, revision: appointment.revision,
+            useTemplate: appointment.use_template, userPhone: appointment.user_phone, botPhoneNumberId: appointment.bot_phone_number_id } })) queued += 1;
+        return;
+      }
       const sent = await deps.sender(appointment.destination, template)({
         workspaceId: appointment.workspace_id, contactId: appointment.contact_id,
         conversationId: appointment.conversation_id, text, authorizedEgress,
@@ -86,5 +113,5 @@ export async function sendCallAppointmentReminders(deps: {
       totals.retryable += 1;
     }
   }));
-  return totals;
+  return lane ? { ...totals, queued } : totals;
 }

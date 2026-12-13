@@ -3,3 +3,4 @@ import './chat-followup';
 import './course-bonus';
 import './post-call';
 import './silence-offer-lane';
+import './appointment-reminder';
