@@ -1034,7 +1034,7 @@ export async function deliverCommercialFollowupV1(
   const { source, authorization, outboundMessage } = prepared;
 
   const sender = deps.sender ?? (await import('@/features/messaging/adapters/managed-outbound'))
-    .createManagedOutboundSender(db, source.botpress_conversation_id);
+    .createManagedOutboundSender(db, source.botpress_conversation_id, undefined, false, undefined, true);
   let result;
   try {
     result = await sender({

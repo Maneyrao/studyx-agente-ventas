@@ -419,7 +419,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
         : { authorized_egress: authorization }), backend_sha: backendReleaseSha() },
   }, db);
   // Transition before external I/O: a crash cannot silently send the credentials twice.
-  const sender = deps.sender ?? createManagedOutboundSender(db, source.botpress_conversation_id ?? undefined);
+  const sender = deps.sender ?? createManagedOutboundSender(db, source.botpress_conversation_id ?? undefined, undefined, false, undefined, true);
   let result;
   try {
     const [eligible]=await db`SELECT id FROM post_sale_notifications WHERE id=${id}::uuid AND pilot_quarantined_at IS NULL`;

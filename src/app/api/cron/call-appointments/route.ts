@@ -28,17 +28,17 @@ export async function GET(request: NextRequest) {
     callsEnabled ? sendCallAppointmentReminders({
       store: new PostgresCallAppointmentReminders(sql),
       compose: createAgentAPostCallComposer(),
-      sender: (destination, template) => createManagedOutboundSender(sql, destination, template),
+      sender: (destination, template) => createManagedOutboundSender(sql, destination, template, false, undefined, true),
       template: appointmentTemplateConfig(),
     }) : null,
     chatEnabled ? sendChatFollowups({
       store: new PostgresChatFollowups(sql),
       compose: createAgentAChatFollowupComposer(),
-      sender: (destination) => createManagedOutboundSender(sql, destination, undefined, true),
+      sender: (destination) => createManagedOutboundSender(sql, destination, undefined, true, undefined, true),
     }) : null,
     silenceEnabled && phoneId ? sendSilenceOffers(sql, { ...loadBusinessWorkspaceConfig(), phoneId }, {
       compose: composeSilenceOffer,
-      sender: (destination, beforeSend) => createManagedOutboundSender(sql, destination, undefined, true, beforeSend),
+      sender: (destination, beforeSend) => createManagedOutboundSender(sql, destination, undefined, true, beforeSend, true),
     }).catch(() => ({ error: 'SILENCE_OFFERS_UNAVAILABLE' })) : null,
   ]);
   metric('studyx.followups.completed', 1, { calls: calls ? 'enabled' : 'disabled', chat: chat ? 'enabled' : 'disabled' });

@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
       {
         store,
         composeFollowup: createAgentAPostCallComposer(),
-        sendOutbound: createManagedOutboundSender(sql),
+        sendOutbound: createManagedOutboundSender(sql, undefined, undefined, false, undefined, true),
         log: (event, fields) => logger.info({ event, ...fields }),
       }
     );

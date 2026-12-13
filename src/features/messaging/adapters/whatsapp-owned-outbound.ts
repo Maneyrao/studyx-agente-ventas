@@ -93,7 +93,7 @@ async function reconcileOwnedWhatsAppResult(db:DbClient,input:SendOutboundMessag
 /** A durable logical effect key is shared across providers. Uncertain sends retain both fences. */
 export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutboundMessageInput, route: OwnedWhatsAppRoute,
   send: (onProviderFailure:(error:unknown)=>void) => Promise<SendOutboundMessageResult>,
-  options:{approvedOutsideWindowTemplate?:true}={}): Promise<SendOutboundMessageResult> {
+  options:{approvedOutsideWindowTemplate?:true;systemInitiated?:boolean}={}): Promise<SendOutboundMessageResult> {
   if (route.owner === 'paused' || (route.owner === 'botpress' && !route.destination)) return ownedRouteHold('WHATSAPP_ROUTE_PAUSED_OR_UNBOUND');
   if(route.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:route.conversationId},route.senderId,'message')) return ownedRouteHold('PILOT_SCOPE_DENIED');
   const routes = new PostgresWhatsAppRouteStore(db);
@@ -130,6 +130,11 @@ export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutbound
     if (!current || current === 'hold' || current.owner !== route.owner || current.revision !== route.revision
       || (!options.approvedOutsideWindowTemplate && (!current.windowExpiresAt || new Date(current.windowExpiresAt).getTime() <= Date.now()))
       || !facts || !evaluateSendEligibility(facts).allowed) return ownedRouteHold('WHATSAPP_SCOPED_SEND_NOT_ALLOWED');
+    // A system writer must not interrupt a customer whose inbound Emma has not finished processing. Retryable hold.
+    if (options.systemInitiated && route.owner === 'meta') {
+      const [pending] = await db<{ pending: boolean }[]>`SELECT studyx_private.whatsapp_contact_inbound_pending(${input.workspaceId}::uuid,${input.contactId}::uuid) AS pending`;
+      if (pending?.pending) return ownedRouteHold('CONTACT_INBOUND_PENDING');
+    }
     const inserted = await db`INSERT INTO studyx_private.whatsapp_async_dispatches(workspace_id,contact_id,idempotency_key,route_token)
       VALUES(${input.workspaceId}::uuid,${input.contactId}::uuid,${input.idempotencyKey},${reservation.token}::uuid)
       ON CONFLICT(workspace_id,contact_id,idempotency_key) DO UPDATE SET route_token=excluded.route_token

@@ -62,7 +62,7 @@ export function createRetellEventHandler(deps: RetellEventHandlerDependencies = 
           {
             store: new PostgresPostCallFollowupStore(sql),
             composeFollowup: deps.composeFollowup ?? createAgentAPostCallComposer(),
-            sendOutbound: deps.sendOutbound ?? createManagedOutboundSender(sql),
+            sendOutbound: deps.sendOutbound ?? createManagedOutboundSender(sql, undefined, undefined, false, undefined, true),
             log: (name, fields) => logger.info({ event: name, ...fields }),
           },
         );

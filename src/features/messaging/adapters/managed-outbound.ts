@@ -32,9 +32,10 @@ export type ManagedOutboundSender = (
  * Registered WhatsApp numbers follow their persisted conversation owner.
  * Numbers never registered retain credential-based legacy behavior; Telegram
  * remains independent. Paused, ambiguous and stale routes hold the send.
+ * `systemInitiated` writers (crons, follow-ups) also hold while the contact has an unprocessed inbound.
  */
 export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?: string,
-  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false, beforeSend?: () => Promise<boolean>): ManagedOutboundSender {
+  appointmentTemplate?: AppointmentTemplateTarget, whatsappOnly = false, beforeSend?: () => Promise<boolean>, systemInitiated = false): ManagedOutboundSender {
   const botpress = loadBotpressManagedMessagingConfig();
   const messaging = botpress ? null : loadMessagingChannelsConfig();
   const channels: Partial<Record<MessagingChannelName, MessageChannel>> = {};
@@ -130,6 +131,6 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
       contentAuthorizer: new AuthorizedEgressContentAuthorizer(),
       sideEffectAuthorizer: { authorize: async ({destination}) => await isPilotOutboundQuarantined(db,input) || owned.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:owned.conversationId},destination,'message')
         ? {allowed:false as const,reason:'PILOT_SCOPE_DENIED'} : { allowed: true as const, reason: null } }, db,
-    }), {approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate});
+    }), {approvedOutsideWindowTemplate:ownedChannel.approvedOutsideWindowTemplate,systemInitiated});
   };
 }
