@@ -1,3 +1,4 @@
+import { PostgresConversationStateStoreV1 } from '@/features/conversation/adapters/postgres-conversation-state-store';
 import { retireUnattemptedCallOnInbound } from '@/features/messaging/application/whatsapp-direct-call-dispatch';
 import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
@@ -12,7 +13,7 @@ import { PostgresCallStore } from '@/features/calls/adapters/postgres-call-store
 import { hashCallContext } from '@/features/calls/domain/call-context';
 import { commitAgentDecision } from '@/lib/services/decision.service';
 import { sendAuthorizedWhatsAppParts } from '@/features/messaging/adapters/whatsapp-direct-delivery';
-import type { WhatsAppMediaChannel } from '@/features/messaging/ports/message-channel';
+import { ConfirmedChannelError, type WhatsAppMediaChannel } from '@/features/messaging/ports/message-channel';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 import { applyContactProfileUpdatesV1, loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
@@ -50,7 +51,7 @@ run('direct call continuation through the receipt handler', () => {
     await new PostgresWhatsAppRouteStore(db).create({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, 'meta');
   });
   afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db?.end(); await sql.end(); });
-  it.each(['Llamame ahora por favor','Marcame ya mismo que estoy libre','Llamame ahora','Así es','puedo','si obvio','gracias','sin entrega','vencida','fuente ajena'])('reserves an immediate call after a delivered availability question: %s', async reply => {
+  it.each(['Llamame ahora por favor','Marcame ya mismo que estoy libre','Llamame ahora','Así es','puedo','si obvio','gracias','sin entrega','vencida','fuente ajena','invitación cancelada','acuse en otra venta','preferencia posterior','cambio durante espera'])('reserves an immediate call after a delivered availability question: %s', async reply => {
     const sender = `1512${randomInt(10000000, 99999999)}`;
     const scope = { workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId };
     stubWhatsAppPilotFixture(scope,'+'+sender,['turn','message','call','followup']);
@@ -61,7 +62,7 @@ run('direct call continuation through the receipt handler', () => {
       const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;
       return ingestDirectWhatsAppCapture(capture.id,scope,1);
     };
-    const afterLink = reply==='Llamame ahora por favor';
+    const afterLink = ['Llamame ahora por favor','invitación cancelada','acuse en otra venta','preferencia posterior','cambio durante espera'].includes(reply);
     const intake = await captureText(afterLink ? 'Me sigue pareciendo caro. Soy Ana Pérez, mi correo es ana@example.test' : 'Quiero hablar. Soy Ana Pérez, mi correo es ana@example.test');
     const [member] = await db`SELECT contact_id,batch_id FROM messages WHERE id=${intake.turnId}::uuid`;
     await db`UPDATE inbound_batches SET due_at=now()-interval '1 second' WHERE id=${member.batch_id}::uuid`;
@@ -92,7 +93,7 @@ run('direct call continuation through the receipt handler', () => {
       supports_multi_outbound:true,supports_send_fencing:true,transport_ownership:{scope,revision:1},
       agent_turn_v2:{ schema_version:2,proposal:{ schema_version:1,
         move:{schema_version:1,move:afterLink && !dispatch ? 'price_objection' : direct && !dispatch ? 'provide_contact_details' : 'request_call',secondary_moves:[],vetoes:[],confidence:1},
-        response:afterLink && !dispatch ? {messages:['Si querés, te llamo y lo vemos juntos.'],call_offer:'Si querés, te llamo y lo vemos juntos.'} : {messages:[dispatch ? 'Te llamamos ahora.' : direct ? 'Gracias por los datos.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
+        response:afterLink && !dispatch ? {messages:['Entiendo la duda con el precio.'],call_offer:'Si querés, te llamo y lo vemos juntos.'} : {messages:[dispatch ? 'Te llamamos ahora.' : direct ? 'Gracias por los datos.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
         proposed_action: dispatch ? {type:'request_call_now',reason:'direct_request', availability:{kind:direct || reply==='Llamame ahora' ? 'immediate_request' : 'availability_reply',source_message_id:earlier ?? turnId,source_quote:earlier || ['sin entrega','vencida'].includes(reply) ? 'si obvio' : reply}} : {type:'none'},
         used_fact_ids:[],used_memory_ids:[],memory_candidates:[],profile_updates:[],profile_requests:[],repair_of:null,
       } },
@@ -104,6 +105,56 @@ run('direct call continuation through the receipt handler', () => {
     voice.placeCall.mockReset().mockResolvedValue({providerCallId:'fixture-'+randomUUID(),acceptedAt:new Date().toISOString()});
     vi.stubEnv('STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON', JSON.stringify({ ...scope, participantPhoneE164:'+'+sender,
       enabledAt:new Date(Date.now()-60000).toISOString(),blocks:['calls'] }));
+    const callState = async()=> (await db`SELECT call_offer_count,call_offer_status,awaiting_reply FROM conversation_sales_context_states_v1
+      WHERE conversation_id=${intake.conversationId}::uuid`)[0];
+    if(afterLink) {
+      expect(await callState()).toMatchObject({call_offer_count:0,call_offer_status:'not_offered'});
+      expect(committed.outbounds).toHaveLength(2);
+      const [info,offer]=committed.outbounds!;
+      const [pending]=await db`SELECT call_offer_cycle_id FROM outbound_deliveries WHERE message_id=${offer.id}::uuid`;
+      expect(pending.call_offer_cycle_id).toBeTruthy();
+      const infoChannel: WhatsAppMediaChannel={provider:'whatsapp_cloud',channel:'whatsapp',integrationId:`${scope.wabaId}:${scope.phoneNumberId}`,
+        maxTextLength:4096,sendText:vi.fn().mockResolvedValue({providerMessageId:'wamid.'+randomUUID(),acceptedAt:new Date().toISOString()}),
+        sendImage:vi.fn(),sendDocument:vi.fn(),signalTyping:vi.fn()};
+      const part=(p:typeof offer)=>({scope,revision:1,traceId:firstTrace,parts:[{id:p.id,attempt:p.delivery_attempt}]});
+      expect((await sendAuthorizedWhatsAppParts(part(info),{db,channel:infoChannel}))[0].outcome).toBe('accepted');
+      expect((await callState()).call_offer_count).toBe(0);
+      if(reply==='invitación cancelada'){
+        await captureText('Sigamos por acá.');
+        expect((await sendAuthorizedWhatsAppParts(part(offer),{db,channel:infoChannel}))[0].reason).toBe('NEWER_INBOUND');
+        expect((await db`SELECT state FROM outbound_deliveries WHERE message_id=${offer.id}::uuid`)[0].state).toBe('cancelled');
+        expect(await callState()).toMatchObject({call_offer_count:0,call_offer_status:'not_offered'});
+        expect(infoChannel.sendText).toHaveBeenCalledTimes(1);
+        return;
+      }
+      if(reply==='cambio durante espera'){
+        const limited={...infoChannel,sendText:vi.fn().mockRejectedValueOnce(new ConfirmedChannelError('transient','WHATSAPP_130429'))};
+        const sleep=async()=>{await db`UPDATE conversation_sales_context_states_v1 SET call_preference='chat' WHERE conversation_id=${intake.conversationId}::uuid`;};
+        const [result]=await sendAuthorizedWhatsAppParts(part(offer),{db,channel:limited,sleep});
+        expect(result).toMatchObject({outcome:'failed',reason:'WHATSAPP_RETRY_NO_LONGER_ALLOWED'});
+        expect(limited.sendText).toHaveBeenCalledTimes(1);
+        expect((await callState()).call_offer_count).toBe(0);
+        return;
+      }
+      if(reply==='acuse en otra venta'||reply==='preferencia posterior'){
+        const reset=reply==='acuse en otra venta';
+        const store=new PostgresConversationStateStoreV1(db);
+        const channel={...infoChannel,sendText:vi.fn(async()=>{
+          // The provider accepted the bubble while a newer turn committed.
+          const next=await captureText(reset?'Me interesa otro curso':'Seguimos por chat');
+          await store.transition({workspace_slug:slug,contact_id:member.contact_id,conversation_id:intake.conversationId,
+            source_turn_id:next.turnId,stage:'exploring',selected_offering_code:null,selected_payment_plan:null,
+            call_offer_status:reset?'not_offered':'declined',call_preference:reset?'unknown':'chat',
+            call_offer_count:0,awaiting_reply:'none',reset_payment_reported:reset,payment_reported:false});
+          return {providerMessageId:'wamid.'+randomUUID(),acceptedAt:new Date().toISOString()};
+        })};
+        expect((await sendAuthorizedWhatsAppParts(part(offer),{db,channel}))[0].outcome).toBe('accepted');
+        expect((await sendAuthorizedWhatsAppParts(part(offer),{db,channel}))[0].outcome).toBe('accepted');
+        expect(channel.sendText).toHaveBeenCalledTimes(1);
+        expect(await callState()).toMatchObject({call_offer_count:reset?0:1,call_offer_status:reset?'not_offered':'declined',awaiting_reply:'none'});
+        return;
+      }
+    }
     const deliver = async (committed:Awaited<ReturnType<typeof commit>>,traceId:string) => {
       const outboundProviderId = `wamid.ack.${randomUUID()}`;
       const channel: WhatsAppMediaChannel = { provider: 'whatsapp_cloud', channel: 'whatsapp', integrationId: `${scope.wabaId}:${scope.phoneNumberId}`,

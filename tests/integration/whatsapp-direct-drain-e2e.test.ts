@@ -169,8 +169,7 @@ run('direct WhatsApp end to end through the drain', () => {
   }, 120_000);
 
   async function silentTurn(publicMode = false) {
-    // An uncertain send intentionally fences the entire number. Give each
-    // scenario its own route rather than releasing another test's reservation.
+    // Each scenario owns its route, participants and pilot settings.
     account.phoneNumberId = String(randomInt(10000000, 99999999));
     vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID',account.phoneNumberId);
     await new PostgresWhatsAppRouteStore(db).create({

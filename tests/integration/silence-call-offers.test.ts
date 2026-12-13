@@ -50,16 +50,13 @@ async function lead(count = 0, invitation?: string) {
 }
 
 run('Invitation after silence', () => {
-  it('rewrites a near copy of the ignored invitation before sending one reminder', async () => {
-    const previous = 'Te gustaría que sigamos por llamada para resolver tus dudas?';
-    const { compose, execute, send, cid } = await lead(1, previous);
-    const fresh = 'Si te resulta más cómodo hablar que escribir, prefieres continuar por llamada?';
-    compose.mockResolvedValueOnce('¿Te gustaria que sigamos por llamada para resolver tus dudas juntos? 😊')
-      .mockResolvedValueOnce(fresh);
-    expect((await execute()).sent).toBe(1);
-    expect(compose).toHaveBeenNthCalledWith(2, expect.objectContaining({ previousInvitation: previous, rewrite: true }));
-    expect(send).toHaveBeenCalledTimes(1);
-    expect((await db!`SELECT body FROM agent_a_silence_offers WHERE conversation_id=${cid}`)[0].body).toBe(fresh);
+  it('does not compose or send a second invitation after an unanswered multipart call offer', async () => {
+    const { compose, execute, send, cid, bubble } = await lead(1, 'Te sirve si te llamo?');
+    await bubble(930, 1);
+    expect((await execute()).sent).toBe(0);
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
   });
   it('rewrites an unconfirmed action before sending the invitation', async () => {
     const { compose, execute, send } = await lead();
@@ -67,12 +64,6 @@ run('Invitation after silence', () => {
     expect((await execute()).sent).toBe(1);
     expect(compose).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledTimes(1);
-  });
-  it('does not send a repeated invitation after a failed rewrite', async () => {
-    const { compose, execute, send } = await lead(1, 'Te gustaría que sigamos por llamada para resolver tus dudas?');
-    expect((await execute()).deferred).toBe(1);
-    expect(compose).toHaveBeenCalledTimes(2);
-    expect(send).not.toHaveBeenCalled();
   });
   it('waits for the last bubble, leases once, records the second invitation and accepts a live reply', async () => {
     const { cid, send, execute, bubble, f } = await lead(1);

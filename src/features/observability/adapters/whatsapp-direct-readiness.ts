@@ -27,6 +27,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
     columns(schema_name,table_name,column_name) AS (VALUES
       ('public','inbound_batches','direct_recovery_feedback'),
       ('public','outbound_deliveries','physical_send_completed_at'),
+      ('public','outbound_deliveries','call_offer_counted_at'),
       ('studyx_private','whatsapp_direct_attempts','receipt_applied_status'),
       ('studyx_private','whatsapp_inbox_jobs','failure_count'),
       ('studyx_private','whatsapp_inbox_jobs','settlement_kind'),

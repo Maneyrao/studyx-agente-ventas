@@ -1937,6 +1937,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       });
     }
     let outbound: CommitDecisionResult['outbound'] = null;
+    let invitationMessageId: string | null = null;
     const outbounds: CommitDecisionResult['outbounds'] = [];
     const commercialFollowups: ScheduledCommercialFollowupV1[] = [];
 
@@ -2120,6 +2121,11 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         : decision.response_type === 'commercial_reply' || decision.response_type === 'clarification'
           ? 'conversational'
           : 'support';
+      const declaredInvitation = validatedInput.agent_turn_v2?.proposal.response.call_offer;
+      const invitationPart = turn.provider === 'whatsapp_cloud' && preparedAgentTurn?.before_call_invitation
+        ? partTexts.findIndex(text => solicitsACall(text, Boolean(declaredInvitation &&
+            (text.includes(declaredInvitation) || declaredInvitation.includes(text)))))
+        : -1;
       const persistedParts: Array<{ message: Message; manifest: AuthorizedEgressV1 }> = [];
 
       for (const [partIndex, content] of partsToPersist.entries()) {
@@ -2217,6 +2223,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           INSERT INTO agent_decision_outbound_parts (decision_id, part_index, message_id)
           VALUES (${decisionId}::uuid, ${partIndex}, ${message.id}::uuid)
         `;
+        if (invitationPart >= 0 && partIndex === mediaParts.length + invitationPart) invitationMessageId = message.id;
         if (isProgramImage) {
           await db`UPDATE course_program_deliveries SET image_outbound_message_id=${message.id}::uuid, updated_at=now()
             WHERE conversation_id=${turn.conversation_id}::uuid AND offering_code=${programDocument!.offering_code}
@@ -2537,12 +2544,26 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       const paymentLinkRequest = preparedAgentTurn.transition.payment_link_request;
       await new PostgresConversationStateStoreV1(db).transition({
         ...preparedAgentTurn.transition,
+        ...(turn.provider === 'whatsapp_cloud' ? {
+          ...preparedAgentTurn.before_call_invitation,
+          // Only a new sale resets the physical invitation count. Ordinary
+          // turns preserve a concurrent acceptance instead of rewriting it.
+          call_offer_count: preparedAgentTurn.transition.reset_payment_reported ? 0 : undefined,
+        } : {}),
         payment_link_request: paymentLinkRequest === undefined || paymentLinkRequest === null
           ? paymentLinkRequest
           : paymentLinkRequest.status === 'pending'
             ? paymentLinkRequest
             : { ...paymentLinkRequest, resolved_by_decision_id: decisionId },
       });
+      if (invitationMessageId) {
+        await db`UPDATE outbound_deliveries d
+          SET call_offer_cycle_id=coalesce(s.call_offer_cycle_id,s.conversation_id),
+              call_offer_expects_reply=${preparedAgentTurn.transition.awaiting_reply === 'call_or_chat'}
+          FROM conversation_sales_context_states_v1 s
+          WHERE d.message_id=${invitationMessageId}::uuid AND d.conversation_id=s.conversation_id
+            AND d.contact_id=s.contact_id AND s.source_turn_id=${turn.id}::uuid`;
+      }
       if (preparedAgentTurn.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
       }

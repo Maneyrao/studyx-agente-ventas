@@ -133,3 +133,10 @@ unset STUDYX_RECOVERY_PARTICIPANT
 ```
 
 La herramienta exige una única fila de lead en espera retenida por PILOT_SCOPE_DENIED, sin intentos, reserva, origen previo ni orden protegido. Revalida captura, ruta y permisos y reconstruye la proyección desde el estado confirmado. Ante un cambio entre ambas ejecuciones, revisar el destino y repetir la vista previa. Ante denegación, revisar el permiso de proyección y la configuración de la hoja sin levantar la protección global. `queued` indica que el envío sigue pendiente. Verificar la misma fila en estado `projected` y en Sheets tras el próximo procesamiento autorizado. El barrido de respaldo está previsto a las 03:40 UTC según vercel.json. No ejecutar un barrido global para probar un caso individual.
+
+
+## Invitaciones y envíos pendientes de confirmación
+
+Aplicar las migraciones `20261213010001` y `20261213010002` antes de publicar esta versión. La primera vincula cada nueva invitación de Emma por Meta a la burbuja que la contiene y al ciclo de venta. La invitación consume un cupo al confirmar el envío y el cron de silencio descarta una invitación que ya salió en ese turno. La segunda permite que otros contactos de la línea continúen cuando un envío queda incierto.
+
+En `/api/ready/whatsapp`, la comprobación `uncertain_contact_sends` avisa si quedan envíos sin resolver. El proceso de recuperación y los recibos entrantes pueden confirmar el intento por su identificador de Meta o, si se perdió la respuesta HTTP, por un recibo que identifique el intento y al destinatario. Mientras falte esa evidencia, conservar el intento para conciliación y evitar su reenvío manual. El cambio de dueño del número espera a que se resuelvan las reservas pendientes.

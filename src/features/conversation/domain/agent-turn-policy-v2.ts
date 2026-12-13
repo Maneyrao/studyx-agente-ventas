@@ -67,6 +67,8 @@ export type AgentTurnAuthorityResultV2 = {
   readonly response: string;
   /** Customer-visible parts authored by the model, after state-claim pruning. */
   readonly response_messages: readonly string[];
+  /** State before the authored invitation, so direct delivery can account for the actual send. */
+  readonly before_call_invitation?: Pick<AgentTurnStateTransitionV2, 'call_offer_status' | 'awaiting_reply' | 'call_preference'>;
   readonly action: AgentAProposedActionV1;
   readonly transition: AgentTurnStateTransitionV2;
   readonly authorized_fact_ids: readonly string[];
@@ -999,7 +1001,10 @@ export function authorizeAgentTurnV2(input: {
       awaitingReply = paymentLinkRequest?.status === 'pending' ? 'payment_confirmation' : 'payment_plan';
     }
   }
-  if (callOfferCanAdvanceState && !supportedChannelChoice) {
+  const beforeInvitation = callOfferCanAdvanceState && !supportedChannelChoice
+    ? { call_offer_status: callOfferStatus, awaiting_reply: awaitingReply, call_preference: callPreference }
+    : undefined;
+  if (beforeInvitation) {
     callOfferCount = Math.min(2, callOfferCount + 1) as 1 | 2;
     if (callPreference === 'declined') callPreference = 'chat';
     callOfferStatus = 'offered';
@@ -1050,6 +1055,7 @@ export function authorizeAgentTurnV2(input: {
     ok: true,
     response,
     response_messages: responseMessages,
+    ...(beforeInvitation ? { before_call_invitation: beforeInvitation } : {}),
     action,
     authorized_fact_ids: unique(authorizedFactIds),
     state_facts: stateFacts,

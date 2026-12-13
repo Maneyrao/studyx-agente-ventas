@@ -25,7 +25,7 @@ export type DirectWhatsAppDeps = {
   recordReport?: typeof recordDeliveryReport;
   sleep?: (ms: number) => Promise<void>;
 };
-type Part = { conversation_id:string; destination: string; content: string; metadata: Record<string, unknown>; contact_id: string; window_open: boolean; fresh: boolean; opt_out_ack: boolean; inbound_content: string };
+type Part = { conversation_id:string; destination: string; content: string; metadata: Record<string, unknown>; contact_id: string; window_open: boolean; fresh: boolean; invitation_current: boolean; opt_out_ack: boolean; inbound_content: string };
 type Attempt = { outbound_id: string; trace_id: string; attempt: number; provider_message_id: string | null; accepted_at: Date | null;
   sent_at: Date | null; delivered_at: Date | null; read_at: Date | null; failed_at: Date | null; route_token: string; error_code: string | null };
 
@@ -35,6 +35,11 @@ async function loadPart(db: DbClient, i: DirectWhatsAppInput, part: AuthorizedWh
   const [row] = await db<Part[]>`SELECT od.conversation_id,od.destination,m.content,m.metadata,od.contact_id,origin.content AS inbound_content,
     (ad.intent='opt_out' AND ad.response_type='opt_out_ack' AND ad.reason_code='EXPLICIT_OPT_OUT_ACK'
       AND p.part_index=0 AND origin.metadata @> '{"opt_out_ack_eligible":true}'::jsonb) AS opt_out_ack,
+    (od.call_offer_cycle_id IS NULL OR EXISTS(SELECT 1 FROM conversation_sales_context_states_v1 s
+      WHERE s.conversation_id=od.conversation_id AND s.contact_id=od.contact_id AND s.workspace_id=${s.workspaceId}::uuid
+        AND coalesce(s.call_offer_cycle_id,s.conversation_id)=od.call_offer_cycle_id
+        AND s.call_preference='unknown' AND s.call_offer_status IN ('not_offered','offered')
+        AND s.call_offer_count + CASE WHEN s.silence_offer_reservation IS NULL THEN 0 ELSE 1 END < 2)) AS invitation_current,
     EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox cap WHERE cap.kind='message'
       AND cap.workspace_id=${s.workspaceId}::uuid AND cap.business_account_id=${s.wabaId} AND cap.phone_number_id=${s.phoneNumberId}
       AND cap.payload#>>'{message,from}'=si.sender_id AND cap.occurred_at > clock_timestamp()-interval '24 hours'
@@ -93,7 +98,7 @@ async function settleConfirmedRefusal(db:DbClient,row:Attempt,deps:DirectWhatsAp
  * nothing was sent (no attempt row, no provider id); every other hold reason keeps the part retryable.
  * The route reservation is released by the caller's `finally`.
  */
-const CANCELLABLE_HOLDS = new Set(['NEWER_INBOUND', 'WHATSAPP_WINDOW_CLOSED']);
+const CANCELLABLE_HOLDS = new Set(['NEWER_INBOUND', 'WHATSAPP_WINDOW_CLOSED', 'CALL_INVITATION_EXPIRED']);
 async function cancelUnsentPart(db: DbClient, part: AuthorizedWhatsAppPart, reason: string) {
   if (!CANCELLABLE_HOLDS.has(reason)) return;
   // One transaction (a savepoint when the caller already holds one): a delivery is never cancelled while its outbox event stays live.
@@ -170,6 +175,10 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
         if (row) await cancelUnsentPart(db, part, reason);
         results.push(held(reason)); break;
       }
+      if (!row.invitation_current) {
+        await cancelUnsentPart(db, part, 'CALL_INVITATION_EXPIRED');
+        results.push(held('CALL_INVITATION_EXPIRED')); break;
+      }
       const facts = await new PostgresChannelIdentityStore(db).loadEligibilityFacts(i.scope.workspaceId, row.contact_id);
       if (!facts || !evaluateSendEligibility(row.opt_out_ack && isExplicitOptOut(row.inbound_content)
         ? { ...facts, consentByChannel: { ...facts.consentByChannel, whatsapp: 'unknown' } } : facts).allowed) { results.push(held('CONTACT_NOT_ELIGIBLE')); break; }
@@ -213,7 +222,7 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
             const fresh = await loadPart(db, i, part);
             const permission = await new PostgresChannelIdentityStore(db).loadEligibilityFacts(i.scope.workspaceId, row.contact_id);
             const owner = await routes.resolve(i.scope);
-            if (!fresh?.fresh || !fresh.window_open || !permission || !evaluateSendEligibility(permission).allowed
+            if (!fresh?.fresh || !fresh.window_open || !fresh.invitation_current || !permission || !evaluateSendEligibility(permission).allowed
               || owner?.owner !== 'meta' || owner.revision !== i.revision)
               throw new ConfirmedChannelError('permanent', 'WHATSAPP_RETRY_NO_LONGER_ALLOWED');
           }

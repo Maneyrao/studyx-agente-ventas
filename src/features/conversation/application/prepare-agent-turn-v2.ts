@@ -263,6 +263,7 @@ export async function prepareAgentTurnV2(input: {
   readonly decision: DecisionV4;
   readonly response_messages: readonly string[];
   readonly transition: ConversationStateTransitionV1;
+  readonly before_call_invitation?: Pick<ConversationStateTransitionV1, 'call_offer_status' | 'awaiting_reply' | 'call_preference'>;
   readonly authorized_offering_code: string | null;
   readonly authorized_payment_plan: 'monthly_12' | 'monthly_6' | 'one_time' | null;
   readonly authorized_protected_facts: readonly ProtectedFactRef[];
@@ -627,6 +628,7 @@ export async function prepareAgentTurnV2(input: {
   return {
     decision,
     response_messages: authority.response_messages,
+    ...(authority.before_call_invitation ? { before_call_invitation: authority.before_call_invitation } : {}),
     transition,
     authorized_offering_code: authority.transition.selected_offering_code,
     authorized_payment_plan: authority.action.type === 'send_payment_link'
