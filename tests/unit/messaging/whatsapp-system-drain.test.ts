@@ -88,4 +88,29 @@ describe('system job drain', () => {
     expect((await drainWhatsAppInbox({ ...base, jobs: jobs2, processSystem: async () => completed, settlers: { chat_followup: dead } })).failed).toBe(1);
     expect(dead).toHaveBeenCalledTimes(3);
   });
+  it('flags the job when its settler exhausts the retries, then a later drain re-runs it and clears the flag', async () => {
+    const { jobs } = lane(system());
+    const markSettlerPending = vi.fn(async () => undefined);
+    const dead = vi.fn().mockRejectedValue(new Error('db down'));
+    await drainWhatsAppInbox({ ...base, jobs: { ...jobs, markSettlerPending }, processSystem: async () => completed, settlers: { chat_followup: dead } });
+    expect(markSettlerPending).toHaveBeenCalledWith(expect.objectContaining({ systemJobId: 'job' }), true);
+    // Next drain: the sweep hands the terminal job back before any claim.
+    const order: string[] = [];
+    const sweepJobs = { claim: vi.fn(), claimWork: vi.fn(async () => { order.push('claim'); return null; }), finish: vi.fn(), retry: vi.fn(),
+      nextDueInMs: vi.fn().mockResolvedValue(null), settleSystem: vi.fn(),
+      settlerPendingJobs: vi.fn(async () => [{ job: system(), settlement: completed }]),
+      markSettlerPending: vi.fn(async (_job: WhatsAppSystemJob, pending: boolean) => { order.push(`flag:${pending}`); }) };
+    const healed = vi.fn(async () => { order.push('settler'); });
+    await drainWhatsAppInbox({ ...base, jobs: sweepJobs, settlers: { chat_followup: healed } });
+    expect(sweepJobs.settlerPendingJobs).toHaveBeenCalledWith(20);
+    expect(healed).toHaveBeenCalledWith(expect.objectContaining({ systemJobId: 'job' }), completed);
+    expect(order).toEqual(['settler', 'flag:false', 'claim']);
+  });
+  it('keeps the flag when the swept settler still fails', async () => {
+    const markSettlerPending = vi.fn(async () => undefined);
+    const jobs = { claim: vi.fn(), claimWork: vi.fn().mockResolvedValue(null), finish: vi.fn(), retry: vi.fn(), nextDueInMs: vi.fn().mockResolvedValue(null),
+      settleSystem: vi.fn(), markSettlerPending, settlerPendingJobs: vi.fn(async () => [{ job: system(), settlement: completed }]) };
+    await drainWhatsAppInbox({ ...base, jobs, settlers: { chat_followup: vi.fn().mockRejectedValue(new Error('still down')) } });
+    expect(markSettlerPending).not.toHaveBeenCalled();
+  });
 });

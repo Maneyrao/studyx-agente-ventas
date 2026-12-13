@@ -1501,12 +1501,12 @@ export async function settleQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob, 
         AND idempotency_key = ${job.idempotencyKey} AND state IN ('submitted','delivered') LIMIT 1`;
     let deliveredMessageId = delivery?.message_id ?? null;
     if (!deliveredMessageId) {
-      try {
-        const { registerMessage } = await import('@/lib/services/message.service');
-        const created = await registerMessage({ conversation_id: payload.conversationId, direction: 'outbound', content: payload.message,
-          metadata: { commercial_followup_id: payload.followupId } }, { db, embedding: 'skip' });
-        deliveredMessageId = created.message.id;
-      } catch { return; } // stays queued/ambiguous: the next settle retries
+      // A failure propagates: the drain retries the settler and, if it keeps failing, flags the job (settler_pending)
+      // so a later drain runs it again. The ledger stays 'ambiguous' until one of those attempts records the message.
+      const { registerMessage } = await import('@/lib/services/message.service');
+      const created = await registerMessage({ conversation_id: payload.conversationId, direction: 'outbound', content: payload.message,
+        metadata: { commercial_followup_id: payload.followupId } }, { db, embedding: 'skip' });
+      deliveredMessageId = created.message.id;
     }
     await db.begin(async (tx) => {
       const sent = await tx<Array<{ id: string }>>`

@@ -250,4 +250,20 @@ run('chat follow-ups on the per-chat WhatsApp system lane', () => {
     expect(await jobs.settleSystem(stale, { state: 'completed', reason: 'SYSTEM_JOB_SENT', classification: 'completed' })).toBe(false);
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+  it('re-runs a settler that gave up: the job is flagged, a later drain closes the ledger and clears the flag', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    await cron();
+    const broken = vi.fn().mockRejectedValue(new Error('ledger unavailable'));
+    const counts = await drainWhatsAppInbox({ enabled: true, jobs: new PostgresWhatsAppInboxJobs(db, f.scope), workerId: 'lane-broken',
+      settlers: { chat_followup: broken }, sleep: async () => undefined });
+    expect(counts.failed).toBe(1); expect(broken).toHaveBeenCalledTimes(3);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'queued' });
+    expect((await systemJobs(f.job.id))[0]).toMatchObject({ state: 'completed', settler_pending: true });
+    await drain(f);
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'sent' });
+    expect((await systemJobs(f.job.id))[0]).toMatchObject({ state: 'completed', settler_pending: false });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
 });

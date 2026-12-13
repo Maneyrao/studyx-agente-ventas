@@ -24,6 +24,8 @@ CREATE TABLE studyx_private.whatsapp_system_jobs (
  last_reason_code text,
  settlement_kind text CHECK (settlement_kind IN ('completed','waiting','superseded','expired','held','failed_transient','failed_final')),
  settled_at timestamptz,
+ -- True when the job reached a terminal state but its writer's settler exhausted its retries: the drain sweep re-runs it.
+ settler_pending boolean NOT NULL DEFAULT false,
  enqueued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
  UNIQUE (workspace_id, contact_id, idempotency_key),
  FOREIGN KEY (workspace_id, contact_id) REFERENCES public.workspace_contacts(workspace_id, contact_id)
@@ -34,6 +36,8 @@ CREATE INDEX whatsapp_system_jobs_due ON studyx_private.whatsapp_system_jobs
   (workspace_id, waba_id, phone_number_id, enqueued_at, id) WHERE state IN ('pending','leased');
 CREATE INDEX whatsapp_system_jobs_contact_held ON studyx_private.whatsapp_system_jobs (workspace_id, contact_id, settled_at)
   WHERE state = 'held';
+CREATE INDEX whatsapp_system_jobs_settler_pending ON studyx_private.whatsapp_system_jobs (workspace_id, waba_id, phone_number_id, settled_at)
+  WHERE settler_pending;
 ALTER TABLE studyx_private.whatsapp_system_jobs ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON studyx_private.whatsapp_system_jobs FROM PUBLIC,anon,authenticated,orchestrator_role,service_role;
 
@@ -251,6 +255,19 @@ RETURNS boolean LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public 
  SELECT EXISTS(SELECT 1 FROM studyx_private.whatsapp_system_jobs s WHERE s.id=job AND s.token=claim_token AND s.state='leased'
    AND s.lease_until>clock_timestamp() AND s.workspace_id=w AND s.waba_id=a AND s.phone_number_id=p)
 $$;
+-- A settler that exhausted its retries leaves the terminal job flagged; a later drain re-runs it and clears the flag.
+CREATE FUNCTION studyx_private.whatsapp_system_settler_pending(job uuid, pending boolean)
+RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+BEGIN
+ UPDATE studyx_private.whatsapp_system_jobs s SET settler_pending=pending WHERE s.id=job AND s.state IN ('completed','dead');
+ RETURN FOUND;
+END $$;
+CREATE FUNCTION studyx_private.whatsapp_system_settler_sweep(w uuid, a text, p text, max_rows integer DEFAULT 20)
+RETURNS SETOF jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+ SELECT to_jsonb(s)-'token'-'worker_id' FROM studyx_private.whatsapp_system_jobs s
+ WHERE s.workspace_id=w AND s.waba_id=a AND s.phone_number_id=p AND s.settler_pending AND s.state IN ('completed','dead')
+ ORDER BY s.settled_at, s.id LIMIT greatest(1, least(max_rows, 50))
+$$;
 CREATE FUNCTION studyx_private.whatsapp_system_job_stats(w uuid, a text, p text)
 -- oldest_pending_age_seconds ignores jobs deferred to the future (quiet hours): they are waiting by design, not stale.
 RETURNS TABLE(pending integer, held integer, dead integer, oldest_pending_age_seconds integer)
@@ -263,9 +280,13 @@ $$;
 REVOKE ALL ON FUNCTION studyx_private.whatsapp_system_enqueue(uuid,text,text,uuid,text,uuid,text,jsonb,jsonb,timestamptz,text,timestamptz,timestamptz),
   studyx_private.whatsapp_system_settle(uuid,uuid,text,text,text,timestamptz),
   studyx_private.whatsapp_system_lease_owned(uuid,uuid,uuid,text,text),
+  studyx_private.whatsapp_system_settler_pending(uuid,boolean),
+  studyx_private.whatsapp_system_settler_sweep(uuid,text,text,integer),
   studyx_private.whatsapp_system_job_stats(uuid,text,text) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION studyx_private.whatsapp_system_enqueue(uuid,text,text,uuid,text,uuid,text,jsonb,jsonb,timestamptz,text,timestamptz,timestamptz),
   studyx_private.whatsapp_system_settle(uuid,uuid,text,text,text,timestamptz),
   studyx_private.whatsapp_system_lease_owned(uuid,uuid,uuid,text,text),
+  studyx_private.whatsapp_system_settler_pending(uuid,boolean),
+  studyx_private.whatsapp_system_settler_sweep(uuid,text,text,integer),
   studyx_private.whatsapp_system_job_stats(uuid,text,text) TO orchestrator_role,service_role;
 COMMIT;

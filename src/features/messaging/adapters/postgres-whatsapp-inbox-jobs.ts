@@ -80,6 +80,20 @@ export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs, WhatsAppSys
       ${settlement.retryAt ?? null}::timestamptz) AS changed`;
     return row.changed;
   }
+  async markSettlerPending(job: WhatsAppSystemJob, pending: boolean) {
+    await this.db`SELECT studyx_private.whatsapp_system_settler_pending(${job.systemJobId}::uuid, ${pending}::boolean)`;
+  }
+  async settlerPendingJobs(limit: number) {
+    if (!systemLaneEnabled()) return [];
+    const scope = await this.resolveScope();
+    const rows = await this.db<Array<{ row: SystemJobRow & { state: 'completed' | 'dead'; last_reason_code: string | null;
+      settlement_kind: WhatsAppSystemSettlement['classification'] } }>>`
+      SELECT studyx_private.whatsapp_system_settler_sweep(${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, ${limit}::integer) AS row`;
+    return rows.map(({ row }) => ({
+      job: toSystemJob(row, { workspace_id: scope.workspaceId, waba_id: scope.wabaId, phone_number_id: scope.phoneNumberId, revision: 0, token: '',
+        attempts: 0 }, this.db),
+      settlement: { state: row.state, reason: row.last_reason_code ?? 'SYSTEM_JOB_SETTLED', classification: row.settlement_kind } }));
+  }
   async finish(job: WhatsAppInboxJob) { return this.settle(job, true); }
   async retry(job: WhatsAppInboxJob, retryAfterMs?: number, held = false) { return this.settle(job, false, retryAfterMs, held); }
   private async settle(job: WhatsAppInboxJob, success: boolean, retryAfterMs = 0, held = false) {

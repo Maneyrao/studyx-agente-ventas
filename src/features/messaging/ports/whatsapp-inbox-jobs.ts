@@ -35,6 +35,10 @@ export interface WhatsAppSystemLane {
   /** `systemLeaseMs` is the (short) lease of a system job; turns keep `leaseMs`. */
   claimWork(workerId: string, leaseMs: number, systemLeaseMs?: number): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null>;
   settleSystem(job: WhatsAppSystemJob, settlement: WhatsAppSystemSettlement): Promise<boolean>;
+  /** Flags (or clears) a terminal job whose writer settler could not finish, so a later drain re-runs it. */
+  markSettlerPending?(job: WhatsAppSystemJob, pending: boolean): Promise<void>;
+  /** Terminal jobs flagged by markSettlerPending, oldest first, with the settlement the job was stored with. */
+  settlerPendingJobs?(limit: number): Promise<Array<{ job: WhatsAppSystemJob; settlement: WhatsAppSystemSettlement }>>;
 }
 export interface WhatsAppInboxJobs {
   claim(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | null>;
