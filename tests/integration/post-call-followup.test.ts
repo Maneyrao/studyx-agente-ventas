@@ -1489,6 +1489,9 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       {kind:'message',message_id:inboundId,status:'',occurred_at:new Date(Date.now()-11*60_000).toISOString(),payload:{message:{id:inboundId,
         from:identity.phone.slice(1),type:'text',text:{body:'Confirmo la llamada.'}}}},
     ],sql);
+    // Window evidence only: Emma already answered it, so the contact has no pending inbound.
+    await sql`INSERT INTO studyx_private.whatsapp_inbox_jobs(capture_id,chat_key,state) SELECT id,'fixture','completed' FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${inboundId} ON CONFLICT DO NOTHING`;
+    await sql`UPDATE inbound_batches SET state='completed',completed_at=now(),updated_at=now() WHERE contact_id=${fixture.contactId}::uuid AND state IN ('waiting','claimed')`;
     const sends: string[]=[];
     vi.stubGlobal('fetch',vi.fn(async (input: RequestInfo|URL,init?:RequestInit) => {
       const url=new URL(input instanceof Request ? input.url : String(input));

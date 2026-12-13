@@ -35,7 +35,7 @@ export async function GET(request: Request) {
       await runPostCallFollowup({ trace_id: randomUUID(), call_id: call.id, grace_seconds: 0 }, {
         store: new PostgresPostCallFollowupStore(sql),
         composeFollowup: createAgentAPostCallComposer(),
-        sendOutbound: createManagedOutboundSender(sql),
+        sendOutbound: createManagedOutboundSender(sql, undefined, undefined, false, undefined, true),
         log: (event, fields) => logger.info({ event, ...fields }),
       });
     }
