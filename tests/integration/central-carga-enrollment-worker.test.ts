@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { logger } from '@/lib/observability/structured-log';
 import {
   openIndependentLocalTestDatabases,
   openLocalTestDatabase,
@@ -655,16 +656,26 @@ run('Central de Carga enrollment worker', () => {
   it('never exceeds three attempts', async () => {
     const f = await fixture();
     const central = mockCentral((call) => (call.method === 'GET' ? status(404, 'not_found') : status(503)));
+    const errorLog = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    // Backoff is minutes, not a day: the minute cron picks the retry up the same day.
+    const maxDelaySeconds = [150, 1125];
     for (let attempt = 1; attempt <= 3; attempt += 1) {
       await work(central.fetchImpl);
       if (attempt < 3) {
-        expect((await job(f.jobId)).status).toBe('failed_retryable');
+        const row = await job(f.jobId);
+        expect(row.status).toBe('failed_retryable');
+        expect((row.available_at.getTime() - Date.now()) / 1000).toBeLessThanOrEqual(maxDelaySeconds[attempt - 1]);
         await makeDue(f.jobId);
       }
     }
     expect(await job(f.jobId)).toMatchObject({
       status: 'dead_letter', attempt_count: 3, last_error_code: 'max_attempts_exhausted:http_503',
     });
+    expect(errorLog).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      event: 'central_carga.enrollment.dead_letter', payment_id: f.paymentId,
+      code: 'max_attempts_exhausted:http_503', attempt: 3,
+    }));
+    errorLog.mockRestore();
     const callsBefore = central.calls.length;
     await makeDue(f.jobId);
     expect(await work(central.fetchImpl)).toMatchObject({ claimed: 0 });

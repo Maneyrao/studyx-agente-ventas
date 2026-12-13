@@ -4,6 +4,7 @@ import type { DbClient } from '@/lib/db/types';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 import { solicitsACall, confirmsACall } from '../domain/operational-promise-guard';
+import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours';
 import { logger } from '@/lib/observability/structured-log';
 
 export type SilenceTopic = { course: string | null; previouslyOffered: boolean; previousInvitation?: string; rewrite?: boolean };
@@ -130,8 +131,12 @@ async function variedInvitation(row: Offer, compose: (topic: SilenceTopic) => Pr
 export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
   compose(topic: SilenceTopic): Promise<string>;
   sender(destination: string, beforeSend: () => Promise<boolean>): ManagedOutboundSender;
+  now?: () => Date;
 }) {
   const due = await claimSilenceOffers(db, scope);
+  const [workspace] = due.length
+    ? await db<{ timezone: string }[]>`SELECT timezone FROM workspaces WHERE slug=${scope.workspaceSlug}`
+    : [];
   const counts = { sent: 0, stopped: 0, deferred: 0 };
   await Promise.all(due.map(async row => {
     const stop = async (holdSlot = false, retry = false) => {
@@ -144,6 +149,12 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
       if (retry) counts.deferred++;
       else counts.stopped++;
     };
+    // The view only offers a 15-30 minute window, so an offer cannot wait for 09:00: skip it.
+    // The lease is left to expire; nothing is reserved or marked stopped.
+    if (!quietHoursDecisionV1({
+      phoneE164: '+' + row.destination, workspaceTimezone: workspace?.timezone ?? 'America/Argentina/Buenos_Aires',
+      now: (deps.now ?? (() => new Date()))(),
+    }).allowed) { counts.deferred++; return; }
     try {
       const { text, authorizedEgress } = await variedInvitation(row, deps.compose);
       if (!await stillSilent(db, scope, row)) return stop();

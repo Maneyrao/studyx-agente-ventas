@@ -159,13 +159,13 @@ describe('response classification', () => {
 });
 
 describe('backoff', () => {
-  it('grows exponentially with bounded jitter and a cap', () => {
-    expect(computeBackoffSeconds(1, () => 0.5)).toBe(30);
-    expect(computeBackoffSeconds(2, () => 0.5)).toBe(60);
-    expect(computeBackoffSeconds(3, () => 0.5)).toBe(120);
-    expect(computeBackoffSeconds(1, () => 0)).toBe(23);
-    expect(computeBackoffSeconds(1, () => 1)).toBe(38);
-    expect(computeBackoffSeconds(30, () => 1)).toBeLessThanOrEqual(4500);
+  it('retries within minutes: 2 min after the first failure, 15 min after the second', () => {
+    expect(computeBackoffSeconds(1, () => 0.5)).toBe(120);
+    expect(computeBackoffSeconds(2, () => 0.5)).toBe(900);
+    expect(computeBackoffSeconds(1, () => 0)).toBe(90);
+    expect(computeBackoffSeconds(1, () => 1)).toBe(150);
+    expect(computeBackoffSeconds(2, () => 1)).toBe(1125);
+    expect(computeBackoffSeconds(30, () => 1)).toBeLessThanOrEqual(1125);
   });
 
   it('never allows more than three attempts', () => {

@@ -23,6 +23,8 @@ interface WhatsAppWindow {
   destination: string;
   academy_name: string;
   contact_name: string | null;
+  contact_phone: string;
+  workspace_timezone: string;
   now: Date;
   deadline: Date;
 }
@@ -33,6 +35,7 @@ async function loadWindow(db: DbClient, scope: ChatScope): Promise<WhatsAppWindo
     SELECT workspace.id AS workspace_id, thread.id AS thread_id,
       COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id AND r.owner='meta'), thread.metadata->>'botpress_conversation_id') AS destination,
       workspace.display_name AS academy_name, contact.name AS contact_name,
+      contact.phone AS contact_phone, workspace.timezone AS workspace_timezone,
       now() AS now, permission.reply_window_expires_at AS deadline
     FROM conversations conv
     JOIN contacts contact ON contact.id = conv.contact_id AND contact.deleted_at IS NULL
@@ -242,7 +245,17 @@ export class PostgresChatFollowups implements ChatFollowupStore {
     if (!active) return null;
     const window = await loadWindow(this.db, row);
     if (!window || window.thread_id !== row.thread_id) return null;
-    return { address: window.destination, academyName: window.academy_name, firstName: window.contact_name?.trim().split(/\s+/u)[0] ?? null };
+    return {
+      address: window.destination, academyName: window.academy_name, firstName: window.contact_name?.trim().split(/\s+/u)[0] ?? null,
+      quietHours: { phoneE164: window.contact_phone, workspaceTimezone: window.workspace_timezone, windowExpiresAt: window.deadline },
+    };
+  }
+
+  async defer(row: DueChatFollowup, until: Date): Promise<void> {
+    await this.db`
+      UPDATE agent_a_chat_followups SET scheduled_at = ${until.toISOString()}::timestamptz, lease_token = NULL, lease_until = NULL
+      WHERE pilot_quarantined_at IS NULL AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
+    `;
   }
 
   async prepare(row: DueChatFollowup, text: string): Promise<boolean> {

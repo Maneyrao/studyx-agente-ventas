@@ -1,6 +1,7 @@
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { logger } from '@/lib/observability/structured-log';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
+import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours';
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 
 export interface DueChatFollowup {
@@ -13,13 +14,18 @@ export interface DueChatFollowup {
   topic: string;
   resume_text: string | null;
 }
-type Destination = { address: string; academyName: string; firstName: string | null };
+type Destination = {
+  address: string; academyName: string; firstName: string | null;
+  quietHours?: { phoneE164: string | null; workspaceTimezone: string; windowExpiresAt: Date };
+};
 export interface ChatFollowupStore {
   expire(): Promise<void>;
   claimDue(): Promise<DueChatFollowup[]>;
   destination(row: DueChatFollowup): Promise<Destination | null>;
   prepare(row: DueChatFollowup, text: string): Promise<boolean>;
   finish(row: DueChatFollowup, deliveryId: string | null, reason: string | null): Promise<void>;
+  /** Move a leased booking to a later time and release the lease. */
+  defer(row: DueChatFollowup, until: Date): Promise<void>;
 }
 export type ComposeChatFollowup = (input: { academyName: string; firstName: string | null; topic: string }) => Promise<string>;
 
@@ -27,6 +33,7 @@ export async function sendChatFollowups(deps: {
   store: ChatFollowupStore;
   compose: ComposeChatFollowup;
   sender(destination: string): ManagedOutboundSender;
+  now?: () => Date;
 }) {
   await deps.store.expire();
   const due = await deps.store.claimDue();
@@ -39,7 +46,23 @@ export async function sendChatFollowups(deps: {
         counts.blocked += 1;
         return;
       }
-      const { academyName, firstName, address } = destination;
+      const { academyName, firstName, address, quietHours } = destination;
+      if (quietHours) {
+        const quiet = quietHoursDecisionV1({
+          phoneE164: quietHours.phoneE164, workspaceTimezone: quietHours.workspaceTimezone,
+          now: (deps.now ?? (() => new Date()))(),
+        });
+        if (!quiet.allowed) {
+          if (quiet.nextOpenAt >= quietHours.windowExpiresAt) {
+            await deps.store.finish(row, null, 'QUIET_HOURS_WINDOW_CLOSED');
+            counts.blocked += 1;
+          } else {
+            await deps.store.defer(row, quiet.nextOpenAt);
+            counts.retryable += 1;
+          }
+          return;
+        }
+      }
       const text = (row.resume_text ?? await deps.compose({ academyName, firstName, topic: row.topic })).trim();
       const authorizedEgress = buildAuthorizedEgress({ content: text, authorized_urls: [], protected_facts: [] });
       if (!text || !verifyAuthorizedEgress({ content: text, manifest: authorizedEgress }).ok) {

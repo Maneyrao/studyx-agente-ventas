@@ -8,6 +8,7 @@ import { sendSilenceOffers } from '@/features/conversation/application/silence-c
 import { evaluateVoiceConsent } from '@/features/calls/domain/call-consent';
 import { sql } from '@/lib/db/orchestrator';
 
+const daytime = () => new Date('2026-12-13T18:00:00Z'); // 15:00 in Buenos Aires
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
 afterAll(async () => { await db?.end(); await sql.end(); });
@@ -44,7 +45,7 @@ async function lead(count = 0, invitation?: string) {
   const send = vi.fn(async () => Response.json({ message: { id: randomUUID(), direction: 'outgoing' } }));
   vi.stubGlobal('fetch', send);
   const compose = vi.fn(async () => 'Te gustaría que sigamos por llamada para resolver tus dudas?');
-  const execute = (connection = db!) => sendSilenceOffers(connection, scope, { compose,
+  const execute = (connection = db!) => sendSilenceOffers(connection, scope, { compose, now: daytime,
     sender: (address, check) => createManagedOutboundSender(connection, address, undefined, true, check) });
   return { cid, send, compose, execute, bubble, f, scope, envelope };
 }
@@ -57,6 +58,15 @@ run('Invitation after silence', () => {
     expect(compose).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
+  });
+  it('skips the offer for an Argentine contact at 03:23 local without composing or sending', async () => {
+    const { compose, scope, send, cid } = await lead();
+    const result = await sendSilenceOffers(db!, scope, { compose, now: () => new Date('2026-12-13T06:23:00Z'),
+      sender: (address, check) => createManagedOutboundSender(db!, address, undefined, true, check) });
+    expect(result).toEqual({ sent: 0, stopped: 0, deferred: 1 });
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(await db!`SELECT 1 FROM conversation_sales_context_states_v1 WHERE conversation_id=${cid} AND silence_offer_reservation IS NOT NULL`).toHaveLength(0);
   });
   it('rewrites an unconfirmed action before sending the invitation', async () => {
     const { compose, execute, send } = await lead();
@@ -109,7 +119,7 @@ run('Invitation after silence', () => {
   });
   it('rechecks a refusal after the delivery is reserved, before the provider sees it', async () => {
     const { cid, scope, compose, send } = await lead();
-    const result = await sendSilenceOffers(db!, scope, { compose,
+    const result = await sendSilenceOffers(db!, scope, { compose, now: daytime,
       sender: (address, check) => createManagedOutboundSender(db!, address, undefined, true, async () => {
         await db!`UPDATE conversation_sales_context_states_v1 SET call_preference='declined'
           WHERE conversation_id=${cid}`;

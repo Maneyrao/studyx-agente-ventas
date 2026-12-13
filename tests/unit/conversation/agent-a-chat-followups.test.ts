@@ -17,6 +17,7 @@ function setup(due = [row]) {
     destination: vi.fn<ChatFollowupStore['destination']>().mockResolvedValue(destination),
     prepare: vi.fn(async () => true),
     finish: vi.fn(async () => undefined),
+    defer: vi.fn(async () => undefined),
   };
   const compose = vi.fn(async () => 'Hola, Sol! Retomamos lo de los niveles de inglés?');
   const send = vi.fn().mockResolvedValue({ outcome: 'sent', channel: 'whatsapp', deliveryId: 'delivery', reason: null });
@@ -53,6 +54,40 @@ describe('scheduled Agent A chat follow-ups', () => {
       idempotencyKey: 'agent-a-chat-followup:booking', text: await f.compose.mock.results[0]?.value,
     }));
     expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, 'delivery', null);
+  });
+
+  describe('quiet hours', () => {
+    const quiet = (windowExpiresAt: string) => ({
+      ...destination,
+      quietHours: { phoneE164: '+5491155550000', workspaceTimezone: 'America/Argentina/Buenos_Aires', windowExpiresAt: new Date(windowExpiresAt) },
+    });
+    const at0323 = () => new Date('2026-12-13T06:23:00Z'); // 03:23 in Buenos Aires
+
+    it('defers an Argentine contact at 03:23 local to 09:00 local without composing or sending', async () => {
+      const f = setup();
+      f.store.destination.mockResolvedValue(quiet('2026-12-13T20:00:00Z'));
+      expect(await sendChatFollowups({ ...f, now: at0323 })).toEqual({ sent: 0, blocked: 0, retryable: 1 });
+      expect(f.store.defer).toHaveBeenCalledExactlyOnceWith(row, new Date('2026-12-13T12:00:00Z'));
+      expect(f.compose).not.toHaveBeenCalled();
+      expect(f.send).not.toHaveBeenCalled();
+      expect(f.store.finish).not.toHaveBeenCalled();
+    });
+
+    it('finishes with QUIET_HOURS_WINDOW_CLOSED when the reply window ends before the next 09:00', async () => {
+      const f = setup();
+      f.store.destination.mockResolvedValue(quiet('2026-12-13T10:00:00Z'));
+      expect(await sendChatFollowups({ ...f, now: at0323 })).toEqual({ sent: 0, blocked: 1, retryable: 0 });
+      expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, null, 'QUIET_HOURS_WINDOW_CLOSED');
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it('sends inside the contact-local hours', async () => {
+      const f = setup();
+      f.store.destination.mockResolvedValue(quiet('2026-12-14T20:00:00Z'));
+      const result = await sendChatFollowups({ ...f, now: () => new Date('2026-12-13T18:00:00Z') });
+      expect(result).toMatchObject({ sent: 1 });
+      expect(f.store.defer).not.toHaveBeenCalled();
+    });
   });
 
   it('does not compose or send without a due and authorized booking', async () => {

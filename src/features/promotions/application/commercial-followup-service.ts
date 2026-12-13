@@ -12,6 +12,7 @@ import {
   isCentralCargaBonusConfigured,
   loadCentralCargaBonusConfig,
 } from '@/features/fulfillment/central-carga/config';
+import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours';
 import { isCentralCargaBonusEnabledForStoredContact } from '@/features/fulfillment/central-carga/bonus-contact-permission';
 import {
   buildAuthorizedEgress,
@@ -556,6 +557,9 @@ interface FollowupSource {
   route_owner: string;
   academy_name: string;
   customer_name: string | null;
+  contact_phone: string;
+  workspace_timezone: string;
+  reply_window_expires_at: Date | null;
 }
 
 async function followupSource(db: DbClient, id: string): Promise<FollowupSource | null> {
@@ -575,7 +579,8 @@ async function followupSource(db: DbClient, id: string): Promise<FollowupSource 
       state.selected_offering_code,
       promotion_context.interest_offering_code AS promotion_interest_offering_code,
       COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=c.id AND r.owner='meta'),thread.metadata->>'botpress_conversation_id') AS botpress_conversation_id,
-      w.display_name AS academy_name, c.name AS customer_name
+      w.display_name AS academy_name, c.name AS customer_name,
+      c.phone AS contact_phone, w.timezone AS workspace_timezone, permission.reply_window_expires_at
     FROM course_bonus_followups f
     JOIN promotion_offers po ON po.id = f.offer_id
     JOIN promotions p ON p.id = po.promotion_id
@@ -655,7 +660,7 @@ export async function claimCommercialFollowupV1(
   id: string,
   botpressConversationId: string,
   providerEventId: string,
-  deps: { readonly db?: postgres.Sql; readonly consumer?: 'meta' | 'botpress' } = {},
+  deps: { readonly db?: postgres.Sql; readonly consumer?: 'meta' | 'botpress'; readonly now?: () => Date } = {},
 ) {
   const db = deps.db ?? await defaultDatabase();
   return db.begin(async (tx) => {
@@ -663,7 +668,14 @@ export async function claimCommercialFollowupV1(
     if(source?.route_owner==='meta' && !await isPilotConversationAllowed(tx,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {claimed:false as const};
     if (!source || !source.route_current || !(deps.consumer === 'meta' ? source.route_owner === 'meta' : ['legacy','botpress'].includes(source.route_owner)) || source.botpress_conversation_id !== botpressConversationId) return { claimed: false as const };
     if (source.route_owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return { claimed: false as const };
-    const reason = await cancellationReason(tx, source);
+    // System-initiated: only 09:00-21:00 contact-local time, never past the reply window.
+    const quiet = quietHoursDecisionV1({
+      phoneE164: source.contact_phone, workspaceTimezone: source.workspace_timezone,
+      now: (deps.now ?? (() => new Date()))(),
+    });
+    const quietWindowClosed = !quiet.allowed && source.reply_window_expires_at !== null
+      && quiet.nextOpenAt >= source.reply_window_expires_at;
+    const reason = await cancellationReason(tx, source) ?? (quietWindowClosed ? 'QUIET_HOURS_WINDOW_CLOSED' : null);
     if (reason) {
       await tx`
         UPDATE course_bonus_followups SET status = 'cancelled', terminal_reason = ${reason},
@@ -673,6 +685,15 @@ export async function claimCommercialFollowupV1(
       if (source.kind === 'promotion_review') await tx`
         UPDATE promotion_offers SET status = 'cancelled', cancel_reason = ${reason}
         WHERE id = ${source.offer_id}::uuid AND status = 'pending_review'
+      `;
+      return { claimed: false as const };
+    }
+    if (!quiet.allowed) {
+      await tx`
+        UPDATE course_bonus_followups SET due_at = ${quiet.nextOpenAt.toISOString()}::timestamptz, status = 'pending',
+          claim_token = NULL, claimed_by = NULL, lease_until = NULL
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND due_at <= now()
+          AND (status = 'pending' OR (status = 'processing' AND lease_until <= now()))
       `;
       return { claimed: false as const };
     }
