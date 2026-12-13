@@ -1,5 +1,6 @@
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { isPilotConversationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import type postgres from 'postgres';
 import type { DbClient } from '@/lib/db/types';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
@@ -12,7 +13,7 @@ type Offer = {
   decision_id: string; source_delivery_id: string; lease_token: string; workspace_id: string;
   conversation_id: string; contact_id: string; destination: string; contact_phone: string | null; call_offer_count: number;
   route_snapshot: { owner: 'legacy' } | { owner: 'meta' | 'botpress'; revision: number };
-  course: string | null; body: string | null; prior_parts: string[];
+  course: string | null; body: string | null; prior_parts: string[]; waba_id: string | null; submitted_at: Date;
 };
 type Scope = { workspaceSlug: string; phoneId: string };
 
@@ -48,7 +49,7 @@ export async function claimSilenceOffers(db: DbClient, scope: Scope) {
         AND f.source_delivery_id=excluded.source_delivery_id AND f.route_snapshot=excluded.route_snapshot
       RETURNING *
     )
-    SELECT claimed.*,due.destination,due.course,due.call_offer_count,
+    SELECT claimed.*,due.destination,due.course,due.call_offer_count,due.waba_id,due.submitted_at,
       (SELECT c.phone FROM contacts c WHERE c.id=claimed.contact_id) AS contact_phone,
       ARRAY(
         SELECT m.content FROM messages m
@@ -79,7 +80,7 @@ export async function stillSilent(db: DbClient, scope: Scope, row: Offer): Promi
   return rows.length === 1;
 }
 
-async function reserveSlot(db: DbClient, scope: Scope, row: Offer) {
+export async function reserveSlot(db: DbClient, scope: Scope, row: Offer) {
   const reserved = await db`
     UPDATE conversation_sales_context_states_v1 s
     SET silence_offer_reservation=f.decision_id, silence_offer_until='infinity'::timestamptz
@@ -129,6 +130,45 @@ async function variedInvitation(row: Offer, compose: (topic: SilenceTopic) => Pr
   throw new Error('INVALID_SILENCE_INVITATION');
 }
 
+/** Ends (or, with `retry`, only unreserves) an offer. Idempotent: every statement is guarded by the lease token. */
+export async function stopSilenceOffer(db: DbClient, row: Pick<Offer, 'decision_id' | 'lease_token'>, holdSlot = false, retry = false) {
+  if (!retry) await db`UPDATE agent_a_silence_offers SET stopped_at=now()
+    WHERE decision_id=${row.decision_id} AND lease_token=${row.lease_token} AND delivery_id IS NULL`;
+  if (!holdSlot) await db`UPDATE conversation_sales_context_states_v1 s
+    SET silence_offer_reservation=NULL,silence_offer_until=NULL
+    FROM agent_a_silence_offers f WHERE f.decision_id=${row.decision_id} AND f.lease_token=${row.lease_token}
+      AND s.conversation_id=f.conversation_id AND s.silence_offer_reservation=f.decision_id AND (f.stopped_at IS NOT NULL OR ${retry})`;
+}
+
+export const silenceOfferLaneEnabled = () => process.env.STUDYX_LANE_SILENCE_OFFER === 'true';
+export const SILENCE_OFFER_WINDOW_MS = 30 * 60_000;
+/** The retryable provider answers that mean "nothing was sent, try again later". */
+export const SILENCE_RETRY_REASON = /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|WHATSAPP_(?:429|4|80007|130429|131056|131048)|CONFIRMED_RETRY_PENDING)$/u;
+export const SILENCE_AMBIGUOUS_REASON = /AMBIGUOUS|TIMEOUT|UNREADABLE|MESSAGE_ID_MISSING|IN_PROGRESS/u;
+
+/**
+ * Hands a composed offer to the per-chat system lane instead of sending it here. "Queued" is the ledger's infinite
+ * lease: the cron cannot re-claim it and the settler closes it. The guarded CAS runs first and the job is enqueued in
+ * the SAME transaction only if it won, so a stopped or re-leased offer never gets a job. Returns whether it queued.
+ */
+export async function queueSilenceOffer(db: DbClient, scope: Scope, row: Offer, text: string, authorizedEgress: unknown): Promise<boolean> {
+  const payload = { workspaceSlug: scope.workspaceSlug, phoneId: scope.phoneId, decisionId: row.decision_id, leaseToken: row.lease_token,
+    workspaceId: row.workspace_id, contactId: row.contact_id, conversationId: row.conversation_id, destination: row.destination,
+    callOfferCount: row.call_offer_count, routeSnapshot: row.route_snapshot, text, authorizedEgress };
+  const notAfter = new Date(new Date(row.submitted_at).getTime() + SILENCE_OFFER_WINDOW_MS).toISOString();
+  const queue = async (tx: DbClient) => {
+    const won = await tx`UPDATE agent_a_silence_offers SET lease_until='infinity'::timestamptz
+      WHERE decision_id=${row.decision_id} AND lease_token=${row.lease_token} AND lease_until>now()
+        AND delivery_id IS NULL AND stopped_at IS NULL AND body IS NOT NULL RETURNING decision_id`;
+    if (!won.length) return false;
+    await tx`SELECT studyx_private.whatsapp_system_enqueue(${row.workspace_id}::uuid,${row.waba_id},${scope.phoneId},${row.contact_id}::uuid,
+      'silence_offer',${row.decision_id}::uuid,${'silence-call:' + row.decision_id},${JSON.stringify(payload)}::text::jsonb,
+      ${JSON.stringify(row.route_snapshot)}::text::jsonb,now(),'contact_hours',NULL,${notAfter}::timestamptz)`;
+    return true;
+  };
+  return 'begin' in db ? await (db as postgres.Sql).begin(tx => queue(tx as unknown as DbClient)) as boolean : queue(db);
+}
+
 export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
   compose(topic: SilenceTopic): Promise<string>;
   sender(destination: string, beforeSend: () => Promise<boolean>): ManagedOutboundSender;
@@ -138,15 +178,10 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
   const [workspace] = due.length
     ? await db<{ timezone: string }[]>`SELECT timezone FROM workspaces WHERE slug=${scope.workspaceSlug}`
     : [];
-  const counts = { sent: 0, stopped: 0, deferred: 0 };
+  const counts: { sent: number; stopped: number; deferred: number; queued?: number } = { sent: 0, stopped: 0, deferred: 0 };
   await Promise.all(due.map(async row => {
     const stop = async (holdSlot = false, retry = false) => {
-      if (!retry) await db`UPDATE agent_a_silence_offers SET stopped_at=now()
-        WHERE decision_id=${row.decision_id} AND lease_token=${row.lease_token} AND delivery_id IS NULL`;
-      if (!holdSlot) await db`UPDATE conversation_sales_context_states_v1 s
-        SET silence_offer_reservation=NULL,silence_offer_until=NULL
-        FROM agent_a_silence_offers f WHERE f.decision_id=${row.decision_id} AND f.lease_token=${row.lease_token}
-          AND s.conversation_id=f.conversation_id AND s.silence_offer_reservation=f.decision_id AND (f.stopped_at IS NOT NULL OR ${retry})`;
+      await stopSilenceOffer(db, row, holdSlot, retry);
       if (retry) counts.deferred++;
       else counts.stopped++;
     };
@@ -164,6 +199,10 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
         WHERE decision_id=${row.decision_id} AND lease_token=${row.lease_token} AND lease_until>now()
           AND delivery_id IS NULL AND stopped_at IS NULL RETURNING decision_id`;
       if (!saved.length) return;
+      if (silenceOfferLaneEnabled() && row.route_snapshot.owner === 'meta' && row.waba_id) {
+        if (await queueSilenceOffer(db, scope, row, text, authorizedEgress)) counts.queued = (counts.queued ?? 0) + 1;
+        return;
+      }
       const result = await deps.sender(row.destination, () => reserveSlot(db, scope, row))({
         workspaceId: row.workspace_id, contactId: row.contact_id, conversationId: row.conversation_id,
         idempotencyKey: 'silence-call:' + row.decision_id, text, authorizedEgress,
@@ -171,9 +210,9 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
         preferredChannel: 'whatsapp', purpose: 'conversational',
       });
       if (result.outcome === 'sent' && result.channel === 'whatsapp' && result.deliveryId) counts.sent++;
-      else if (result.outcome === 'retryable' && /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|WHATSAPP_(?:429|4|80007|130429|131056|131048)|CONFIRMED_RETRY_PENDING)$/u.test(result.reason ?? '')) await stop(false, true);
+      else if (result.outcome === 'retryable' && SILENCE_RETRY_REASON.test(result.reason ?? '')) await stop(false, true);
       // Timeout or lost acknowledgement: never reopen the budget or infer consent.
-      else if (result.outcome === 'retryable' && /AMBIGUOUS|TIMEOUT|UNREADABLE|MESSAGE_ID_MISSING|IN_PROGRESS/u.test(result.reason ?? '')) await stop(true);
+      else if (result.outcome === 'retryable' && SILENCE_AMBIGUOUS_REASON.test(result.reason ?? '')) await stop(true);
       else await stop();
     } catch {
       // Preserve the lease and the same managed delivery key across failures.
