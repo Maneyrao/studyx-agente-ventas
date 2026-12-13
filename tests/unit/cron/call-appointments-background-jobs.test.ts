@@ -20,6 +20,30 @@ describe('call-appointments background jobs', () => {
     expect(sandboxReconciler).toHaveBeenCalledOnce();
   });
 
+  it('dispatches pending post-sale notifications on the 5-minute tick after enrollment', async () => {
+    const order: string[] = [];
+    const enrollment = vi.fn(async () => { order.push('enrollment'); return result; });
+    const postSaleDispatch = vi.fn(async () => { order.push('post_sale'); return { dispatched: 2 }; });
+    const out = await runBackgroundJobs({ now: onTheFive, enrollment, sandboxReconciler: async () => null, postSaleDispatch });
+    expect(out.post_sale_dispatch).toEqual({ dispatched: 2 });
+    expect(order).toEqual(['enrollment', 'post_sale']);
+    await runBackgroundJobs({ now: offTheFive, enrollment, sandboxReconciler: async () => null, postSaleDispatch });
+    expect(postSaleDispatch).toHaveBeenCalledOnce();
+  });
+
+  it('skips post-sale dispatch when less than 30 s remain and isolates its failure', async () => {
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const postSaleDispatch = vi.fn(async () => ({ dispatched: 0 }));
+    await runBackgroundJobs({ now: onTheFive, clock: () => 0, deadlineAt: 29_000, enrollment: async () => result, sandboxReconciler: async () => null, postSaleDispatch });
+    expect(postSaleDispatch).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.objectContaining({ event: 'cron.call_appointments.background_skipped', job: 'post_sale_dispatch' }));
+    const failing = vi.fn(async () => { throw new Error('META_DOWN'); });
+    await expect(runBackgroundJobs({ now: onTheFive, enrollment: async () => result, sandboxReconciler: async () => null, postSaleDispatch: failing })).resolves.toBeDefined();
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ event: 'cron.call_appointments.post_sale_dispatch_failed' }));
+    warn.mockRestore(); error.mockRestore();
+  });
+
   it('omits the result when enrollment is disabled', async () => {
     const enrollment = vi.fn(async () => ({ ...result, enabled: false }));
     expect(await runBackgroundJobs({ now: onTheFive, enrollment, sandboxReconciler: async () => null })).toEqual({});

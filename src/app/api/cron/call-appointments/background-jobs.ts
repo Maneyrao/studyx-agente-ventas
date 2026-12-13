@@ -6,6 +6,8 @@ import type { EnrollmentWorkerResult } from '@/features/fulfillment/central-carg
 const EVERY_MINUTES = 5;
 /** No new background work starts once less than this remains of the route's maxDuration. */
 export const BACKGROUND_RESERVE_MS = 15_000;
+/** Post-sale dispatch may compose a narrative and call Meta per notification, so it needs more room. */
+export const POST_SALE_DISPATCH_RESERVE_MS = 30_000;
 const ENROLLMENT_MAX_DEADLINE_MS = 55_000;
 
 export interface BackgroundJobDeps {
@@ -16,6 +18,16 @@ export interface BackgroundJobDeps {
   enrollment?: (budget: { deadline_ms: number }) => Promise<EnrollmentWorkerResult>;
   /** Null when STRIPE_SANDBOX_SECRET_KEY is absent or not a test key. */
   sandboxReconciler?: (budget: { hasBudget: () => boolean }) => Promise<SandboxReconcileResult | null>;
+  /** Null when post-sale is disabled. */
+  postSaleDispatch?: () => Promise<unknown>;
+}
+
+// Held notifications (e.g. CONTACT_INBOUND_PENDING) and payments recovered by the reconciler
+// would otherwise wait for a webhook or a daily cron to be dispatched.
+async function defaultPostSaleDispatch() {
+  if (process.env.POST_SALE_ENABLED !== 'true') return null;
+  const { dispatchNotifications } = await import('@/features/fulfillment/post-sale/service');
+  return dispatchNotifications();
 }
 
 // Loaded lazily: the worker needs DATABASE_URL at import time.
@@ -35,7 +47,7 @@ async function defaultSandboxReconciler({ hasBudget }: { hasBudget: () => boolea
     db: sql, stripe, hasBudget,
     // Only the Sheets projection runs inline. The post-sale pipeline retries Central for minutes, which
     // does not fit this 60 s function: the recovered payment already has its fulfillment job, which the
-    // 5-minute enrollment above and the central-carga-enrollment cron (runPostSalePipeline) pick up.
+    // 5-minute enrollment picks up; its notifications go out with the post-sale dispatch below.
     onRecovered: async (paymentId) => {
       const traceId = crypto.randomUUID();
       const [{ upsertVerifiedPaymentProjection }, { flushSheetProjectionsAfterMutation }] = await Promise.all([
@@ -77,6 +89,16 @@ export async function runBackgroundJobs(deps: BackgroundJobDeps = {}): Promise<R
     }
   } catch (error) {
     logger.error({ event: 'cron.call_appointments.sandbox_reconciler_failed', error_name: error instanceof Error ? error.name : 'unknown' });
+  }
+  try {
+    if (remaining() < POST_SALE_DISPATCH_RESERVE_MS) {
+      logger.warn({ event: 'cron.call_appointments.background_skipped', job: 'post_sale_dispatch' });
+    } else {
+      const dispatched = await (deps.postSaleDispatch ?? defaultPostSaleDispatch)();
+      if (dispatched) out.post_sale_dispatch = dispatched;
+    }
+  } catch (error) {
+    logger.error({ event: 'cron.call_appointments.post_sale_dispatch_failed', error_name: error instanceof Error ? error.name : 'unknown' });
   }
   return out;
 }
