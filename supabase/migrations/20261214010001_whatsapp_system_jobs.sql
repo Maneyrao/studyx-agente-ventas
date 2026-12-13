@@ -75,11 +75,11 @@ BEGIN
    coalesce(e.payload #>> '{message,from}',e.payload ->> 'recipient_id',e.message_id)
  FROM studyx_private.whatsapp_webhook_inbox e JOIN studyx_private.whatsapp_routes r
  ON r.workspace_id=e.workspace_id AND r.waba_id=e.business_account_id AND r.phone_number_id=e.phone_number_id
- WHERE (r.owner='meta' OR e.kind='status') AND e.workspace_id=scope_workspace AND e.business_account_id=scope_waba AND e.phone_number_id=scope_phone AND e.preview_batch_id IS NULL ON CONFLICT DO NOTHING;
+ WHERE (r.owner='meta' OR e.kind='status') AND e.workspace_id=scope_workspace AND e.business_account_id=scope_waba AND e.phone_number_id=scope_phone AND e.pilot_quarantined_at IS NULL AND e.preview_batch_id IS NULL ON CONFLICT DO NOTHING;
  FOR candidate IN SELECT j.capture_id,j.chat_key,e.kind AS lane FROM studyx_private.whatsapp_inbox_jobs j
  JOIN studyx_private.whatsapp_webhook_inbox e ON e.id=j.capture_id
  JOIN studyx_private.whatsapp_routes r ON r.workspace_id=e.workspace_id AND r.waba_id=e.business_account_id AND r.phone_number_id=e.phone_number_id
- WHERE (r.owner='meta' OR e.kind='status') AND e.workspace_id=scope_workspace AND e.business_account_id=scope_waba AND e.phone_number_id=scope_phone AND j.state IN ('pending','leased') AND j.next_attempt_at<=now()
+ WHERE (r.owner='meta' OR e.kind='status') AND e.workspace_id=scope_workspace AND e.business_account_id=scope_waba AND e.phone_number_id=scope_phone AND e.pilot_quarantined_at IS NULL AND j.state IN ('pending','leased') AND j.next_attempt_at<=now()
  AND (j.lease_until IS NULL OR j.lease_until<=now())
  ORDER BY e.occurred_at,e.received_at,e.id FOR UPDATE OF j SKIP LOCKED LIMIT 100 LOOP
   IF NOT pg_try_advisory_xact_lock(hashtextextended(candidate.chat_key||':'||candidate.lane,1)) THEN CONTINUE; END IF;
@@ -91,7 +91,7 @@ BEGIN
   -- Earlier retries fence only their own lane: status reconciliation never waits for a message/uncertain send.
   IF EXISTS(SELECT 1 FROM studyx_private.whatsapp_inbox_jobs j JOIN studyx_private.whatsapp_webhook_inbox e ON e.id=j.capture_id
     JOIN studyx_private.whatsapp_webhook_inbox current ON current.id=candidate.capture_id
-    WHERE j.chat_key=candidate.chat_key AND e.kind=current.kind AND j.state IN ('pending','leased')
+    WHERE j.chat_key=candidate.chat_key AND e.kind=current.kind AND e.pilot_quarantined_at IS NULL AND j.state IN ('pending','leased')
     AND (e.occurred_at,e.received_at,e.id)<(current.occurred_at,current.received_at,current.id)) THEN CONTINUE; END IF;
   SELECT r.* INTO route FROM studyx_private.whatsapp_routes r JOIN studyx_private.whatsapp_webhook_inbox e
     ON r.workspace_id=e.workspace_id AND r.waba_id=e.business_account_id AND r.phone_number_id=e.phone_number_id
