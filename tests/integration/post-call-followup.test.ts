@@ -1582,6 +1582,17 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       } finally { harness.restore(); }
     });
 
+    it('excludes an exhausted call from the daily listPendingFollowups sweep', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      const listed = async () => (await store.listPendingFollowups({ limit: 500, grace_seconds: 0, call_id: fixture.callId }))
+        .map((call) => call.call_id);
+      expect(await listed()).toEqual([fixture.callId]);
+      await sql`UPDATE call_sessions SET post_call_followup_attempts = 2 WHERE id = ${fixture.callId}::uuid`;
+      expect(await listed()).toEqual([fixture.callId]);
+      await sql`UPDATE call_sessions SET post_call_followup_attempts = 3 WHERE id = ${fixture.callId}::uuid`;
+      expect(await listed()).toEqual([]);
+    });
+
     it('stops after the third failure and logs exhaustion', async () => {
       const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
       let calls = 0;

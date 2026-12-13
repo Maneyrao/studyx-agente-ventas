@@ -661,6 +661,8 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           WHERE ce.event_kind = 'system_call_result'
             AND ce.external_event_id = 'system:call_result:' || cs.id::text
         )
+        -- Follow-ups that failed three times are exhausted for every sweep.
+        AND cs.post_call_followup_attempts < 3
         -- Review dispositions remove permanently stale drafts from the bounded
         -- oldest-first scan. Real acceptance still recovers the missing marker;
         -- late DNC must always execute even when the draft was suppressed.
