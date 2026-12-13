@@ -387,6 +387,14 @@ run('owned direct WhatsApp scheduled followups',()=>{
     await ingestDirectWhatsAppCapture(captureId,f.scope,1);expect(await pending()).toBe(true);
     await completeTurn(f.contactId);expect(await pending()).toBe(false);
   });
+  it('answers the inbound-pending guard under orchestrator_role',async()=>{
+    const f=await fixture();await captureUnprocessedInbound(f);
+    const pending=await db.begin(async tx=>{
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      return (await tx`SELECT studyx_private.whatsapp_contact_inbound_pending(${workspaceId}::uuid,${f.contactId}::uuid) AS pending`)[0].pending;
+    });
+    expect(pending).toBe(true);
+  });
   it('does not block a Retell tool send while the contact has an unprocessed inbound',async()=>{
     const f=await voiceFixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
     await captureUnprocessedInbound(f);

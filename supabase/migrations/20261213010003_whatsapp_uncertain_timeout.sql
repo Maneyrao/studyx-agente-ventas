@@ -90,10 +90,12 @@ END
 $$;
 
 -- Callers already hold the route row lock. Never resends: the delivery is only
--- failed, together with its outbox event.
+-- failed, together with its outbox event. Returns the failed delivery ids so the
+-- application can log them; it must not depend on write_audit_log, which the
+-- definer owner may not be allowed to execute.
 CREATE FUNCTION studyx_private.whatsapp_abandon_stale_uncertain(w uuid,a text,p text,c uuid DEFAULT NULL)
-RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
-DECLARE r record;n integer:=0;d uuid;
+RETURNS uuid[] LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+DECLARE r record;ids uuid[]:='{}';d uuid;
 BEGIN
   FOR r IN
     UPDATE studyx_private.whatsapp_send_intents i SET phase='abandoned'
@@ -101,7 +103,6 @@ BEGIN
        AND i.lease_until<=clock_timestamp()-interval '10 minutes' AND (c IS NULL OR i.contact_id=c)
     RETURNING i.contact_id,i.outbound_id,i.logical_key,i.route_token
   LOOP
-    n:=n+1;
     FOR d IN
       UPDATE public.outbound_deliveries od SET state='dead_letter',lease_until=NULL,leased_by=NULL,
              last_error_code='WHATSAPP_SEND_UNCONFIRMED_TIMEOUT',
@@ -114,20 +115,19 @@ BEGIN
     LOOP
       UPDATE public.outbox_events SET state='dead_letter',lease_until=NULL,leased_by=NULL,last_error_code='WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'
        WHERE delivery_id=d AND state IN ('pending','leased','failed_retryable');
-      PERFORM public.write_audit_log('system','whatsapp.send.unconfirmed_timeout','outbound_delivery',d,
-        jsonb_build_object('reason','WHATSAPP_SEND_UNCONFIRMED_TIMEOUT','routeToken',r.route_token));
+      ids:=ids||d;
     END LOOP;
   END LOOP;
-  RETURN n;
+  RETURN ids;
 END $$;
 REVOKE ALL ON FUNCTION studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid) FROM PUBLIC,anon,authenticated;
 
 -- Entry point for recovery: takes the same route lock as every reservation.
 CREATE FUNCTION studyx_private.whatsapp_timeout_uncertain_sends(w uuid,a text,p text)
-RETURNS integer LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+RETURNS uuid[] LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
 BEGIN
   PERFORM 1 FROM studyx_private.whatsapp_routes WHERE workspace_id=w AND waba_id=a AND phone_number_id=p FOR UPDATE;
-  IF NOT FOUND THEN RETURN 0; END IF;
+  IF NOT FOUND THEN RETURN '{}'::uuid[]; END IF;
   RETURN studyx_private.whatsapp_abandon_stale_uncertain(w,a,p,NULL);
 END $$;
 REVOKE ALL ON FUNCTION studyx_private.whatsapp_timeout_uncertain_sends(uuid,text,text) FROM PUBLIC,anon,authenticated;

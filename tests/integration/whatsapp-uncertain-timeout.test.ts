@@ -2,6 +2,8 @@ import { afterAll,beforeAll,describe,it,expect,vi } from 'vitest';
 import { randomInt,randomUUID } from 'node:crypto';
 import { openLocalTestDatabase } from '../helpers/db';
 import { sql } from '@/lib/db/orchestrator';
+import { logger } from '@/lib/observability/structured-log';
+import { recoverDirectWhatsAppEffects } from '@/features/messaging/application/recover-whatsapp-direct-effects';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
@@ -73,7 +75,6 @@ run('uncertain WhatsApp send timeout',()=>{
     expect(state.intent.phase).toBe('abandoned');
     expect(state.delivery).toMatchObject({state:'dead_letter',last_error_code:'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT',provider_message_id:null});
     expect(state.outbox).toEqual([{state:'dead_letter',last_error_code:'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'}]);
-    expect((await db`SELECT 1 FROM audit_log WHERE action='whatsapp.send.unconfirmed_timeout' AND entity_id=${state.delivery.id}::uuid`)).toHaveLength(1);
     expect((await go(f))[0].outcome).not.toBe('accepted');
     expect(f.sendText).toHaveBeenCalledTimes(1);
   });
@@ -85,6 +86,27 @@ run('uncertain WhatsApp send timeout',()=>{
     await db`SELECT studyx_private.whatsapp_timeout_uncertain_sends(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId})`;
     expect(await count()).toBe(0);
     expect((await probe(f)).delivery.state).toBe('dead_letter');
+  });
+  it('logs the timed-out deliveries from recovery with a structured event',async()=>{
+    const f=await prepare();await makeUncertain(f);await age(f,11);
+    const warn=vi.spyOn(logger,'warn').mockImplementation(()=>undefined);
+    try{
+      await recoverDirectWhatsAppEffects({limit:1});
+      expect(warn).toHaveBeenCalledWith(expect.objectContaining({event:'whatsapp.send.unconfirmed_timeout',delivery_id:(await probe(f)).delivery.id}));
+    }finally{warn.mockRestore();}
+  });
+  it('abandons and reserves as orchestrator_role without needing write_audit_log',async()=>{
+    const f=await prepare();await makeUncertain(f);await age(f,11);
+    const {scope}=f.input,contact=await contactOf(f);
+    const reserved=await db.begin(async tx=>{
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      const ids=await tx`SELECT studyx_private.whatsapp_timeout_uncertain_sends(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId}) AS ids`;
+      expect(ids[0].ids).toHaveLength(1);
+      return tx`SELECT * FROM studyx_private.whatsapp_send_reserve(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},'meta',1,'async:role',${contact}::uuid,NULL,NULL,NULL)`;
+    });
+    expect(reserved).toHaveLength(1);
+    const [fn]=await db`SELECT pg_get_functiondef('studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)'::regprocedure) AS def`;
+    expect(fn.def).not.toContain('write_audit_log');
   });
   it('settles the original as sent when a late receipt arrives after abandonment',async()=>{
     const f=await prepare();await makeUncertain(f);await age(f,11);
