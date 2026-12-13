@@ -387,6 +387,23 @@ run('owned direct WhatsApp scheduled followups',()=>{
     await ingestDirectWhatsAppCapture(captureId,f.scope,1);expect(await pending()).toBe(true);
     await completeTurn(f.contactId);expect(await pending()).toBe(false);
   });
+  it('stops blocking on a capture or open batch older than 30 minutes, and blocks on fresh ones',async()=>{
+    const f=await fixture(),captureId=await captureUnprocessedInbound(f);
+    const pending=()=>db`SELECT studyx_private.whatsapp_contact_inbound_pending(${workspaceId}::uuid,${f.contactId}::uuid) AS pending`.then(r=>r[0].pending);
+    expect(await pending()).toBe(true);
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET received_at=now()-interval '31 minutes' WHERE id=${captureId}::uuid`;
+    expect(await pending()).toBe(false);
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET received_at=now()-interval '29 minutes' WHERE id=${captureId}::uuid`;
+    expect(await pending()).toBe(true);
+    // Same bound for an open inbound batch.
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET received_at=now()-interval '2 hours' WHERE id=${captureId}::uuid`;
+    const turn=await ingestDirectWhatsAppCapture(captureId,f.scope,1);
+    const [batch]=await db`SELECT id,state FROM inbound_batches WHERE contact_id=${f.contactId}::uuid AND state IN ('waiting','claimed')`;
+    expect(batch).toBeTruthy();expect(turn.conversationId).toBe(f.turn.conversationId);
+    expect(await pending()).toBe(true);
+    await db`UPDATE inbound_batches SET updated_at=now()-interval '31 minutes' WHERE id=${batch.id}::uuid`;
+    expect(await pending()).toBe(false);
+  });
   it('answers the inbound-pending guard under orchestrator_role',async()=>{
     const f=await fixture();await captureUnprocessedInbound(f);
     const pending=await db.begin(async tx=>{
