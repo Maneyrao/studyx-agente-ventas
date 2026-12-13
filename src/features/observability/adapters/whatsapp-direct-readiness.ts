@@ -17,6 +17,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
       ('studyx_private.whatsapp_recover_receipt_acceptance(uuid,text,text,uuid)'),
       ('studyx_private.whatsapp_capture_ingestible(uuid,uuid,text,text)'),
       ('studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)'),
+      ('studyx_private.whatsapp_capture_can_supersede(uuid,uuid,text,text)'),
       ('studyx_private.whatsapp_reopen_batch_jobs(uuid)'),
       ('public.assert_direct_bonus_acceptance_turn(uuid,uuid)'),
       ('public.claim_sheet_projection_rows(text,integer,integer,jsonb)'),
