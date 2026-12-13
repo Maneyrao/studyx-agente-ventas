@@ -83,7 +83,7 @@ export async function isWhatsAppNumberBusyForOtherContact(db: DbClient, scope: W
     ) AND NOT EXISTS (
       SELECT 1 FROM studyx_private.whatsapp_send_intents own
       WHERE own.workspace_id=${scope.workspaceId}::uuid AND own.waba_id=${scope.wabaId} AND own.phone_number_id=${scope.phoneNumberId}
-        AND own.logical_key=${logicalKey} AND (own.phase IN ('sending','uncertain') OR own.contact_id<>${contactId}::uuid
+        AND own.logical_key=${logicalKey} AND (own.phase IN ('sending','uncertain','abandoned') OR own.contact_id<>${contactId}::uuid
           OR own.trace_id IS DISTINCT FROM ${effect?.traceId ?? null}::uuid
           OR own.outbound_id IS DISTINCT FROM ${effect?.kind==='part'?effect.outboundId:null}::uuid
           OR own.attempt IS DISTINCT FROM ${effect?.kind==='part'?effect.attempt:null}::integer)
