@@ -378,9 +378,11 @@ run('direct WhatsApp end to end through the drain', () => {
       expect((await f.execute()).queued).toBe(1);
       await capture(f.sender, 'Prefiero chat'); f.enable();
       await openWindow(f.row.contact_id);
-      await new Promise(resolve => setTimeout(resolve, 6_000)); // the batch window of the new inbound, on the DB clock
-      await laneDrain('lane-superseded-turn');
-      await laneDrain('lane-superseded');
+      // The new inbound's batch window closes on the DB clock: drain until its turn and then the job have run.
+      for (let i = 0; i < 20 && (await laneJob(f.row.contact_id)).state !== 'completed'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+        await laneDrain(`lane-superseded-${i}`);
+      }
       expect(await laneJob(f.row.contact_id)).toMatchObject({ state: 'completed', settlement_kind: 'superseded' });
       expect(await ledger(f.row.contact_id)).toMatchObject({ delivery_id: null });
       expect((await ledger(f.row.contact_id)).stopped_at).not.toBeNull();

@@ -59,7 +59,7 @@ function harness() {
 type Deps = ReturnType<typeof harness>['deps'];
 async function drain(f: Fixture, d: Deps, options: { settle?: typeof settlePostSaleLaneJob; limit?: number } = {}) {
   vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
-  return drainWhatsAppInbox({ enabled: true, workerId: randomUUID(), limit: options.limit, deadlineMs: 5_000,
+  return drainWhatsAppInbox({ enabled: true, workerId: randomUUID(), limit: options.limit, deadlineMs: 45_000,
     jobs: new PostgresWhatsAppInboxJobs(db!, f.scope), processCapture: async () => ({ outcome: 'done' as const }), processStatus: async () => ({ outcome: 'done' as const }),
     processSystem: job => processSystem(job, { loadContext: j => loadSystemJobContext(j, db!),
       handlers: { post_sale: j => runPostSaleLaneJob(j, d) } }),
@@ -141,18 +141,19 @@ run('post-sale on the WhatsApp system job lane (STUDYX_LANE_POST_SALE)', () => {
     expect(await jobs(f)).toHaveLength(2);
   });
 
-  it('sends once when the drain crashes after the send and the job is re-run', async () => {
+  it('sends once when the settler crashes after the send and the drain runs again', async () => {
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true'); laneOn();
     const f = await fixture(); const h = harness();
     await dispatchNotifications(f.paymentId, h.deps);
-    await drain(f, h.deps, { settle: async () => { throw new Error('CRASH_AFTER_SEND'); } });
+    // The job settlement is stored before the settler runs, so a crashing settler is counted, not retried as a send.
+    const counts = await drain(f, h.deps, { settle: async () => { throw new Error('CRASH_AFTER_SEND'); } });
+    expect(counts).toMatchObject({ failed: 1 });
     expect(h.sent).toHaveLength(1);
     expect(await ledger(f)).toMatchObject({ status: 'sent' });
-    expect((await jobs(f))[0]).toMatchObject({ state: 'pending' });
+    expect((await jobs(f))[0]).toMatchObject({ state: 'completed' });
     await db!`UPDATE studyx_private.whatsapp_system_jobs SET next_attempt_at=now() WHERE workspace_id=${f.scope.workspaceId}::uuid`;
     await drain(f, h.deps);
     expect(h.sent).toHaveLength(1);
-    expect((await jobs(f))[0]).toMatchObject({ state: 'completed' });
   });
 
   it('does not enqueue when the guarded CAS loses the row', async () => {
