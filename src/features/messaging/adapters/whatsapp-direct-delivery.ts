@@ -101,9 +101,11 @@ async function cancelFollowupsOfUnsentDecision(tx: DbClient, messageId: string, 
     JOIN agent_decision_outbound_parts sibling ON sibling.decision_id=own.decision_id WHERE own.message_id=${messageId}::uuid
       AND NOT EXISTS(SELECT 1 FROM agent_decision_outbound_parts other JOIN outbound_deliveries od ON od.message_id=other.message_id
         WHERE other.decision_id=own.decision_id AND od.state<>'cancelled')`;
-  const followups = await tx<Array<{ offer_id: string; kind: string }>>`UPDATE course_bonus_followups
+  const followups = await tx<Array<{ id: string; offer_id: string; kind: string }>>`UPDATE course_bonus_followups
     SET status='cancelled',terminal_reason=${reason},claim_token=NULL,claimed_by=NULL,lease_until=NULL
-    WHERE status='pending' AND source_outbound_message_id IN (${parts}) RETURNING offer_id,kind`;
+    WHERE (status='pending' OR (status='ambiguous' AND terminal_reason='COURSE_BONUS_LANE_QUEUED'))
+      AND source_outbound_message_id IN (${parts}) RETURNING id,offer_id,kind`;
+  await tx`SELECT studyx_private.course_bonus_lane_settle(${followups.map(followup => followup.id)}::uuid[],'UNSENT_DECISION')`;
   for (const followup of followups) if (followup.kind === 'promotion_review') await tx`UPDATE promotion_offers
     SET status='cancelled',cancel_reason=${reason} WHERE id=${followup.offer_id}::uuid AND status='pending_review'`;
   await tx`UPDATE agent_a_chat_followups SET state='cancelled',lease_token=NULL,lease_until=NULL,result_reason=${reason}
