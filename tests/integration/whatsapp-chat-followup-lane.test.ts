@@ -141,6 +141,66 @@ run('chat follow-ups on the per-chat WhatsApp system lane', () => {
     expect(['scheduled', 'blocked']).toContain((await ledger(f.job.id)).state);
   });
 
+  it('closes the lane job and never sends when a queued follow-up is cancelled', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    await cron();
+    await db`UPDATE agent_a_chat_followups SET state='cancelled',result_reason='CUSTOMER_CANCELLED' WHERE id=${f.job.id}::uuid`;
+    expect((await systemJobs(f.job.id))[0]).toMatchObject({ state: 'completed', settlement_kind: 'superseded' });
+    await drain(f);
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'cancelled', result_reason: 'CUSTOMER_CANCELLED' });
+  });
+
+  it('closes the lane job when a queued follow-up expires', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    await cron();
+    await db`UPDATE agent_a_chat_followups SET scheduled_at=now()-interval '3 days' WHERE id=${f.job.id}::uuid`;
+    await new PostgresChatFollowups(db).expire();
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'expired' });
+    expect((await systemJobs(f.job.id))[0]).toMatchObject({ state: 'completed', settlement_kind: 'expired' });
+    await drain(f); expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('does not send a quarantined queued follow-up, even when its job is already leased', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    await cron();
+    const claimed = await new PostgresWhatsAppInboxJobs(db, f.scope).claimWork('quarantine', 60_000);
+    if (!claimed || !('systemJobId' in claimed)) throw new Error('expected a system job');
+    await db`UPDATE agent_a_chat_followups SET pilot_quarantined_at=now(),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${f.job.id}::uuid`;
+    expect(await systemJobHandlers.chat_followup!(claimed)).toMatchObject({ reason: 'CHAT_FOLLOWUP_NO_LONGER_QUEUED' });
+    expect(fetcher).not.toHaveBeenCalled();
+    // A settler cannot resurrect it either.
+    await systemJobSettlers.chat_followup!(claimed, { state: 'completed', reason: 'SYSTEM_JOB_SENT', classification: 'completed' });
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'queued' });
+  });
+
+  it('does not send a queued follow-up cancelled after its job was leased', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    await cron();
+    const claimed = await new PostgresWhatsAppInboxJobs(db, f.scope).claimWork('cancel', 60_000);
+    if (!claimed || !('systemJobId' in claimed)) throw new Error('expected a system job');
+    await db`UPDATE agent_a_chat_followups SET state='cancelled',result_reason='SUPERSEDED' WHERE id=${f.job.id}::uuid`;
+    expect(await systemJobHandlers.chat_followup!(claimed)).toMatchObject({ outcome: 'rejected_by_policy' });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('creates no job when the ledger compare-and-set fails', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture();
+    const row = { id: f.job.id as string, workspace_id: workspaceId, contact_id: f.contactId, conversation_id: randomUUID(), thread_id: randomUUID(),
+      lease_token: randomUUID(), topic: 'x', resume_text: null };
+    const queued = await new PostgresChatFollowups(db).enqueue(row, { wabaId: f.scope.wabaId, phoneNumberId: f.scope.phoneNumberId, revision: 1,
+      composedAfter: new Date(), windowExpiresAt: new Date(Date.now() + 3_600_000),
+      payload: { address: 'x', text: 'x', authorizedEgress: {} as never, workspaceId, contactId: f.contactId, conversationId: row.conversation_id } });
+    expect(queued).toBe(false);
+    expect(await systemJobs(f.job.id)).toHaveLength(0);
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'scheduled' });
+  });
+
   it('keeps the old direct path when the flag is off', async () => {
     const f = await fixture(), fetcher = okFetch();
     expect(await cron()).toEqual({ sent: 1, blocked: 0, retryable: 0 });

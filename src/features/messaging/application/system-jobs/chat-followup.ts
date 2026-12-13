@@ -14,6 +14,11 @@ const RETRYABLE = /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|WHATSAPP_(?:429|4|80007|13042
  */
 export const chatFollowupHandler: SystemJobHandler = async (job) => {
   const payload = job.payload as ChatFollowupLanePayload;
+  const { PostgresChatFollowups } = await import('@/features/conversation/adapters/postgres-chat-followups');
+  // The follow-up may have been cancelled, expired or quarantined since it was queued.
+  if (!await new PostgresChatFollowups(await loadSql()).stillQueued(job.ledgerId)) {
+    return { outcome: 'rejected_by_policy', reason: 'CHAT_FOLLOWUP_NO_LONGER_QUEUED' };
+  }
   const { createManagedOutboundSender } = await import('../../adapters/managed-outbound');
   const result = await createManagedOutboundSender(await loadSql(), payload.address, undefined, true, undefined, true)({
     workspaceId: payload.workspaceId, contactId: payload.contactId, conversationId: payload.conversationId,
