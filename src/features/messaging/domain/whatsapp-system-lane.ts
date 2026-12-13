@@ -6,7 +6,7 @@ type Env = Readonly<Record<string, string | undefined>>;
  * (STUDYX_SYSTEM_JOBS_EXECUTION=off) falls back to the pre-system database signatures.
  */
 export function systemLaneEnabled(env: Env = process.env): boolean {
-  return env.STUDYX_SYSTEM_JOBS_EXECUTION !== 'off';
+  return env.STUDYX_SYSTEM_JOBS_EXECUTION?.trim().toLowerCase() !== 'off';
 }
 
 /** A writer moves onto the lane only with its own flag on AND execution not killed: with the kill switch it sends directly. */

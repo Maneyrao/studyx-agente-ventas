@@ -2,7 +2,7 @@ import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours'
 import type { SendOutcome } from '../domain/delivery-outcome';
 import type { WhatsAppSystemJob, WhatsAppSystemJobKind, WhatsAppSystemSettlement } from '../ports/whatsapp-inbox-jobs';
 import { isWhatsAppOperationalHold } from './whatsapp-operational-hold';
-import { SYSTEM_JOB_LEASE_LOST } from '../domain/whatsapp-system-lane';
+import { SYSTEM_JOB_LEASE_LOST, systemLaneEnabled } from '../domain/whatsapp-system-lane';
 import { WHATSAPP_DRAIN_MIN_PROCESSING_MS } from './drain-whatsapp-inbox';
 
 /** What a writer-specific handler reports after attempting the send. */
@@ -99,7 +99,7 @@ export function classifySendResult(job: Pick<WhatsAppSystemJob, 'attempts' | 'wi
 export async function processSystem(job: WhatsAppSystemJob, deps: SystemJobDeps = {}): Promise<WhatsAppSystemSettlement> {
   const env = deps.env ?? process.env;
   const now = (deps.now ?? (() => new Date()))();
-  if (env.STUDYX_SYSTEM_JOBS_EXECUTION === 'off') return idle('SYSTEM_JOBS_EXECUTION_OFF', now);
+  if (!systemLaneEnabled(env)) return idle('SYSTEM_JOBS_EXECUTION_OFF', now);
   const handler = (deps.handlers ?? systemJobHandlers)[job.kind];
   if (!handler) return idle('SYSTEM_JOB_HANDLER_MISSING', now);
   if (pastDeadline(job, now)) return { state: 'completed', reason: 'SYSTEM_JOB_EXPIRED', classification: 'expired' };
