@@ -19,7 +19,9 @@ run('follow-ups of a fully cancelled decision',()=>{
     db=openLocalTestDatabase();vi.stubEnv('BUSINESS_WORKSPACE_SLUG',slug);vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
     const [w]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Cancel followups') RETURNING id`;workspaceId=w.id;
   });
-  afterAll(async()=>{vi.unstubAllEnvs();await db?.end();await sql.end();});
+  // The recovery sweep of other suites counts every pending follow-up in the database.
+  afterAll(async()=>{await db`UPDATE course_bonus_followups SET status='cancelled',terminal_reason='TEST_CLEANUP'
+    WHERE status='pending' AND offer_id IN (SELECT id FROM promotion_offers WHERE workspace_id=${workspaceId}::uuid)`;vi.unstubAllEnvs();await db?.end();await sql.end();});
   async function prepare(texts=['Podemos seguir por aquí.'],sharedScope?:{workspaceId:string;wabaId:string;phoneNumberId:string}){
     const scope=sharedScope??{workspaceId,wabaId:String(randomInt(1e6,1e7)),phoneNumberId:String(randomInt(1e6,1e7))};
     if(!sharedScope) await new PostgresWhatsAppRouteStore(db).create(scope,'meta');
