@@ -93,6 +93,23 @@ async function settleConfirmedRefusal(db:DbClient,row:Attempt,deps:DirectWhatsAp
       AND od.state='dead_letter' AND oe.state='failed_retryable'`;
 }
 /**
+ * Follow-ups scheduled when a decision was committed assume its message reaches the customer. Once every part of
+ * that decision is cancelled unsent, they are cancelled in the same transaction (CAS on pending / offered).
+ */
+async function cancelFollowupsOfUnsentDecision(tx: DbClient, messageId: string, reason: string) {
+  const parts = tx`SELECT sibling.message_id FROM agent_decision_outbound_parts own
+    JOIN agent_decision_outbound_parts sibling ON sibling.decision_id=own.decision_id WHERE own.message_id=${messageId}::uuid
+      AND NOT EXISTS(SELECT 1 FROM agent_decision_outbound_parts other JOIN outbound_deliveries od ON od.message_id=other.message_id
+        WHERE other.decision_id=own.decision_id AND od.state<>'cancelled')`;
+  const followups = await tx<Array<{ offer_id: string; kind: string }>>`UPDATE course_bonus_followups
+    SET status='cancelled',terminal_reason=${reason},claim_token=NULL,claimed_by=NULL,lease_until=NULL
+    WHERE status='pending' AND source_outbound_message_id IN (${parts}) RETURNING offer_id,kind`;
+  for (const followup of followups) if (followup.kind === 'promotion_review') await tx`UPDATE promotion_offers
+    SET status='cancelled',cancel_reason=${reason} WHERE id=${followup.offer_id}::uuid AND status='pending_review'`;
+  await tx`UPDATE agent_a_chat_followups SET state='cancelled',lease_token=NULL,lease_until=NULL,result_reason=${reason}
+    WHERE state='offered' AND offer_message_id IN (${parts})`;
+}
+/**
  * A part held before any provider call because the customer wrote again, or the 24h window closed, will
  * never be sent: leaving it leased makes reconciliation later pause it as ambiguous. Cancel it only when
  * nothing was sent (no attempt row, no provider id); every other hold reason keeps the part retryable.
@@ -111,6 +128,7 @@ async function cancelUnsentPart(db: DbClient, part: AuthorizedWhatsAppPart, reas
       RETURNING od.id`;
     if (rows.length) await tx`UPDATE outbox_events SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
       WHERE delivery_id=${rows[0].id}::uuid AND state IN ('pending','leased','failed_retryable')`;
+    if (rows.length) await cancelFollowupsOfUnsentDecision(tx, part.id, reason);
     return rows;
   });
   if (!cancelled.length) return;
