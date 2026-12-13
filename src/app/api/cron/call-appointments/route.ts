@@ -25,7 +25,7 @@ export async function GET(request: NextRequest) {
   const silenceEnabled = process.env.STUDYX_SILENCE_CALL_OFFERS_ENABLED === 'true';
   const phoneId = process.env.STUDYX_SILENCE_CALL_PHONE_NUMBER_ID?.trim();
   // Isolated and concurrent: never delays or breaks the appointment work below.
-  const background = runBackgroundJobs();
+  const background = runBackgroundJobs({ deadlineAt: Date.now() + maxDuration * 1000 });
   if (!callsEnabled && !chatEnabled && !silenceEnabled) return NextResponse.json({ enabled: false, ...await background });
   const [calls, chat, silence] = await Promise.all([
     callsEnabled ? sendCallAppointmentReminders({

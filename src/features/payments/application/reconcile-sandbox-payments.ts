@@ -25,6 +25,8 @@ export interface SandboxReconcilerDeps {
   /** Post-sale pipeline and projection for a recovered payment, as the sandbox webhook does. */
   onRecovered?: (paymentId: string) => Promise<void>;
   batchSize?: number;
+  /** False once the hosting function has no time left to start another Stripe page or recovery. */
+  hasBudget?: () => boolean;
 }
 
 let warnedUnconfigured = false;
@@ -74,6 +76,7 @@ export async function reconcileSandboxPayments(deps: SandboxReconcilerDeps): Pro
   const found = new Map<string, Stripe.Event>();
   let startingAfter: string | undefined;
   for (let page = 0; page < EVENT_PAGES; page += 1) {
+    if (deps.hasBudget && !deps.hasBudget()) return result;
     const events = await deps.stripe.events.list({
       type: 'checkout.session.completed', created: { gte: Math.floor(oldest / 1000) },
       limit: 100, ...(startingAfter ? { starting_after: startingAfter } : {}),
@@ -89,6 +92,7 @@ export async function reconcileSandboxPayments(deps: SandboxReconcilerDeps): Pro
 
   for (const [paymentId, event] of found) {
     if (result.matched >= (deps.batchSize ?? BATCH_SIZE)) break;
+    if (deps.hasBudget && !deps.hasBudget()) break;
     result.matched += 1;
     const payment = byPayment.get(paymentId)!;
     const session = event.data.object as { customer_details?: { email?: string | null } | null };
