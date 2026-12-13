@@ -14,6 +14,16 @@ cada mensaje ni se registra una venta por haberlo enviado.
   `/api/webhooks/payments/stripe/sandbox`. Registrar ese destino en el sandbox
   con los eventos `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
   `checkout.session.async_payment_failed` y `checkout.session.expired`.
+- `STRIPE_SANDBOX_SECRET_KEY` (opcional, debe empezar por `sk_test_` o `rk_test_`; basta una
+  clave restringida con lectura de eventos, sesiones de Checkout y Payment Links) activa el
+  reconciliador: cada 5 minutos, desde el cron `call-appointments`, busca pagos `test` en
+  `reserved` con más de 15 minutos (y menos de 3 días), lista en Stripe los eventos
+  `checkout.session.completed` desde el más antiguo, los une por `client_reference_id` y
+  recupera cada uno con `recoverSandboxCheckout` (que vuelve a verificar evento, sesión,
+  link, importe y correo) para después lanzar el postventa y la proyección como el webhook.
+  Procesa como máximo 20 pagos por pasada. Si el correo de la sesión difiere del registrado
+  se registra `payments.sandbox_reconciler.email_mismatch` y se omite. Sin la variable, o con
+  una clave que no sea de prueba, no hace nada y lo registra una vez por proceso.
 - Mantener las credenciales y links reales existentes. No hace falta sustituir
   `STRIPE_SECRET_KEY`: estos Payment Links son alojados por Stripe y el receptor
   comprueba la firma localmente.
