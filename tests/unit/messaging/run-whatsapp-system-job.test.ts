@@ -94,7 +94,7 @@ describe('processSystem', () => {
   });
   it('refuses to start the handler without the minimum processing time left before the invocation deadline', async () => {
     ok.mockClear();
-    const tight = job({ deadlineAt: NOW.getTime() + WHATSAPP_DRAIN_MIN_PROCESSING_MS - 1 });
+    const tight = job({ deadlineAt: Date.now() + WHATSAPP_DRAIN_MIN_PROCESSING_MS - 1_000 });
     expect(await processSystem(tight, deps())).toMatchObject({ state: 'pending', classification: 'waiting', reason: 'SYSTEM_JOB_BUDGET_TOO_SHORT' });
     expect(ok).not.toHaveBeenCalled();
     expect(await processSystem(job({ deadlineAt: NOW.getTime() + WHATSAPP_DRAIN_MIN_PROCESSING_MS }), deps()))

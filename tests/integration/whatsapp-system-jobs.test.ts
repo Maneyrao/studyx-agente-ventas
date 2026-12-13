@@ -1,6 +1,6 @@
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID } from 'node:crypto';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { openIndependentLocalTestDatabases } from '../helpers/db';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
 import { systemJobHandlers } from '@/features/messaging/application/run-whatsapp-system-job';
@@ -73,8 +73,8 @@ async function capture(sender: string) {
 }
 async function enqueue(contactId: string, idem: string = randomUUID(), extra: { composedAfter?: Date; kind?: string } = {}) {
   const [row] = await db`SELECT * FROM studyx_private.whatsapp_system_enqueue(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId},
-    ${contactId}::uuid,${extra.kind ?? 'chat_followup'},${randomUUID()}::uuid,${idem},${JSON.stringify({ text: 'hola' })}::jsonb,
-    ${JSON.stringify({ owner: 'meta', revision: 1 })}::jsonb,${(extra.composedAfter ?? new Date()).toISOString()}::timestamptz,'none')`;
+    ${contactId}::uuid,${extra.kind ?? 'chat_followup'},${randomUUID()}::uuid,${idem},${JSON.stringify({ text: 'hola' })}::text::jsonb,
+    ${JSON.stringify({ owner: 'meta', revision: 1 })}::text::jsonb,${(extra.composedAfter ?? new Date()).toISOString()}::timestamptz,'none')`;
   return row;
 }
 /** Claim through the inner function so one test can see every chat; system scope '*'. */
@@ -197,6 +197,11 @@ run('system jobs in the per-chat WhatsApp lane', () => {
   });
 
   it('keeps a claimed job with no handler queued, waiting a minute and not counted as a failure', async () => {
+    // Every real kind registers a handler: take chat_followup's away for this test only.
+    await import('@/features/messaging/application/system-jobs');
+    const registered = systemJobHandlers.chat_followup;
+    delete systemJobHandlers.chat_followup;
+    onTestFinished(() => { systemJobHandlers.chat_followup = registered; });
     const { sender, contactId } = await chat();
     const job = await enqueue(contactId);
     const fetchSpy = vi.fn(); vi.stubGlobal('fetch', fetchSpy);

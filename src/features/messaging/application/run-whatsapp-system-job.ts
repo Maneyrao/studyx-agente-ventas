@@ -110,10 +110,12 @@ export async function processSystem(job: WhatsAppSystemJob, deps: SystemJobDeps 
   const quiet = quietHoursGate(job, context, now);
   if (quiet.action === 'expire') return { state: 'completed', reason: 'QUIET_HOURS_WINDOW_CLOSED', classification: 'expired' };
   if (quiet.action === 'reschedule') return { state: 'pending', reason: 'QUIET_HOURS_DEFERRED', classification: 'waiting', retryAt: quiet.retryAt };
-  // The lease is short: a handler that cannot finish before the invocation ends would outlive it.
-  if (job.deadlineAt !== undefined && job.deadlineAt - now.getTime() < WHATSAPP_DRAIN_MIN_PROCESSING_MS) {
+  // The lease is short: a handler that cannot finish before the invocation ends would outlive it. The invocation
+  // budget is wall-clock time, never the business clock the gates above use.
+  const wallNow = Date.now();
+  if (job.deadlineAt !== undefined && job.deadlineAt - wallNow < WHATSAPP_DRAIN_MIN_PROCESSING_MS) {
     return { state: 'pending', reason: 'SYSTEM_JOB_BUDGET_TOO_SHORT', classification: 'waiting',
-      retryAt: new Date(now.getTime() + SYSTEM_SHORT_BUDGET_RETRY_MS) };
+      retryAt: new Date(wallNow + SYSTEM_SHORT_BUDGET_RETRY_MS) };
   }
   return classifySendResult(job, await handler(job), now);
 }
