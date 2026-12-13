@@ -162,6 +162,14 @@ run('Invitation after silence', () => {
     expect(compose).not.toHaveBeenCalled();
     expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
   });
+  it('stays quiet while a chat follow-up is queued on the system lane, as when it is scheduled', async () => {
+    const { execute, cid, f, send, compose } = await lead();
+    await db!`INSERT INTO agent_a_chat_followups(workspace_id,contact_id,conversation_id,thread_id,state,scheduled_at,topic,accepted_at)
+      SELECT w.id,c.contact_id,c.id,c.channel_thread_id,'queued',now(),'seguimiento',now() FROM conversations c, workspaces w WHERE w.slug='studyx' AND c.id=${cid}::uuid`;
+    await execute();
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  });
   it('blocks chat preference, checkout and an exhausted budget', async () => {
     const { execute, cid, send, compose } = await lead(2);
     await execute();
