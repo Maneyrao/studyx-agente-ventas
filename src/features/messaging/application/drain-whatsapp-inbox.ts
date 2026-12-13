@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { metric } from '@vercel/functions';
 import { logger } from '@/lib/observability/structured-log';
+// Registers every system-lane handler/settler.
+import './system-jobs';
 import { isWhatsAppSystemJob, type WhatsAppInboxJobs, type WhatsAppInboxProcessors, type WhatsAppSystemJob,
   type WhatsAppSystemLane, type WhatsAppSystemProcessors } from '../ports/whatsapp-inbox-jobs';
 
