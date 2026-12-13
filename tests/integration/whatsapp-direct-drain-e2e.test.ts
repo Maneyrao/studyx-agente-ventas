@@ -197,7 +197,7 @@ run('direct WhatsApp end to end through the drain', () => {
     };
     const compose = vi.fn(async () => 'Te gustaría que sigamos por llamada para resolver tus dudas?');
     const execute = (before?:()=>Promise<void>) => sendSilenceOffers(db,
-      {workspaceSlug:slug,phoneId:scope.phoneNumberId}, {compose,
+      {workspaceSlug:slug,phoneId:scope.phoneNumberId}, {compose,now:()=>new Date('2026-12-13T20:00:00Z'),
         sender:(dest, check)=>createManagedOutboundSender(db,dest,undefined,true,async()=>{
           await before?.();
           return check();
@@ -238,6 +238,9 @@ run('direct WhatsApp end to end through the drain', () => {
     for (const key of ['BOTPRESS_MANAGED_EGRESS_TOKEN','BOTPRESS_MANAGED_EGRESS_BOT_ID']) vi.stubEnv(key,undefined);
     vi.stubEnv('STUDYX_SILENCE_CALL_PHONE_NUMBER_ID',f.scope.phoneNumberId);
     vi.stubEnv('STUDYX_SILENCE_CALL_OFFERS_ENABLED','false');
+    // The route reads the wall clock for quiet hours: pin it to 17:00 in Buenos Aires (Date only).
+    vi.useFakeTimers({toFake:['Date']});
+    vi.setSystemTime(new Date('2026-12-13T20:00:00Z'));
     const cron = async()=> (await appointmentCron(new NextRequest('https://example.test/api/cron/call-appointments',
       {headers:{authorization:'Bearer fixture'}}))).json();
     expect((await cron()).silence_offers).toBeUndefined();
@@ -252,6 +255,7 @@ run('direct WhatsApp end to end through the drain', () => {
     vi.stubGlobal('fetch',sent);
     expect((await cron()).silence_offers).toMatchObject({sent:1});
     expect((await cron()).silence_offers.sent).toBe(0);
+    vi.useRealTimers();
     expect(sent).toHaveBeenCalledTimes(2);
     expect(await f.state()).toMatchObject({call_offer_count:1,awaiting_reply:'call_or_chat',silence_offer_reservation:null});
     expect(await db`SELECT 1 FROM agent_a_silence_offers f JOIN agent_a_voice_offers v ON v.id=f.decision_id AND f.offered_at=v.created_at

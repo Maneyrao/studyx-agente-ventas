@@ -411,7 +411,7 @@ run('durable commercial course-bonus follow-up', () => {
       result.followup!.id,
       f.botpressId,
       `event-dynamic-${randomUUID()}`,
-      { db: db! },
+      {db:db!,now:()=>new Date('2026-12-13T20:00:00Z')},
     );
     if (!claim.claimed) throw new Error('claim expected');
     await expect(deliverCommercialFollowupV1(result.followup!.id, {
@@ -490,6 +490,34 @@ run('durable commercial course-bonus follow-up', () => {
       .resolves.toEqual([{ status: 'accepted', cancel_reason: null }]);
   });
 
+  describe('quiet hours', () => {
+    const at0323 = () => new Date('2026-12-13T06:23:00Z'); // 03:23 in Buenos Aires
+    async function dueReview() {
+      const f = await fixture();
+      const committed = await commitCommercialActionV1(db!, { workspace_id:f.workspace.id as string, contact_id:f.contact.id as string,
+        conversation_id:f.conversation.id as string, paid_offering_code:f.paid.code as string,
+        source_turn_id:f.inbound.id as string, source_outbound_message_id:f.outbound.id as string,
+        action:{type:'request_promotion_review' as const,reason:'persistent_price_objection' as const}, now:new Date() });
+      await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second' WHERE id=${committed.followup!.id}`;
+      return { f, id: committed.followup!.id };
+    }
+    it('pushes due_at to the next 09:00 local for an Argentine contact at 03:23', async () => {
+      const { f, id } = await dueReview();
+      await db!`UPDATE contact_channel_permissions SET reply_window_expires_at='2026-12-14T20:00:00Z' WHERE contact_id=${f.contact.id}`;
+      expect(await claimCommercialFollowupV1(id, f.botpressId, `event-${randomUUID()}`, { db: db!, now: at0323 })).toEqual({ claimed: false });
+      const [row] = await db!`SELECT status,attempt_count,due_at FROM course_bonus_followups WHERE id=${id}`;
+      expect(row).toMatchObject({ status: 'pending', attempt_count: 0 });
+      expect(new Date(row.due_at).toISOString()).toBe('2026-12-13T12:00:00.000Z');
+    });
+    it('cancels with QUIET_HOURS_WINDOW_CLOSED when the reply window ends before the next 09:00', async () => {
+      const { f, id } = await dueReview();
+      await db!`UPDATE contact_channel_permissions SET reply_window_expires_at='2026-12-13T10:00:00Z' WHERE contact_id=${f.contact.id}`;
+      expect(await claimCommercialFollowupV1(id, f.botpressId, `event-${randomUUID()}`, { db: db!, now: at0323 })).toEqual({ claimed: false });
+      expect(await db!`SELECT status,terminal_reason FROM course_bonus_followups WHERE id=${id}`)
+        .toEqual([{ status: 'cancelled', terminal_reason: 'QUIET_HOURS_WINDOW_CLOSED' }]);
+    });
+  });
+
   it('commits one review, claims once and marks the authorized offer delivered once', async () => {
     const f = await fixture();
     const input = { workspace_id:f.workspace.id as string, contact_id:f.contact.id as string,
@@ -504,8 +532,8 @@ run('durable commercial course-bonus follow-up', () => {
     await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second' WHERE id=${first.followup!.id}`;
 
     const [a,b] = await Promise.all([
-      claimCommercialFollowupV1(first.followup!.id,f.botpressId,`event-${randomUUID()}`,{db:db!}),
-      claimCommercialFollowupV1(first.followup!.id,f.botpressId,`event-${randomUUID()}`,{db:db!}),
+      claimCommercialFollowupV1(first.followup!.id,f.botpressId,`event-${randomUUID()}`,{db:db!,now:()=>new Date('2026-12-13T20:00:00Z')}),
+      claimCommercialFollowupV1(first.followup!.id,f.botpressId,`event-${randomUUID()}`,{db:db!,now:()=>new Date('2026-12-13T20:00:00Z')}),
     ]);
     expect([a,b].filter(result=>result.claimed)).toHaveLength(1);
     const claim = [a,b].find(result=>result.claimed)!;
@@ -566,7 +594,7 @@ run('durable commercial course-bonus follow-up', () => {
     await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second'
       WHERE id=${committed.followup!.id}`;
     expect(await claimCommercialFollowupV1(
-      committed.followup!.id, f.botpressId, `event-multibubble-${randomUUID()}`, {db:db!},
+      committed.followup!.id, f.botpressId, `event-multibubble-${randomUUID()}`, {db:db!,now:()=>new Date('2026-12-13T20:00:00Z')},
     )).toMatchObject({claimed:true});
   });
 
@@ -592,7 +620,7 @@ run('durable commercial course-bonus follow-up', () => {
         await db!`UPDATE payments SET status='paid',paid_at=now() WHERE idempotency_key=${key}`;
       }
       if(mutation==='inactive') await db!`UPDATE promotions SET active=false WHERE id=${f.promotion.id}`;
-      expect(await claimCommercialFollowupV1(committed.followup!.id,f.botpressId,`event-${mutation}-${randomUUID()}`,{db:db!}))
+      expect(await claimCommercialFollowupV1(committed.followup!.id,f.botpressId,`event-${mutation}-${randomUUID()}`,{db:db!,now:()=>new Date('2026-12-13T20:00:00Z')}))
         .toEqual({claimed:false});
     }
   });
@@ -613,7 +641,7 @@ run('durable commercial course-bonus follow-up', () => {
         committed.followup!.id,
         f.botpressId,
         `event-pre-send-${mutation}-${randomUUID()}`,
-        {db:db!},
+        {db:db!,now:()=>new Date('2026-12-13T20:00:00Z')},
       );
       if (!claim.claimed) throw new Error('claim expected');
 
@@ -688,7 +716,7 @@ run('durable commercial course-bonus follow-up', () => {
       committed.followup!.id,
       f.botpressId,
       `event-memory-${randomUUID()}`,
-      {db:db!},
+      {db:db!,now:()=>new Date('2026-12-13T20:00:00Z')},
     );
     expect(claim).toMatchObject({claimed:true,customer_goal:null});
   });
@@ -726,7 +754,7 @@ run('durable commercial course-bonus follow-up', () => {
     await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second'
       WHERE id=${committed.followup!.id}`;
     const claim = await claimCommercialFollowupV1(
-      committed.followup!.id, f.botpressId, `event-crashed-${randomUUID()}`, {db:db!},
+      committed.followup!.id, f.botpressId, `event-crashed-${randomUUID()}`, {db:db!,now:()=>new Date('2026-12-13T20:00:00Z')},
     );
     if (!claim.claimed) throw new Error('claim expected');
     await db!`UPDATE course_bonus_followups SET lease_until=now()-interval '1 second'
@@ -794,7 +822,7 @@ run('durable commercial course-bonus follow-up', () => {
     await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second'
       WHERE id=${committed.followup!.id}`;
     const claim = await claimCommercialFollowupV1(
-      committed.followup!.id, f.botpressId, `event-budget-${randomUUID()}`, {db:db!},
+      committed.followup!.id, f.botpressId, `event-budget-${randomUUID()}`, {db:db!,now:()=>new Date('2026-12-13T20:00:00Z')},
     );
     if (!claim.claimed) throw new Error('claim expected');
     await db!`UPDATE course_bonus_followups
@@ -822,7 +850,7 @@ run('durable commercial course-bonus follow-up', () => {
     await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second'
       WHERE id=${committed.followup!.id}`;
     const claim = await claimCommercialFollowupV1(
-      committed.followup!.id, f.botpressId, `event-checkin-${randomUUID()}`, {db:db!},
+      committed.followup!.id, f.botpressId, `event-checkin-${randomUUID()}`, {db:db!,now:()=>new Date('2026-12-13T20:00:00Z')},
     );
     expect(CommercialFollowupClaimSchema.safeParse(claim).success).toBe(true);
     expect(claim).toMatchObject({claimed:true,kind:'price_objection_checkin',bonus_offerings:[]});
@@ -835,7 +863,7 @@ run('durable commercial course-bonus follow-up', () => {
       source_turn_id:f.inbound.id as string,source_outbound_message_id:f.outbound.id as string,
       action:{type:'request_promotion_review',reason:'persistent_price_objection'},now:new Date()});
     await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second' WHERE id=${committed.followup!.id}`;
-    const claim=await claimCommercialFollowupV1(committed.followup!.id,f.botpressId,`event-release-${randomUUID()}`,{db:db!});
+    const claim=await claimCommercialFollowupV1(committed.followup!.id,f.botpressId,`event-release-${randomUUID()}`,{db:db!,now:()=>new Date('2026-12-13T20:00:00Z')});
     if(!claim.claimed) throw new Error('claim expected');
     expect(await releaseCommercialFollowupV1(committed.followup!.id,claim.claim_token,{db:db!}))
       .toEqual({outcome:'released'});

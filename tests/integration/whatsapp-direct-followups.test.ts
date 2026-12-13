@@ -26,6 +26,13 @@ import type { TerminalCallForFollowup } from '@/features/calls/ports/post-call-f
 import { commitCommercialActionV1, claimCommercialFollowupV1, scheduleCommercialFollowupRetryV1, dispatchDueCommercialFollowupsV1 } from '@/features/promotions/application/commercial-followup-service';
 import { APPOINTMENT_TEMPLATE_TEXT } from '@/features/calls/domain/call-appointments';
 
+// Quiet hours depend on the wall clock; these flows are not about them (covered in unit and followup suites).
+const quiet = vi.hoisted(() => ({ real: false }));
+vi.mock('@/shared/conversation/contact-quiet-hours', async (original) => {
+  const actual = await original<typeof import('@/shared/conversation/contact-quiet-hours')>();
+  return { ...actual, quietHoursDecisionV1: (input: Parameters<typeof actual.quietHoursDecisionV1>[0]) =>
+    quiet.real ? actual.quietHoursDecisionV1(input) : { allowed: true as const } };
+});
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 run('owned direct WhatsApp scheduled followups',()=>{
   let db:ReturnType<typeof openLocalTestDatabase>;
@@ -34,7 +41,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
   beforeAll(async()=>{db=openLocalTestDatabase();vi.stubEnv('BUSINESS_WORKSPACE_SLUG',slug);
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');vi.stubEnv('BOTPRESS_API_TOKEN','');vi.stubEnv('BOTPRESS_BOT_ID','');
     const [w]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Studyx') RETURNING id`;workspaceId=w.id;});
-  afterEach(async()=>{await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE workspace_id=${workspaceId}::uuid AND state='scheduled'`;});
+  afterEach(async()=>{quiet.real=false;await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE workspace_id=${workspaceId}::uuid AND state='scheduled'`;});
   afterAll(async()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();await db?.end();await sql.end();});
   async function fixture(){
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
@@ -292,6 +299,24 @@ run('owned direct WhatsApp scheduled followups',()=>{
     });
     expect(await findLiveCallAppointment(sql, input)).toBeNull();
     await expect(sql.begin(tx => consumeCallAppointment(tx, appointment!))).rejects.toThrow('CALL_APPOINTMENT_CONFIRMATION_STALE');
+  });
+  it('defers a chat followup outside contact-local hours to the next opening, or closes it when the window ends first',async()=>{
+    const fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:`wamid.${randomUUID()}`}]}));vi.stubGlobal('fetch',fetcher);
+    // 01:23 in New York (the +1512 contact), 04:23 in Buenos Aires. The route's reply window is ~24 h from now.
+    const night=(days:number)=>{const d=new Date();d.setUTCDate(d.getUTCDate()+days);d.setUTCHours(6,23,0,0);return d;};
+    const run=(now:Date)=>sendChatFollowups({store:new PostgresChatFollowups(db),compose:vi.fn(async()=>'Retomamos por aquí?'),
+      sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true),now:()=>now});
+    quiet.real=true;
+    const open=await fixture();
+    expect(await run(night(0))).toEqual({sent:0,blocked:0,retryable:1});
+    const expected=night(0);expected.setUTCHours(19,0,0,0); // every US zone is back inside 09:00-21:00
+    const [deferred]=await db`SELECT state,scheduled_at,lease_token FROM agent_a_chat_followups WHERE id=${open.job.id}::uuid`;
+    expect(deferred).toMatchObject({state:'scheduled',lease_token:null});expect(new Date(deferred.scheduled_at)).toEqual(expected);
+    await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE id=${open.job.id}::uuid`;
+    const closed=await fixture();
+    expect(await run(night(2))).toEqual({sent:0,blocked:1,retryable:0});
+    expect(await db`SELECT state,result_reason FROM agent_a_chat_followups WHERE id=${closed.job.id}::uuid`).toEqual([{state:'blocked',result_reason:'QUIET_HOURS_WINDOW_CLOSED'}]);
+    expect(fetcher).not.toHaveBeenCalled();
   });
   it('sends Emma chat followup once without Botpress credentials, accepted is not delivered',async()=>{
     const f=await fixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:`wamid.${randomUUID()}`}]}));vi.stubGlobal('fetch',fetcher);
