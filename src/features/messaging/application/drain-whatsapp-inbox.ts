@@ -98,6 +98,7 @@ export async function drainWhatsAppInbox(options: Options = {}) {
 async function drainSystemJob(job: WhatsAppSystemJob, jobs: WhatsAppSystemLane,
   processSystem: WhatsAppSystemProcessors['processSystem'] | undefined, deadlineAt: number) {
   try {
+    if (!processSystem) await import('./system-jobs');
     const run = processSystem ?? (await import('./run-whatsapp-system-job')).processSystem;
     const settlement = await run({ ...job, deadlineAt });
     const changed = await jobs.settleSystem(job, settlement);
