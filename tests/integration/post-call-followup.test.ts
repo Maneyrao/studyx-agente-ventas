@@ -1585,6 +1585,23 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       } finally { harness.restore(); }
     });
 
+    it('does not retry a failed follow-up before next_at even when it is a freshly recovered call', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      let calls = 0;
+      const compose = async (): Promise<string> => { calls += 1; throw new Error('COMPOSER_UNAVAILABLE'); };
+      const harness = await setup(fixture, compose);
+      try {
+        await sql`UPDATE call_sessions SET retell_recovered_at = now(), completed_at = now() WHERE id = ${fixture.callId}::uuid`;
+        await firstAttempt(fixture.callId, compose);
+        expect(calls).toBe(1);
+        await harness.cron(); await harness.cron();
+        expect(calls).toBe(1);
+        await sql`UPDATE call_sessions SET post_call_followup_next_at = now() - interval '1 second' WHERE id = ${fixture.callId}::uuid`;
+        await harness.cron();
+        expect(calls).toBe(2);
+      } finally { harness.restore(); }
+    });
+
     it('excludes an exhausted call from the daily listPendingFollowups sweep', async () => {
       const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
       const listed = async () => (await store.listPendingFollowups({ limit: 500, grace_seconds: 0, call_id: fixture.callId }))

@@ -1,4 +1,5 @@
 import { decidePostCallFollowup } from '../domain/post-call-followup';
+import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import type { PostCallFollowupStore } from '../ports/post-call-followup-store';
 import { buildPostCallNarrativeEgress } from '../domain/post-call-narrative-egress';
 import type { ComposePostCallFollowup, PostCallNarrativeContext } from '../ports/post-call-followup-composer';
@@ -62,6 +63,8 @@ function technicalCode(value: unknown, fallback = 'FOLLOWUP_PROCESSING_FAILED'):
 }
 
 const MAX_FOLLOWUP_ATTEMPTS = 3;
+
+const isOperationalHold = (reason: string): boolean => isWhatsAppOperationalHold(reason) || reason === 'CONFIRMED_RETRY_PENDING';
 
 async function recordFailedAttempt(
   deps: PostCallFollowupDependencies,
@@ -349,7 +352,8 @@ export async function runPostCallFollowup(
         failed += 1;
         const failureReason = technicalCode(delivery.reason ?? `OUTBOUND_${delivery.outcome.toUpperCase()}`, 'OUTBOUND_UNCLASSIFIED_FAILURE');
         findings.push({ call_id: call.call_id, action: 'error', reason: failureReason });
-        await recordFailedAttempt(deps, call, input.trace_id, failureReason);
+        // A hold proves nothing was sent for an operational reason; it must not exhaust the retry budget.
+        if (!isOperationalHold(failureReason)) await recordFailedAttempt(deps, call, input.trace_id, failureReason);
         continue;
       }
 
