@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { metric } from '@vercel/functions';
 import { logger } from '@/lib/observability/structured-log';
-import type { WhatsAppInboxJobs, WhatsAppInboxProcessors } from '../ports/whatsapp-inbox-jobs';
+import { isWhatsAppSystemJob, type WhatsAppInboxJobs, type WhatsAppInboxProcessors, type WhatsAppSystemJob,
+  type WhatsAppSystemLane, type WhatsAppSystemProcessors } from '../ports/whatsapp-inbox-jobs';
 
 /** A turn needs model + send time after waking; past this point the sweep owns the job. */
 export const WHATSAPP_DRAIN_MIN_PROCESSING_MS = 25_000;
 const MAX_ITERATIONS = 100;
 
 type Options = { limit?: number; deadlineMs?: number; workerId?: string; enabled?: boolean;
-  jobs?: WhatsAppInboxJobs; now?: () => number; sleep?: (ms: number) => Promise<void> } & Partial<WhatsAppInboxProcessors>;
+  jobs?: WhatsAppInboxJobs & Partial<WhatsAppSystemLane>; now?: () => number; sleep?: (ms: number) => Promise<void> } & Partial<WhatsAppInboxProcessors> & Partial<WhatsAppSystemProcessors>;
 export async function drainWhatsAppInbox(options: Options = {}) {
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => delay(ms));
@@ -29,7 +30,7 @@ export async function drainWhatsAppInbox(options: Options = {}) {
     let recheckedDue = false;
     for (let iteration = 0; iteration < MAX_ITERATIONS && worked < limit && now() < deadline; iteration++) {
       // Lease exceeds the function's bounded lifetime. A killed invocation can be reclaimed.
-      const job = await jobs.claim(workerId, 120_000);
+      const job = await (jobs.claimWork ? jobs.claimWork(workerId, 120_000) : jobs.claim(workerId, 120_000));
       if (!job) {
         // Nothing claimable now. Without this wait a lone message whose batch window closes in
         // a few seconds would stay pending until another webhook or the sweep arrived.
@@ -51,6 +52,13 @@ export async function drainWhatsAppInbox(options: Options = {}) {
       }
       recheckedDue = false;
       counts.claimed++;
+      if (isWhatsAppSystemJob(job)) {
+        const outcome = await drainSystemJob(job, jobs as WhatsAppSystemLane, options.processSystem, deadline);
+        if (outcome.worked) worked++;
+        if (outcome.failed) counts.failed++;
+        if (!outcome.changed) counts.stale++; else if (outcome.completed) counts.completed++;
+        continue;
+      }
       try {
         const processors = options.processCapture && options.processStatus ? options as WhatsAppInboxProcessors
           : await import('./run-whatsapp-direct-job');
@@ -83,5 +91,24 @@ export async function drainWhatsAppInbox(options: Options = {}) {
   } finally {
     metric('whatsapp.inbox.drain_ms', now() - started, { mode: enabled ? 'direct' : 'disabled' });
     metric('whatsapp.inbox.completed', counts.completed, { result: counts.failed ? 'retry' : 'ok' });
+  }
+}
+
+/** A system job never reaches a turn processor: it settles through its own registry, and a thrown error retries it. */
+async function drainSystemJob(job: WhatsAppSystemJob, jobs: WhatsAppSystemLane,
+  processSystem: WhatsAppSystemProcessors['processSystem'] | undefined, deadlineAt: number) {
+  try {
+    const run = processSystem ?? (await import('./run-whatsapp-system-job')).processSystem;
+    const settlement = await run({ ...job, deadlineAt });
+    const changed = await jobs.settleSystem(job, settlement);
+    logger.info({ event: 'whatsapp.system_job.settled', system_job_id: job.systemJobId, kind: job.kind, state: settlement.state,
+      reason: settlement.reason, settlement_changed: changed });
+    return { changed, completed: settlement.state === 'completed', failed: false, worked: settlement.classification !== 'waiting' };
+  } catch (error) {
+    const code = error instanceof Error && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(error.message) ? error.message : 'WHATSAPP_SYSTEM_JOB_FAILED';
+    const changed = await jobs.settleSystem(job, { state: 'pending', reason: code, classification: 'failed_transient',
+      retryAt: new Date(Date.now() + Math.min(300, 2 ** Math.min(job.failureCount + 1, 8)) * 1000) });
+    logger.warn({ event: 'whatsapp.system_job.failed', system_job_id: job.systemJobId, kind: job.kind, reason: code });
+    return { changed, completed: false, failed: true, worked: true };
   }
 }

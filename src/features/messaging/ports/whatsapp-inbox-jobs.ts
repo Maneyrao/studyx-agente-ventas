@@ -7,6 +7,29 @@ export type WhatsAppInboxJob = {
   resultReason?: string;
   resultKind?: 'completed' | 'waiting' | 'superseded' | 'quarantined' | 'held' | 'failed_transient' | 'failed_final';
 };
+export const WHATSAPP_SYSTEM_JOB_KINDS = ['chat_followup', 'course_bonus', 'silence_offer', 'post_call', 'appointment_reminder', 'post_sale'] as const;
+export type WhatsAppSystemJobKind = typeof WHATSAPP_SYSTEM_JOB_KINDS[number];
+/** A system-initiated send claimed from the same per-chat lane as the turns. Distinguished by `systemJobId`. */
+export type WhatsAppSystemJob = {
+  systemJobId: string; scope: WhatsAppScope; kind: WhatsAppSystemJobKind; token: string; attempts: number;
+  /** Current route revision at claim time (not the revision the writer expected). */
+  expectedRevision: number; deadlineAt?: number;
+  chatKey: string; contactId: string; ledgerId: string; idempotencyKey: string; payload: unknown;
+  expectedRoute: { owner?: string; revision?: number } | null; composedAfter: Date; quietPolicy: 'contact_hours' | 'none';
+  windowExpiresAt: Date | null; notAfter: Date | null; failureCount: number;
+};
+export type WhatsAppSystemSettlement = {
+  state: 'pending' | 'completed' | 'dead' | 'held'; reason: string;
+  classification: 'completed' | 'waiting' | 'superseded' | 'expired' | 'held' | 'failed_transient' | 'failed_final';
+  /** Only for state 'pending'. */
+  retryAt?: Date;
+};
+export const isWhatsAppSystemJob = (job: WhatsAppInboxJob | WhatsAppSystemJob): job is WhatsAppSystemJob => 'systemJobId' in job;
+/** Implemented by stores that also serve system jobs; `claim` stays turn/status-only for existing callers. */
+export interface WhatsAppSystemLane {
+  claimWork(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null>;
+  settleSystem(job: WhatsAppSystemJob, settlement: WhatsAppSystemSettlement): Promise<boolean>;
+}
 export interface WhatsAppInboxJobs {
   claim(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | null>;
   finish(job: WhatsAppInboxJob): Promise<boolean>;
@@ -17,6 +40,7 @@ export interface WhatsAppInboxJobs {
 /** Implementations resume an existing confirmed decision instead of generating another one. */
 export type WhatsAppInboxProcessResult = { outcome: 'done' | 'waiting' | 'held'; retryAfterMs?: number; decisionId?: string;
   reason?: string; classification?: WhatsAppInboxJob['resultKind'] };
+export interface WhatsAppSystemProcessors { processSystem(job: WhatsAppSystemJob): Promise<WhatsAppSystemSettlement>; }
 export interface WhatsAppInboxProcessors {
   processCapture(job: WhatsAppInboxJob): Promise<WhatsAppInboxProcessResult>;
   processStatus(job: WhatsAppInboxJob): Promise<WhatsAppInboxProcessResult>;
