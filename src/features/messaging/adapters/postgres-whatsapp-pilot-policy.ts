@@ -133,7 +133,7 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
  AND (p.source_conversation_id IS NULL OR NOT studyx_private.whatsapp_pilot_conversation_allowed(p.workspace_id,p.contact_id,c.id,${jsonbParam(db,policy)},'post_sale'))`;
   if (effect === 'followup') {
     await db`UPDATE agent_a_chat_followups j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
-   WHERE j.whatsapp_route->>'owner'='meta' AND j.state IN ('offered','scheduled')
+   WHERE j.whatsapp_route->>'owner'='meta' AND j.state IN ('offered','scheduled','queued')
    AND j.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
    AND NOT studyx_private.whatsapp_pilot_conversation_allowed(j.workspace_id,j.contact_id,j.conversation_id,${jsonbParam(db,policy)},'followup')`;
     await db`UPDATE retell_followup_requests j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
