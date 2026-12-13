@@ -12,6 +12,7 @@ import { appointmentTemplateConfig, callAppointmentsEnabled } from '@/features/c
 import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 import { metric } from '@vercel/functions';
 import { sql } from '@/lib/db/orchestrator';
+import { runBackgroundJobs } from './background-jobs';
 
 export const maxDuration = 60;
 
@@ -23,7 +24,9 @@ export async function GET(request: NextRequest) {
   const chatEnabled = chatFollowupsEnabled();
   const silenceEnabled = process.env.STUDYX_SILENCE_CALL_OFFERS_ENABLED === 'true';
   const phoneId = process.env.STUDYX_SILENCE_CALL_PHONE_NUMBER_ID?.trim();
-  if (!callsEnabled && !chatEnabled && !silenceEnabled) return NextResponse.json({ enabled: false });
+  // Isolated and concurrent: never delays or breaks the appointment work below.
+  const background = runBackgroundJobs();
+  if (!callsEnabled && !chatEnabled && !silenceEnabled) return NextResponse.json({ enabled: false, ...await background });
   const [calls, chat, silence] = await Promise.all([
     callsEnabled ? sendCallAppointmentReminders({
       store: new PostgresCallAppointmentReminders(sql),
@@ -41,9 +44,10 @@ export async function GET(request: NextRequest) {
       sender: (destination, beforeSend) => createManagedOutboundSender(sql, destination, undefined, true, beforeSend),
     }).catch(() => ({ error: 'SILENCE_OFFERS_UNAVAILABLE' })) : null,
   ]);
+  const backgroundResult = await background;
   metric('studyx.followups.completed', 1, { calls: calls ? 'enabled' : 'disabled', chat: chat ? 'enabled' : 'disabled' });
   if (silenceEnabled && (!silence || 'error' in silence)) {
     return NextResponse.json({ error: 'SILENCE_OFFERS_UNAVAILABLE' }, { status: 503 });
   }
-  return NextResponse.json({ enabled: true, ...(silence ? { silence_offers: silence } : {}), ...calls, ...(chat ? { chat_followups: chat } : {}) });
+  return NextResponse.json({ enabled: true, ...backgroundResult, ...(silence ? { silence_offers: silence } : {}), ...calls, ...(chat ? { chat_followups: chat } : {}) });
 }

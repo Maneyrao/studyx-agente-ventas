@@ -547,7 +547,7 @@ async function settleStatus(
   // The enclosing fenced transaction persists a bonus human case as well.
   // Logs remain codes and identifiers only.
   logger.error({
-    event: 'central_carga.enrollment_dead_letter',
+    event: 'central_carga.enrollment.dead_letter',
     payment_id: job.payment_id,
     job_id: job.id,
     workspace_id: job.workspace_id,
