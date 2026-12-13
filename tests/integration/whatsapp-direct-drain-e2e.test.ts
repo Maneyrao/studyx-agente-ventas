@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { sql } from '@/lib/db/orchestrator';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
+import * as turnPorts from '@/features/messaging/application/whatsapp-direct-turn-ports';
 import { processCapture, processStatus } from '@/features/messaging/application/run-whatsapp-direct-job';
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
@@ -18,12 +19,13 @@ import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgr
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const draft = 'Qué te gustaría lograr con lo que aprendas?';
 
-type Transport = { typing?: { id: string; at: number; sends: number }[]; requests: number; sends: number; instructions: string[]; failSends?: boolean };
+type Transport = { typing?: { id: string; at: number; sends: number }[]; requests: number; sends: number; instructions: string[]; failSends?: boolean; modelAt?: number[] };
 function stubTransport(state: Transport) {
   vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
     const target = new URL(request instanceof Request ? request.url : String(request));
     if (target.href === 'https://api.deepseek.com/responses') {
       state.requests++;
+      (state.modelAt ??= []).push(Date.now());
       state.instructions.push(JSON.parse(String(init?.body)).instructions);
       return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
         schema_version: 1, move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
@@ -154,6 +156,36 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(transport).toMatchObject({ requests: 1, sends: 1 });
     expect(await jobStates([id])).toEqual(['completed']);
   }, 60_000);
+
+  it('re-claims its own batch right after a failed turn instead of waiting out the 120 s lease', async () => {
+    const transport: Transport = { requests: 0, sends: 0, instructions: [] };
+    stubTransport(transport);
+    let failedAt = 0;
+    const turn = vi.spyOn(turnPorts, 'createConfiguredDirectTurnPorts')
+      .mockImplementationOnce(async () => { failedAt = Date.now(); throw new Error('SYNTHETIC_TURN_FAILURE'); });
+    const id = await capture(`1512${randomInt(10000000, 99999999)}`, 'Me interesa inglés');
+    const counts = await drain('fails-once');
+    turn.mockRestore();
+    expect(counts.failed).toBe(1);
+    expect(failedAt).toBeGreaterThan(0);
+    expect(transport.modelAt![0] - failedAt).toBeLessThan(5000);
+    expect(transport.requests).toBe(1);
+    expect(transport.sends).toBe(1);
+    expect(await jobStates([id])).toEqual(['completed']);
+  }, 60_000);
+
+  it('does not release a batch whose decision was committed', async () => {
+    const transport: Transport = { requests: 0, sends: 0, instructions: [], failSends: true };
+    stubTransport(transport);
+    const id = await capture(`1512${randomInt(10000000, 99999999)}`, 'Me interesa inglés');
+    await drain('committed');
+    const [batch] = await db`SELECT b.id,b.state,b.claimed_by FROM inbound_batches b JOIN studyx_private.whatsapp_webhook_inbox cap ON cap.direct_batch_id=b.id WHERE cap.id=${id}::uuid`;
+    const claimedBy = batch.claimed_by ?? 'whatsapp-direct:none';
+    await db`UPDATE inbound_batches SET state='claimed',claimed_by=${claimedBy},claim_token=coalesce(claim_token,gen_random_uuid()),claimed_at=coalesce(claimed_at,now()),
+      lease_until=now()+interval '2 minutes',completed_at=NULL WHERE id=${batch.id}::uuid`;
+    expect((await db`SELECT release_inbound_batch_claim(${batch.id}::uuid,${claimedBy}) AS released`)[0].released).toBe(false);
+    expect((await db`SELECT lease_until>now() AS live FROM inbound_batches WHERE id=${batch.id}::uuid`)[0].live).toBe(true);
+  }, 120_000);
 
   it('never resends after an uncertain acknowledgement', async () => {
     const transport: Transport = { requests: 0, sends: 0, instructions: [], failSends: true };

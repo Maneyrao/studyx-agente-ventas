@@ -176,4 +176,22 @@ describe('inbox hold provenance', () => {
       expect(ports.run).not.toHaveBeenCalled();
     }
   });
+  it('releases its batch claim when the turn throws after claiming, never when the claim was not won', async () => {
+    const { ports, processors } = fixture();
+    ports.releaseClaim = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(ports.run).mockRejectedValue(new Error('SYNTHETIC_TURN_FAILURE'));
+    await expect(processors.processCapture(job)).rejects.toThrow('SYNTHETIC_TURN_FAILURE');
+    expect(ports.releaseClaim).toHaveBeenCalledWith(job, 'batch');
+    const other = fixture();
+    other.ports.releaseClaim = vi.fn();
+    vi.mocked(other.ports.claim).mockRejectedValue(new Error('SYNTHETIC_CLAIM_FAILURE'));
+    await expect(other.processors.processCapture(job)).rejects.toThrow('SYNTHETIC_CLAIM_FAILURE');
+    expect(other.ports.releaseClaim).not.toHaveBeenCalled();
+  });
+  it('keeps the original failure when releasing the claim fails', async () => {
+    const { ports, processors } = fixture();
+    ports.releaseClaim = vi.fn().mockRejectedValue(new Error('RELEASE_FAILED'));
+    vi.mocked(ports.run).mockRejectedValue(new Error('SYNTHETIC_TURN_FAILURE'));
+    await expect(processors.processCapture(job)).rejects.toThrow('SYNTHETIC_TURN_FAILURE');
+  });
 });

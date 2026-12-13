@@ -15,6 +15,8 @@ export async function recoverDirectWhatsAppEffects(options: { deadlineAt?: numbe
   const limit=Math.max(1,Math.min(options.limit??20,50));
   const evidence=await recoverAcceptedWhatsAppEvidence(scope,{},limit);
   counts.reconciled=evidence.reconciled;
+  // After the receipt had its chance, an unconfirmed send older than 10 minutes stops fencing its contact.
+  await sql`SELECT studyx_private.whatsapp_timeout_uncertain_sends(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId})`;
   const route=await new PostgresWhatsAppRouteStore(sql).resolve(scope);
   if(route?.owner!=='meta')return counts;
   const materials=await sql<Array<{decision_id:string}>>`SELECT material.decision_id
