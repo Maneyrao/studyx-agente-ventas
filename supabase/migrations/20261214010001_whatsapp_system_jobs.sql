@@ -262,11 +262,15 @@ BEGIN
  UPDATE studyx_private.whatsapp_system_jobs s SET settler_pending=pending WHERE s.id=job AND s.state IN ('completed','dead');
  RETURN FOUND;
 END $$;
+-- Claims the flagged jobs: the flag is cleared here (SKIP LOCKED, so concurrent drains never share a row) and a caller whose
+-- settler fails again re-flags the job.
 CREATE FUNCTION studyx_private.whatsapp_system_settler_sweep(w uuid, a text, p text, max_rows integer DEFAULT 20)
-RETURNS SETOF jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
- SELECT to_jsonb(s)-'token'-'worker_id' FROM studyx_private.whatsapp_system_jobs s
- WHERE s.workspace_id=w AND s.waba_id=a AND s.phone_number_id=p AND s.settler_pending AND s.state IN ('completed','dead')
- ORDER BY s.settled_at, s.id LIMIT greatest(1, least(max_rows, 50))
+RETURNS SETOF jsonb LANGUAGE sql SECURITY DEFINER SET search_path=pg_catalog,public AS $$
+ UPDATE studyx_private.whatsapp_system_jobs s SET settler_pending=false
+ WHERE s.id IN (SELECT c.id FROM studyx_private.whatsapp_system_jobs c
+   WHERE c.workspace_id=w AND c.waba_id=a AND c.phone_number_id=p AND c.settler_pending AND c.state IN ('completed','dead')
+   ORDER BY c.settled_at, c.id LIMIT greatest(1, least(max_rows, 50)) FOR UPDATE SKIP LOCKED)
+ RETURNING to_jsonb(s)-'token'-'worker_id'
 $$;
 CREATE FUNCTION studyx_private.whatsapp_system_job_stats(w uuid, a text, p text)
 -- oldest_pending_age_seconds ignores jobs deferred to the future (quiet hours): they are waiting by design, not stale.

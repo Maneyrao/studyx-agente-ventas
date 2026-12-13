@@ -88,7 +88,7 @@ describe('system job drain', () => {
     expect((await drainWhatsAppInbox({ ...base, jobs: jobs2, processSystem: async () => completed, settlers: { chat_followup: dead } })).failed).toBe(1);
     expect(dead).toHaveBeenCalledTimes(3);
   });
-  it('flags the job when its settler exhausts the retries, then a later drain re-runs it and clears the flag', async () => {
+  it('flags the job when its settler exhausts the retries, then a later drain re-runs it', async () => {
     const { jobs } = lane(system());
     const markSettlerPending = vi.fn(async () => undefined);
     const dead = vi.fn().mockRejectedValue(new Error('db down'));
@@ -104,13 +104,14 @@ describe('system job drain', () => {
     await drainWhatsAppInbox({ ...base, jobs: sweepJobs, settlers: { chat_followup: healed } });
     expect(sweepJobs.settlerPendingJobs).toHaveBeenCalledWith(20);
     expect(healed).toHaveBeenCalledWith(expect.objectContaining({ systemJobId: 'job' }), completed);
-    expect(order).toEqual(['settler', 'flag:false', 'claim']);
+    expect(order).toEqual(['settler', 'claim']);
+    expect(sweepJobs.markSettlerPending).not.toHaveBeenCalled();
   });
-  it('keeps the flag when the swept settler still fails', async () => {
+  it('flags the job again when the swept settler still fails', async () => {
     const markSettlerPending = vi.fn(async () => undefined);
     const jobs = { claim: vi.fn(), claimWork: vi.fn().mockResolvedValue(null), finish: vi.fn(), retry: vi.fn(), nextDueInMs: vi.fn().mockResolvedValue(null),
       settleSystem: vi.fn(), markSettlerPending, settlerPendingJobs: vi.fn(async () => [{ job: system(), settlement: completed }]) };
     await drainWhatsAppInbox({ ...base, jobs, settlers: { chat_followup: vi.fn().mockRejectedValue(new Error('still down')) } });
-    expect(markSettlerPending).not.toHaveBeenCalled();
+    expect(markSettlerPending).toHaveBeenCalledWith(expect.objectContaining({ systemJobId: 'job' }), true);
   });
 });

@@ -37,7 +37,7 @@ export interface WhatsAppSystemLane {
   settleSystem(job: WhatsAppSystemJob, settlement: WhatsAppSystemSettlement): Promise<boolean>;
   /** Flags (or clears) a terminal job whose writer settler could not finish, so a later drain re-runs it. */
   markSettlerPending?(job: WhatsAppSystemJob, pending: boolean): Promise<void>;
-  /** Terminal jobs flagged by markSettlerPending, oldest first, with the settlement the job was stored with. */
+  /** Claims (clears the flag of) terminal jobs flagged by markSettlerPending, oldest first, with the settlement they were stored with. */
   settlerPendingJobs?(limit: number): Promise<Array<{ job: WhatsAppSystemJob; settlement: WhatsAppSystemSettlement }>>;
 }
 export interface WhatsAppInboxJobs {

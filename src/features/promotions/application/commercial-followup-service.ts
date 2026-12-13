@@ -1505,6 +1505,13 @@ export async function settleQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob, 
         AND idempotency_key = ${job.idempotencyKey} AND state IN ('submitted','delivered') LIMIT 1`;
     let deliveredMessageId = delivery?.message_id ?? null;
     if (!deliveredMessageId) {
+      // A re-run (settler retry or sweep) after registerMessage already succeeded must not record the message twice.
+      const [existing] = await db<Array<{ id: string }>>`
+        SELECT id FROM messages WHERE conversation_id = ${payload.conversationId}::uuid AND direction = 'outbound'
+          AND metadata->>'commercial_followup_id' = ${payload.followupId} LIMIT 1`;
+      deliveredMessageId = existing?.id ?? null;
+    }
+    if (!deliveredMessageId) {
       // A failure propagates: the drain retries the settler and, if it keeps failing, flags the job (settler_pending)
       // so a later drain runs it again. The ledger stays 'ambiguous' until one of those attempts records the message.
       const { registerMessage } = await import('@/lib/services/message.service');

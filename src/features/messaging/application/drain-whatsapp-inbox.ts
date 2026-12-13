@@ -157,7 +157,7 @@ async function runSettler(job: WhatsAppSystemJob, stored: WhatsAppSystemSettleme
   return true;
 }
 
-/** Re-runs the settlers of terminal jobs whose earlier settler gave up. Settlers are idempotent; a success clears the flag. */
+/** Re-runs the settlers of terminal jobs whose earlier settler gave up. Settlers are idempotent; the sweep claims each job once. */
 async function sweepPendingSettlers(jobs: Partial<WhatsAppSystemLane>, options: Options, sleep: (ms: number) => Promise<void>) {
   if (!jobs.settlerPendingJobs || !jobs.markSettlerPending) return 0;
   const pending = await jobs.settlerPendingJobs(SETTLER_SWEEP_LIMIT);
@@ -166,7 +166,8 @@ async function sweepPendingSettlers(jobs: Partial<WhatsAppSystemLane>, options: 
   const run = await import('./run-whatsapp-system-job');
   let settled = 0;
   for (const { job, settlement } of pending) {
-    if (await runSettler(job, settlement, options, run.systemJobSettlers, sleep)) { await jobs.markSettlerPending(job, false); settled++; }
+    // The sweep already cleared the flag when it claimed the job; a settler that still fails flags it again.
+    if (await runSettler(job, settlement, options, run.systemJobSettlers, sleep)) settled++; else await jobs.markSettlerPending(job, true);
   }
   return settled;
 }
