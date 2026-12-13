@@ -62,8 +62,9 @@ async function drain(f: Fixture, d: Deps, options: { settle?: typeof settlePostS
   return drainWhatsAppInbox({ enabled: true, workerId: randomUUID(), limit: options.limit, deadlineMs: 5_000,
     jobs: new PostgresWhatsAppInboxJobs(db!, f.scope), processCapture: async () => ({ outcome: 'done' as const }), processStatus: async () => ({ outcome: 'done' as const }),
     processSystem: job => processSystem(job, { loadContext: j => loadSystemJobContext(j, db!),
-      handlers: { post_sale: j => runPostSaleLaneJob(j, d) },
-      settlers: { post_sale: (j, s) => (options.settle ?? settlePostSaleLaneJob)(j, s, d) } }) });
+      handlers: { post_sale: j => runPostSaleLaneJob(j, d) } }),
+    // The drain tells the ledger only after it stored the job settlement.
+    settlers: { post_sale: (j, s) => (options.settle ?? settlePostSaleLaneJob)(j, s, d) } });
 }
 const ledger = async (f: Fixture, kind = 'payment_received') =>
   (await db!`SELECT status, claim_token, last_error_code FROM post_sale_notifications WHERE payment_id=${f.paymentId} AND kind=${kind}`)[0];
