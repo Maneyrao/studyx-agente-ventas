@@ -27,7 +27,7 @@ export const appointmentReminderHandler: SystemJobHandler = async (job) => {
   const result = await createManagedOutboundSender(await loadSql(), payload.destination, template, false, undefined, true)({
     workspaceId: payload.workspaceId, contactId: payload.contactId, conversationId: payload.conversationId,
     idempotencyKey: job.idempotencyKey, text: payload.text, authorizedEgress: payload.authorizedEgress,
-    preferredChannel: 'whatsapp', purpose: 'conversational',
+    preferredChannel: 'whatsapp', purpose: 'conversational', leaseGuard: job.leaseOwned,
   });
   if (result.outcome === 'sent' && result.channel === 'whatsapp' && result.deliveryId) return { outcome: 'sent', reason: null };
   if (isWhatsAppOperationalHold(result.reason)) return { outcome: 'retryable', reason: result.reason };

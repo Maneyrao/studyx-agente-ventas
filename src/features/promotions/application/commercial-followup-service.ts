@@ -1,3 +1,4 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
@@ -1398,7 +1399,7 @@ export async function dispatchDueCommercialFollowupsV1(
 // ---------------------------------------------------------------------------------------------------------------
 const COURSE_BONUS_LANE_QUEUED = 'COURSE_BONUS_LANE_QUEUED';
 export const courseBonusLaneEnabled = (env: Readonly<Record<string, string | undefined>> = process.env): boolean =>
-  env.STUDYX_LANE_COURSE_BONUS === 'true';
+  laneOn('COURSE_BONUS', env);
 
 type CourseBonusLanePayload = {
   followupId: string; claimToken: string; kind: FollowupKind; offerId: string; workspaceId: string; contactId: string;
@@ -1470,7 +1471,7 @@ export async function sendQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob,
     const result = await sender({
       workspaceId: payload.workspaceId, contactId: payload.contactId, conversationId: payload.conversationId,
       text: payload.message, authorizedEgress: payload.authorization, idempotencyKey: job.idempotencyKey,
-      preferredChannel: 'whatsapp', purpose: 'conversational',
+      preferredChannel: 'whatsapp', purpose: 'conversational', leaseGuard: job.leaseOwned,
     });
     return { outcome: result.outcome, reason: result.reason };
   } catch {

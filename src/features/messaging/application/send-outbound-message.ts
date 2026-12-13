@@ -49,6 +49,12 @@ export type SendOutboundMessageInput = z.infer<typeof SendOutboundMessageInputSc
   auditRedactions?: readonly string[];
   /** Trusted internal veto at the physical send boundary; never accepted from the public schema. */
   beforeSend?: () => Promise<boolean>;
+  /**
+   * Trusted internal lease check of a system job. Evaluated by the owned-route sender (sendOnOwnedWhatsAppRoute)
+   * right before it marks the send in flight; when it fails nothing is sent and no durable state is spent,
+   * so the new lease holder can send the same key.
+   */
+  leaseGuard?: () => Promise<boolean>;
 };
 
 export interface SendOutboundMessageResult {

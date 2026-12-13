@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
-import { systemLaneEnabled } from '@/features/messaging/domain/whatsapp-system-lane';
+import { laneOn, systemLaneEnabled } from '@/features/messaging/domain/whatsapp-system-lane';
 import type { WhatsAppSystemJob, WhatsAppSystemSettlement } from '@/features/messaging/ports/whatsapp-inbox-jobs';
 
 const system = (over: Partial<WhatsAppSystemJob> = {}): WhatsAppSystemJob => ({
@@ -17,11 +17,19 @@ function lane(job: WhatsAppSystemJob, changed = true) {
 const base = { enabled: true, workerId: 'test', deadlineMs: 1000, sleep: async () => undefined };
 
 describe('system lane flag', () => {
-  it('needs a lane flag and no kill switch', () => {
-    expect(systemLaneEnabled({})).toBe(false);
-    expect(systemLaneEnabled({ STUDYX_LANE_CHAT_FOLLOWUP: 'false' })).toBe(false);
+  it('drains whenever execution is not killed, with or without any writer flag, so queued jobs never strand', () => {
+    expect(systemLaneEnabled({})).toBe(true);
+    expect(systemLaneEnabled({ STUDYX_LANE_CHAT_FOLLOWUP: 'false' })).toBe(true);
     expect(systemLaneEnabled({ STUDYX_LANE_CHAT_FOLLOWUP: 'true' })).toBe(true);
+    expect(systemLaneEnabled({ STUDYX_SYSTEM_JOBS_EXECUTION: 'on' })).toBe(true);
     expect(systemLaneEnabled({ STUDYX_LANE_CHAT_FOLLOWUP: 'true', STUDYX_SYSTEM_JOBS_EXECUTION: 'off' })).toBe(false);
+  });
+  it('lets a writer onto the lane only with its own flag and the kill switch not engaged', () => {
+    expect(laneOn('CHAT_FOLLOWUP', {})).toBe(false);
+    expect(laneOn('CHAT_FOLLOWUP', { STUDYX_LANE_CHAT_FOLLOWUP: 'true' })).toBe(true);
+    expect(laneOn('CHAT_FOLLOWUP', { STUDYX_LANE_CHAT_FOLLOWUP: ' TRUE ' })).toBe(true);
+    expect(laneOn('CHAT_FOLLOWUP', { STUDYX_LANE_POST_SALE: 'true' })).toBe(false);
+    expect(laneOn('CHAT_FOLLOWUP', { STUDYX_LANE_CHAT_FOLLOWUP: 'true', STUDYX_SYSTEM_JOBS_EXECUTION: 'off' })).toBe(false);
   });
 });
 

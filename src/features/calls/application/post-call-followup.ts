@@ -1,3 +1,4 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { decidePostCallFollowup } from '../domain/post-call-followup';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import type { PostCallFollowupStore, TerminalCallForFollowup } from '../ports/post-call-followup-store';
@@ -343,7 +344,7 @@ export async function runPostCallFollowup(
 
       // Lane: a Meta-owned WhatsApp route sends through the per-chat system job lane, not from here. The job
       // carries everything the send needs; the ledger row is parked until the lane settles it.
-      if (process.env.STUDYX_LANE_POST_CALL === 'true' && call.channel === 'whatsapp' && deps.store.enqueueLaneFollowup) {
+      if (laneOn('POST_CALL') && call.channel === 'whatsapp' && deps.store.enqueueLaneFollowup) {
         const lane = await deps.store.enqueueLaneFollowup({ call, content, authorizedEgress, brief: verdict.brief,
           narrative_schedule: narrativeSchedule ?? null, narrative_payment: narrativePayment, trace_id: input.trace_id });
         if (lane !== 'not_lane') {

@@ -1,8 +1,18 @@
+type Env = Readonly<Record<string, string | undefined>>;
+
 /**
- * The system lane is requested only when execution is not killed and at least one writer lane (STUDYX_LANE_*) is on.
- * Otherwise callers use the pre-system database signatures, so code shipped before the migration keeps working.
+ * The drain claims system jobs whenever execution is not killed, even with every writer flag off, so jobs already
+ * queued keep draining (and settle their ledgers) after a writer flag is turned off. Only the kill switch
+ * (STUDYX_SYSTEM_JOBS_EXECUTION=off) falls back to the pre-system database signatures.
  */
-export function systemLaneEnabled(env: Readonly<Record<string, string | undefined>> = process.env): boolean {
-  if (env.STUDYX_SYSTEM_JOBS_EXECUTION === 'off') return false;
-  return Object.entries(env).some(([name, value]) => name.startsWith('STUDYX_LANE_') && value?.trim().toLowerCase() === 'true');
+export function systemLaneEnabled(env: Env = process.env): boolean {
+  return env.STUDYX_SYSTEM_JOBS_EXECUTION !== 'off';
 }
+
+/** A writer moves onto the lane only with its own flag on AND execution not killed: with the kill switch it sends directly. */
+export function laneOn(kind: string, env: Env = process.env): boolean {
+  return systemLaneEnabled(env) && env[`STUDYX_LANE_${kind.toUpperCase()}`]?.trim().toLowerCase() === 'true';
+}
+
+/** The system job lease lapsed before the provider call: nothing was sent and the delivery is free for the new lease holder. */
+export const SYSTEM_JOB_LEASE_LOST = 'SYSTEM_JOB_LEASE_LOST';

@@ -235,13 +235,26 @@ run('system jobs in the per-chat WhatsApp lane', () => {
     expect(await state(job.id)).toMatchObject({ state: 'pending', attempts: 0 });
   });
 
-  it('does not claim system jobs without any lane flag, using the pre-migration signatures', async () => {
+  it('drains an already queued job with no writer flag on, so a flag turned off never strands it', async () => {
     const { sender, contactId } = await chat();
     const job = await enqueue(contactId);
+    systemJobHandlers.chat_followup = vi.fn(async () => ({ outcome: 'sent' as const, reason: null }));
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
     stubWhatsAppPilotFixture(scope(), '+' + sender, ['turn']);
     const jobs = new PostgresWhatsAppInboxJobs(db, scope());
-    expect((await drainWhatsAppInbox({ enabled: true, jobs, workerId: 'no-lane' })).claimed).toBe(0);
+    expect(await jobs.nextDueInMs()).not.toBeNull();
+    expect((await drainWhatsAppInbox({ enabled: true, jobs, workerId: 'no-lane' })).claimed).toBe(1);
+    expect(await state(job.id)).toMatchObject({ state: 'completed' });
+  });
+
+  it('uses the pre-system signatures and sees no system job while the kill switch is on', async () => {
+    const { sender, contactId } = await chat();
+    const job = await enqueue(contactId);
+    vi.stubEnv('STUDYX_SYSTEM_JOBS_EXECUTION', 'off');
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
+    stubWhatsAppPilotFixture(scope(), '+' + sender, ['turn']);
+    const jobs = new PostgresWhatsAppInboxJobs(db, scope());
+    expect((await drainWhatsAppInbox({ enabled: true, jobs, workerId: 'killed' })).claimed).toBe(0);
     expect(await jobs.nextDueInMs()).toBeNull();
     expect(await state(job.id)).toMatchObject({ state: 'pending', attempts: 0 });
   });

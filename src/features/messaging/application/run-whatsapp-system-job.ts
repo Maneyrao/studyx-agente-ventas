@@ -2,6 +2,7 @@ import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours'
 import type { SendOutcome } from '../domain/delivery-outcome';
 import type { WhatsAppSystemJob, WhatsAppSystemJobKind, WhatsAppSystemSettlement } from '../ports/whatsapp-inbox-jobs';
 import { isWhatsAppOperationalHold } from './whatsapp-operational-hold';
+import { SYSTEM_JOB_LEASE_LOST } from '../domain/whatsapp-system-lane';
 import { WHATSAPP_DRAIN_MIN_PROCESSING_MS } from './drain-whatsapp-inbox';
 
 /** What a writer-specific handler reports after attempting the send. */
@@ -81,7 +82,7 @@ export function classifySendResult(job: Pick<WhatsAppSystemJob, 'attempts' | 'wi
   const reason = result.reason && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(result.reason) ? result.reason : null;
   if (result.outcome === 'sent') return { state: 'completed', reason: reason ?? 'SYSTEM_JOB_SENT', classification: 'completed' };
   if (reason === 'LOGICAL_SEND_UNCERTAIN') return held(reason);
-  const waiting = isWhatsAppOperationalHold(reason) || reason === 'CONFIRMED_RETRY_PENDING';
+  const waiting = isWhatsAppOperationalHold(reason) || reason === 'CONFIRMED_RETRY_PENDING' || reason === SYSTEM_JOB_LEASE_LOST;
   if (waiting || result.outcome === 'retryable') {
     const retryAt = new Date(now.getTime() + Math.min(SYSTEM_RETRY_MAX_MS, SYSTEM_RETRY_BASE_MS * 2 ** Math.min(Math.max(job.attempts, 1), 6)));
     if (pastDeadline(job, retryAt)) return { state: 'completed', reason: 'SYSTEM_JOB_EXPIRED', classification: 'expired' };

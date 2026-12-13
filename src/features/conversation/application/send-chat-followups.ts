@@ -1,3 +1,4 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { logger } from '@/lib/observability/structured-log';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
@@ -31,7 +32,7 @@ export type ChatFollowupLaneJob = {
 };
 export const chatFollowupKey = (id: string) => `agent-a-chat-followup:${id}`;
 /** STUDYX_LANE_CHAT_FOLLOWUP=true moves the send onto the per-chat system lane (Meta-owned routes only). */
-const laneEnabled = () => process.env.STUDYX_LANE_CHAT_FOLLOWUP === 'true';
+const laneEnabled = () => laneOn('CHAT_FOLLOWUP');
 export interface ChatFollowupStore {
   expire(): Promise<void>;
   claimDue(): Promise<DueChatFollowup[]>;

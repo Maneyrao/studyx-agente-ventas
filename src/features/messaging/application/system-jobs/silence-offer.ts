@@ -32,7 +32,7 @@ export function createSilenceOfferHandler(db: DbClient,
     const result = await makeSender(p.destination, () => reserveSlot(db, scope, row))({
       workspaceId: p.workspaceId, contactId: p.contactId, conversationId: p.conversationId,
       idempotencyKey: job.idempotencyKey, text: p.text, authorizedEgress: p.authorizedEgress as object,
-      expectedWhatsAppRoute: p.routeSnapshot, preferredChannel: 'whatsapp', purpose: 'conversational',
+      expectedWhatsAppRoute: p.routeSnapshot, preferredChannel: 'whatsapp', purpose: 'conversational', leaseGuard: job.leaseOwned,
     });
     if (result.outcome === 'sent' && result.channel === 'whatsapp' && result.deliveryId) return { outcome: 'sent', reason: null };
     if (result.outcome === 'sent') return { outcome: 'permanent', reason: result.reason };

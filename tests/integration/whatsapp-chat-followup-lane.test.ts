@@ -208,4 +208,46 @@ run('chat follow-ups on the per-chat WhatsApp system lane', () => {
     expect(await systemJobs(f.job.id)).toHaveLength(0);
     expect(await ledger(f.job.id)).toMatchObject({ state: 'sent' });
   });
+  it('drains and settles a queued job after the writer flag is turned off', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    await cron();
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'queued' });
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'false');
+    await drain(f);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'sent' });
+    expect((await systemJobs(f.job.id))[0]).toMatchObject({ state: 'completed' });
+  });
+
+  it('with the kill switch on the writer sends directly even if its lane flag is on', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    vi.stubEnv('STUDYX_SYSTEM_JOBS_EXECUTION', 'off');
+    const f = await fixture(), fetcher = okFetch();
+    expect(await cron()).toEqual({ sent: 1, blocked: 0, retryable: 0 });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(await systemJobs(f.job.id)).toHaveLength(0);
+    expect(await ledger(f.job.id)).toMatchObject({ state: 'sent' });
+  });
+
+  it('never sends from a handler that outlived its lease, and the next lease holder sends exactly once', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    const f = await fixture(), fetcher = okFetch();
+    await cron();
+    const jobs = new PostgresWhatsAppInboxJobs(db, f.scope);
+    const stale = await jobs.claimWork('worker-a', 60_000, 300);
+    if (!stale || !('systemJobId' in stale)) throw new Error('expected a system job');
+    await new Promise(resolve => setTimeout(resolve, 500));
+    // The lease lapsed while worker A was still busy: its send must not reach the provider.
+    expect(await systemJobHandlers.chat_followup!(stale)).toMatchObject({ outcome: 'rejected_by_policy', reason: 'SYSTEM_JOB_LEASE_LOST' });
+    expect(fetcher).not.toHaveBeenCalled();
+    const fresh = await jobs.claimWork('worker-b', 60_000, 30_000);
+    if (!fresh || !('systemJobId' in fresh)) throw new Error('expected the reclaimed job');
+    expect(fresh.token).not.toBe(stale.token);
+    expect(await systemJobHandlers.chat_followup!(fresh)).toEqual({ outcome: 'sent', reason: null });
+    // Worker A wakes up again: it holds a stale token and neither sends nor settles.
+    await systemJobHandlers.chat_followup!(stale);
+    expect(await jobs.settleSystem(stale, { state: 'completed', reason: 'SYSTEM_JOB_SENT', classification: 'completed' })).toBe(false);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
 });

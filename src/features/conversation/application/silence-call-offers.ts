@@ -1,3 +1,4 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { isPilotConversationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
@@ -140,7 +141,7 @@ export async function stopSilenceOffer(db: DbClient, row: Pick<Offer, 'decision_
       AND s.conversation_id=f.conversation_id AND s.silence_offer_reservation=f.decision_id AND (f.stopped_at IS NOT NULL OR ${retry})`;
 }
 
-export const silenceOfferLaneEnabled = () => process.env.STUDYX_LANE_SILENCE_OFFER === 'true';
+export const silenceOfferLaneEnabled = () => laneOn('SILENCE_OFFER');
 export const SILENCE_OFFER_WINDOW_MS = 30 * 60_000;
 /** The retryable provider answers that mean "nothing was sent, try again later". */
 export const SILENCE_RETRY_REASON = /^(?:BOTPRESS_HTTP_(?:429|5\d\d)|WHATSAPP_(?:429|4|80007|130429|131056|131048)|CONFIRMED_RETRY_PENDING)$/u;

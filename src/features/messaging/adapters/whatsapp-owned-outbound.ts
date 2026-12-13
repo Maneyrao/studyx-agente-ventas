@@ -9,6 +9,7 @@ import type { WhatsAppScope } from '../ports/whatsapp-route';
 import { PostgresWhatsAppRouteStore } from './postgres-whatsapp-route-store';
 import { PostgresChannelIdentityStore } from './postgres-channel-identity-store';
 import { evaluateSendEligibility } from '../domain/eligibility';
+import { SYSTEM_JOB_LEASE_LOST } from '../domain/whatsapp-system-lane';
 
 export type OwnedWhatsAppRoute = { scope: WhatsAppScope; owner: 'meta' | 'botpress' | 'paused'; revision: number;
   senderId: string; conversationId: string; destination: string | null; windowExpiresAt: string | null };
@@ -151,6 +152,8 @@ export async function sendOnOwnedWhatsAppRoute(db: DbClient, input: SendOutbound
       AND idempotency_key=${input.idempotencyKey} AND (state IN ('leased','submitted','delivered') OR (physical_send_state='started' AND NOT ${confirmedRetry}) OR (state='failed_retryable' AND NOT ${confirmedRetry})) LIMIT 1`;
     if (legacy) return ownedRouteHold('LOGICAL_SEND_ALREADY_RESERVED');
     if(route.owner==='meta' && !await isPilotConversationAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:route.conversationId},current.senderId,'message')) return ownedRouteHold('PILOT_SCOPE_DENIED');
+    // A system job whose lease lapsed must not reach the provider: the new lease holder owns this key now.
+    if (input.leaseGuard && !await input.leaseGuard()) return ownedRouteHold(SYSTEM_JOB_LEASE_LOST);
     if(!await routes.markSending(route.scope,reservation.token)) return ownedRouteHold('SEND_INTENT_OWNER_CHANGED');
     disposition = 'uncertain';
     let failure:unknown;

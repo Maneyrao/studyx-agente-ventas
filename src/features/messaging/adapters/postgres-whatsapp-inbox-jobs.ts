@@ -69,7 +69,7 @@ export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs, WhatsAppSys
           ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${participant},true::boolean,${systemLeaseMs}::integer)`
           : this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_pilot_inbox_claim(${workerId}, ${leaseMs}::integer,
           ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${participant})`);
-    if (row?.job_type === 'system' && row.system_job) return toSystemJob(row.system_job, row);
+    if (row?.job_type === 'system' && row.system_job) return toSystemJob(row.system_job, row, this.db);
     return row ? { captureId: row.capture_id, scope: { workspaceId: row.workspace_id, wabaId: row.waba_id,
       phoneNumberId: row.phone_number_id }, expectedRevision: Number(row.revision), kind: row.kind,
       token: row.token, attempts: row.attempts, decisionId: row.decision_id } : null;
@@ -94,11 +94,13 @@ type SystemJobRow = { id: string; chat_key: string; contact_id: string; kind: Wh
   payload: unknown; expected_route: WhatsAppSystemJob['expectedRoute']; composed_after: string; quiet_policy: 'contact_hours' | 'none';
   window_expires_at: string | null; not_after: string | null; failure_count: number };
 function toSystemJob(job: SystemJobRow, claim: { workspace_id: string; waba_id: string; phone_number_id: string; revision: number | string;
-  token: string; attempts: number }): WhatsAppSystemJob {
+  token: string; attempts: number }, db: DbClient): WhatsAppSystemJob {
   return { systemJobId: job.id, scope: { workspaceId: claim.workspace_id, wabaId: claim.waba_id, phoneNumberId: claim.phone_number_id },
     kind: job.kind, token: claim.token, attempts: claim.attempts, expectedRevision: Number(claim.revision), chatKey: job.chat_key,
     contactId: job.contact_id, ledgerId: job.ledger_id, idempotencyKey: job.idempotency_key, payload: job.payload,
     expectedRoute: job.expected_route, composedAfter: new Date(job.composed_after), quietPolicy: job.quiet_policy,
     windowExpiresAt: job.window_expires_at ? new Date(job.window_expires_at) : null,
-    notAfter: job.not_after ? new Date(job.not_after) : null, failureCount: job.failure_count };
+    notAfter: job.not_after ? new Date(job.not_after) : null, failureCount: job.failure_count,
+    leaseOwned: async () => (await db<Array<{ owned: boolean }>>`SELECT studyx_private.whatsapp_system_lease_owned(
+      ${job.id}::uuid, ${claim.token}::uuid, ${claim.workspace_id}::uuid, ${claim.waba_id}, ${claim.phone_number_id}) AS owned`)[0]?.owned === true };
 }

@@ -34,7 +34,7 @@ systemJobHandlers.post_call = async (job) => {
   let boundary: string | null = null;
   const delivery = await createManagedOutboundSender(await loadSql(), undefined, undefined, false, undefined, true)({
     workspaceId: call.workspace_id!, contactId: call.contact_id, conversationId: call.conversation_id, text: p.content,
-    authorizedEgress: p.authorized_egress, idempotencyKey: job.idempotencyKey, preferredChannel: call.channel, purpose: 'conversational',
+    authorizedEgress: p.authorized_egress, idempotencyKey: job.idempotencyKey, preferredChannel: call.channel, purpose: 'conversational', leaseGuard: job.leaseOwned,
     // Financial and routing state can change between compose and send: the same check as the sweep, at the physical boundary.
     beforeSend: async () => { boundary = await postCallBoundaryReason(await store(), call, p.trace_id, p.narrative_schedule, p.narrative_payment); return boundary === null; },
   });

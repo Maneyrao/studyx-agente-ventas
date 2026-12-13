@@ -1,3 +1,4 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { APPOINTMENT_TEMPLATE_TEXT, appointmentReminderKey, appointmentTemplateConfig } from '../domain/call-appointments';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
@@ -34,7 +35,7 @@ export type AppointmentReminderLaneJob = {
   composedAfter: Date; notAfter: Date;
 };
 /** STUDYX_LANE_APPOINTMENT_REMINDER=true moves the send onto the per-chat system lane (Meta-owned routes only). */
-const laneEnabled = () => process.env.STUDYX_LANE_APPOINTMENT_REMINDER === 'true';
+const laneEnabled = () => laneOn('APPOINTMENT_REMINDER');
 
 export interface CallAppointmentReminderStore {
   expire(): Promise<void>;

@@ -1,3 +1,4 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import { fallbackPostSaleNarrative } from '@/shared/conversation/post-sale-instructions';
@@ -264,7 +265,8 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   const fetchImpl = deps.fetchImpl ?? fetch;
   await quarantinePilotEffectQueue(db,'post_sale');
   await supersedePostSalePredecessors(db, { paymentId });
-  if (laneEnabled()) await db`SELECT studyx_private.post_sale_lane_reclaim()`;
+  // Regardless of the writer flag: rows queued before the flag went off must still be reclaimed.
+  await db`SELECT studyx_private.post_sale_lane_reclaim()`;
   let dispatched = 0;
   for (const source of await sources(db, config, undefined, paymentId)) {
     if (deps.hasBudget && !deps.hasBudget()) break;
@@ -378,7 +380,9 @@ export function assemblePostSaleMessage(
 }
 export async function deliverNotification(id: string, input: { claim_token: string; botpress_conversation_id?: string; narrative?: z.infer<typeof NarrativeSchema>;
   /** Driven by the system job lane: a retry stays 'queued' (the lane owns it) instead of returning to 'pending'. */
-  lane?: boolean }, deps: Deps = {}) {
+  lane?: boolean;
+  /** The lane job's lease check, evaluated right before the provider call. */
+  leaseGuard?: () => Promise<boolean> }, deps: Deps = {}) {
   const config = deps.config ?? loadPostSaleConfig();
   if (!config.enabled) return { outcome: 'disabled' };
   const templateConfig = accessConfig(config);
@@ -437,7 +441,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
     result = await sender({ workspaceId: source.workspace_id, contactId: source.contact_id,
       conversationId: source.conversation_id, text, authorizedEgress: authorization,
       ...(source.claimed_owner && source.claimed_route_revision ? { expectedWhatsAppRoute: { owner: source.claimed_owner, revision: Number(source.claimed_route_revision) } } : {}),
-      idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional',
+      idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional', leaseGuard: input.leaseGuard,
       ...(deterministic && source.student_was_created ? { auditRedactions: [templateConfig.initialPassword] } : {}) });
   } catch {
     return { outcome: 'ambiguous' };
@@ -494,7 +498,7 @@ export async function releaseNotification(id: string, token: string, deps: Deps 
 }
 
 /** Read at enqueue time. Off (default) keeps the direct send exactly as it was. */
-const laneEnabled = () => process.env.STUDYX_LANE_POST_SALE === 'true';
+const laneEnabled = () => laneOn('POST_SALE');
 type LanePayload = { notification_id: string; claim_token: string };
 
 /**
@@ -550,7 +554,7 @@ export async function runPostSaleLaneJob(job: WhatsAppSystemJob, deps: Deps = {}
   if (!claimed) return notQueued('POST_SALE_LEDGER_NOT_QUEUED');
   let delivered: { outcome: string; reason?: string | null };
   try {
-    delivered = await deliverNotification(id, { claim_token: token, narrative: source.prepared_narrative ?? undefined, lane: true }, deps);
+    delivered = await deliverNotification(id, { claim_token: token, narrative: source.prepared_narrative ?? undefined, lane: true, leaseGuard: job.leaseOwned }, deps);
   } catch {
     // Nothing was sent (the send is preceded by the ambiguous marker): hand the row back to the lane for a retry.
     await db`UPDATE post_sale_notifications SET status='queued', lease_until=NULL

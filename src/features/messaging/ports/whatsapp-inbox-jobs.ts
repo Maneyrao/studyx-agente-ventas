@@ -17,6 +17,11 @@ export type WhatsAppSystemJob = {
   chatKey: string; contactId: string; ledgerId: string; idempotencyKey: string; payload: unknown;
   expectedRoute: { owner?: string; revision?: number } | null; composedAfter: Date; quietPolicy: 'contact_hours' | 'none';
   windowExpiresAt: Date | null; notAfter: Date | null; failureCount: number;
+  /**
+   * True while this worker still holds the job's lease. Handlers pass it to their sender as `leaseGuard` so a handler
+   * that outlived its lease never reaches the provider. Absent only for jobs built outside the adapter (unit tests).
+   */
+  leaseOwned?: () => Promise<boolean>;
 };
 export type WhatsAppSystemSettlement = {
   state: 'pending' | 'completed' | 'dead' | 'held'; reason: string;
