@@ -8,6 +8,8 @@ const EVERY_MINUTES = 5;
 export const BACKGROUND_RESERVE_MS = 15_000;
 /** Post-sale dispatch may compose a narrative and call Meta per notification, so it needs more room. */
 export const POST_SALE_DISPATCH_RESERVE_MS = 30_000;
+/** Each post-sale notification may compose a narrative and call Meta: none starts with less than this left. */
+export const POST_SALE_NOTIFICATION_RESERVE_MS = 20_000;
 const ENROLLMENT_MAX_DEADLINE_MS = 55_000;
 
 export interface BackgroundJobDeps {
@@ -19,15 +21,15 @@ export interface BackgroundJobDeps {
   /** Null when STRIPE_SANDBOX_SECRET_KEY is absent or not a test key. */
   sandboxReconciler?: (budget: { hasBudget: () => boolean }) => Promise<SandboxReconcileResult | null>;
   /** Null when post-sale is disabled. */
-  postSaleDispatch?: () => Promise<unknown>;
+  postSaleDispatch?: (budget: { hasBudget: () => boolean }) => Promise<unknown>;
 }
 
 // Held notifications (e.g. CONTACT_INBOUND_PENDING) and payments recovered by the reconciler
 // would otherwise wait for a webhook or a daily cron to be dispatched.
-async function defaultPostSaleDispatch() {
+async function defaultPostSaleDispatch({ hasBudget }: { hasBudget: () => boolean }) {
   if (process.env.POST_SALE_ENABLED !== 'true') return null;
   const { dispatchNotifications } = await import('@/features/fulfillment/post-sale/service');
-  return dispatchNotifications();
+  return dispatchNotifications(undefined, { hasBudget });
 }
 
 // Loaded lazily: the worker needs DATABASE_URL at import time.
@@ -94,7 +96,7 @@ export async function runBackgroundJobs(deps: BackgroundJobDeps = {}): Promise<R
     if (remaining() < POST_SALE_DISPATCH_RESERVE_MS) {
       logger.warn({ event: 'cron.call_appointments.background_skipped', job: 'post_sale_dispatch' });
     } else {
-      const dispatched = await (deps.postSaleDispatch ?? defaultPostSaleDispatch)();
+      const dispatched = await (deps.postSaleDispatch ?? defaultPostSaleDispatch)({ hasBudget: () => remaining() >= POST_SALE_NOTIFICATION_RESERVE_MS });
       if (dispatched) out.post_sale_dispatch = dispatched;
     }
   } catch (error) {

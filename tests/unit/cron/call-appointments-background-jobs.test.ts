@@ -44,6 +44,18 @@ describe('call-appointments background jobs', () => {
     warn.mockRestore(); error.mockRestore();
   });
 
+  it('gives post-sale dispatch a budget that requires 20 s before the route deadline', async () => {
+    let now = 0;
+    let budget: (() => boolean) | undefined;
+    const postSaleDispatch = vi.fn(async (b: { hasBudget: () => boolean }) => { budget = b.hasBudget; return null; });
+    await runBackgroundJobs({ now: onTheFive, clock: () => now, deadlineAt: 60_000, enrollment: async () => result, sandboxReconciler: async () => null, postSaleDispatch });
+    expect(budget!()).toBe(true);
+    now = 40_000;
+    expect(budget!()).toBe(true);
+    now = 40_001;
+    expect(budget!()).toBe(false);
+  });
+
   it('omits the result when enrollment is disabled', async () => {
     const enrollment = vi.fn(async () => ({ ...result, enabled: false }));
     expect(await runBackgroundJobs({ now: onTheFive, enrollment, sandboxReconciler: async () => null })).toEqual({});

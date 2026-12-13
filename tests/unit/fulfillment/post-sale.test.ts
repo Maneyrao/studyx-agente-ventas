@@ -118,6 +118,22 @@ describe('post-sale verified access message', () => {
       else process.env.BOTPRESS_MANAGED_EGRESS_BOT_ID = priorBotId;
     }
   });
+  it('stops dispatching without touching a notification once hasBudget is false', async () => {
+    const source = { id: 'n1', payment_id: 'p1', kind: 'access_ready', status: 'pending' };
+    const queries: string[] = [];
+    const db = vi.fn(async (strings: TemplateStringsArray) => {
+      const query = strings.join(' ').replace(/\s+/gu, ' ').trim();
+      queries.push(query);
+      return query.startsWith('SELECT n.*') ? [source, { ...source, id: 'n2' }] : [];
+    });
+    const hasBudget = vi.fn(() => false);
+    await expect(dispatchNotifications(undefined, {
+      db: db as unknown as Deps['db'], hasBudget,
+      config: { accessTemplate: postSaleAccessTestConfig, enabled: true, environment: 'test', paidAfter: new Date('2026-10-09T00:00:00Z') },
+    })).resolves.toEqual({ dispatched: 0 });
+    expect(hasBudget).toHaveBeenCalledOnce();
+    expect(queries.some((query) => query.includes("SET status = 'dispatched'"))).toBe(false);
+  });
   it('validates configuration before cancelling any pending payment notice', async () => {
     const db = vi.fn();
     const old = process.env.POST_SALE_CAMPUS_URL;

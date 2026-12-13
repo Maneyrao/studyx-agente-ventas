@@ -34,7 +34,9 @@ interface Source {
   known_offering_names: string[];
 }
 export interface PostSaleConfig { enabled: boolean; environment: 'test' | 'live'; paidAfter: Date; accessTemplate?: AccessTemplateConfig }
-export interface Deps { db?: postgres.Sql; config?: PostSaleConfig; sender?: ManagedOutboundSender; fetchImpl?: typeof fetch; generateNarrative?: typeof generatePostSaleNarrative }
+export interface Deps { db?: postgres.Sql; config?: PostSaleConfig; sender?: ManagedOutboundSender; fetchImpl?: typeof fetch; generateNarrative?: typeof generatePostSaleNarrative;
+  /** Checked before each notification; false stops the batch (the rest stays pending for the next run). */
+  hasBudget?: () => boolean }
 export function loadPostSaleConfig(): PostSaleConfig {
   const enabled = process.env.POST_SALE_ENABLED === 'true';
   const environment = process.env.PAYMENT_LINK_ENVIRONMENT;
@@ -260,6 +262,7 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   await supersedePostSalePredecessors(db, { paymentId });
   let dispatched = 0;
   for (const source of await sources(db, config, undefined, paymentId)) {
+    if (deps.hasBudget && !deps.hasBudget()) break;
     const route = await notificationRoute(db, source);
     if (route === 'hold' || route?.owner === 'paused' || (route?.owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true')) continue;
     const direct = route?.owner === 'meta';
