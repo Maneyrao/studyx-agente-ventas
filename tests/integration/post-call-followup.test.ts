@@ -1585,6 +1585,24 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       } finally { harness.restore(); }
     });
 
+    it('leaves a follow-up parked on the system job lane alone, and a lane failure schedules no sweep retry for it', async () => {
+      const fixture = await seedTerminalCall({ status: 'failed', analysis_status: 'pending', provider: 'retell' });
+      let calls = 0;
+      const compose = async () => { calls += 1; throw new Error('COMPOSER_UNAVAILABLE'); };
+      const harness = await setup(fixture, compose);
+      try {
+        expect((await firstAttempt(fixture.callId, compose)).failed).toBe(1);
+        expect(calls).toBe(1);
+        await sql`UPDATE call_sessions SET post_call_followup_next_at = now() - interval '1 second', post_call_followup_queued_at = now() WHERE id = ${fixture.callId}::uuid`;
+        expect((await harness.cron()).status).toBe(200);
+        expect(calls).toBe(1);
+        await sql`UPDATE call_sessions SET post_call_followup_next_at = NULL WHERE id = ${fixture.callId}::uuid`;
+        await store.recordLaneFailure({ call_id: fixture.callId, error_code: 'WHATSAPP_131000' });
+        const [row] = await sql`SELECT post_call_followup_next_at AS next_at, post_call_followup_attempts AS attempts FROM call_sessions WHERE id = ${fixture.callId}::uuid`;
+        expect(row).toMatchObject({ next_at: null, attempts: 2 });
+      } finally { harness.restore(); }
+    });
+
     const holdSender = (reason: string) => async () => ({ outcome: 'retryable' as const, channel: 'whatsapp' as const, providerMessageId: null, deliveryId: null, reason });
     const composeOk = (callId: string) => () => composeFollowup({
       brief: { schema_version: 1, scenario: 'call_failed' } as never,

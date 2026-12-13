@@ -885,8 +885,10 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       UPDATE call_sessions
       SET post_call_followup_attempts = post_call_followup_attempts + 1,
           post_call_followup_last_error = ${input.error_code},
-          post_call_followup_next_at = CASE post_call_followup_attempts WHEN 0 THEN now() + interval '3 minutes'
-            WHEN 1 THEN now() + interval '10 minutes' ELSE NULL END
+          -- A parked row stays with the lane: scheduling a sweep retry here would let another consumer pick it up.
+          post_call_followup_next_at = CASE WHEN post_call_followup_queued_at IS NOT NULL THEN post_call_followup_next_at
+            ELSE CASE post_call_followup_attempts WHEN 0 THEN now() + interval '3 minutes'
+              WHEN 1 THEN now() + interval '10 minutes' ELSE NULL END END
       WHERE id = ${input.call_id}::uuid AND pilot_quarantined_at IS NULL`;
   }
 

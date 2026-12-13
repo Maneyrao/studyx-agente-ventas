@@ -35,6 +35,8 @@ export async function GET(request: Request) {
             AND cs.post_call_followup_next_at <= now() AND cs.completed_at > now() - interval '24 hours'))
         AND NOT EXISTS (SELECT 1 FROM channel_events ce WHERE ce.event_kind = 'system_call_result'
           AND ce.external_event_id = 'system:call_result:' || cs.id::text)
+        -- Parked on the WhatsApp system job lane: its settler owns the row until it releases it.
+        AND cs.post_call_followup_queued_at IS NULL
       ORDER BY cs.retell_recovered_at DESC NULLS LAST LIMIT 3
     `;
     for (const call of pending) {
