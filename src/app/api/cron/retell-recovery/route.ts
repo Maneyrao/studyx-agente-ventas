@@ -24,12 +24,14 @@ export async function GET(request: Request) {
     const pending = await sql`
       SELECT cs.id FROM call_sessions cs JOIN workspaces w ON w.id = cs.workspace_id
       WHERE w.slug = ${workspaceSlug} AND w.status = 'active' AND cs.pilot_quarantined_at IS NULL
-        AND cs.retell_recovered_at IS NOT NULL AND cs.completed_at > now() - interval '15 minutes'
-        AND (cs.analysis_status = 'completed' OR cs.status IN ('failed','no_answer','timed_out')
-          OR cs.completed_at < now() - interval '120 seconds')
+        AND ((cs.post_call_followup_attempts < 3 AND cs.retell_recovered_at IS NOT NULL AND cs.completed_at > now() - interval '15 minutes'
+          AND (cs.analysis_status = 'completed' OR cs.status IN ('failed','no_answer','timed_out')
+            OR cs.completed_at < now() - interval '120 seconds'))
+          -- Short retry of a failed follow-up (attempts 1..2, then it stops).
+          OR (cs.post_call_followup_attempts BETWEEN 1 AND 2 AND cs.post_call_followup_next_at <= now()))
         AND NOT EXISTS (SELECT 1 FROM channel_events ce WHERE ce.event_kind = 'system_call_result'
           AND ce.external_event_id = 'system:call_result:' || cs.id::text)
-      ORDER BY cs.retell_recovered_at DESC LIMIT 3
+      ORDER BY cs.retell_recovered_at DESC NULLS LAST LIMIT 3
     `;
     for (const call of pending) {
       await runPostCallFollowup({ trace_id: randomUUID(), call_id: call.id, grace_seconds: 0 }, {

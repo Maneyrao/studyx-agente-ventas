@@ -117,4 +117,14 @@ export interface PostCallFollowupStore {
     readonly trace_id: string;
     readonly followup?: PostCallFollowupBriefV1;
   }): Promise<void>;
+
+  /**
+   * Record a failed follow-up attempt and schedule the short retry: attempt 1
+   * retries after 3 minutes, attempt 2 after 10, the third is terminal.
+   * Optional so narrow test doubles keep their surface.
+   */
+  recordFollowupFailure?(input: {
+    readonly call_id: string;
+    readonly error_code: string;
+  }): Promise<{ readonly attempts: number }>;
 }

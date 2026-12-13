@@ -825,6 +825,25 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     `;
   }
 
+  async recordFollowupFailure(input: {
+    call_id: string;
+    error_code: string;
+  }): Promise<{ attempts: number }> {
+    const [row] = await this.db<Array<{ attempts: number }>>`
+      UPDATE call_sessions
+      SET post_call_followup_attempts = post_call_followup_attempts + 1,
+          post_call_followup_last_error = ${input.error_code},
+          post_call_followup_next_at = CASE post_call_followup_attempts
+            WHEN 0 THEN now() + interval '3 minutes'
+            WHEN 1 THEN now() + interval '10 minutes'
+            ELSE NULL
+          END
+      WHERE id = ${input.call_id}::uuid
+      RETURNING post_call_followup_attempts AS attempts
+    `;
+    return { attempts: row?.attempts ?? 0 };
+  }
+
   async markFollowupCompleted(input: {
     call_id: string;
     contact_id: string;
