@@ -85,6 +85,29 @@ run('sandbox payment reconciler', () => {
     expect(await status(f.paymentId)).toBe('reserved');
   });
 
+  it('does not let email mismatches consume the recovery limit', async () => {
+    const mismatched = await reservedPayment('registered@example.org');
+    const good = await reservedPayment();
+    await age(mismatched.paymentId, 30);
+    await age(good.paymentId, 30);
+    const bad = fakeStripe(mismatched.paymentId, 'someone-else@example.org');
+    const ok = fakeStripe(good.paymentId);
+    const api = { ...ok.api, events: { list: async () => ({ data: [bad.event, ok.event], has_more: false }), retrieve: async () => ok.event } } as unknown as Stripe;
+    vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
+    const result = await reconcileSandboxPayments({ db: db!, stripe: api, batchSize: 1 });
+    expect(result).toMatchObject({ email_mismatch: 1, recovered: 1 });
+    expect(await status(good.paymentId)).toBe('paid');
+  });
+
+  it('stops before the next recovery when the time budget is gone', async () => {
+    const f = await reservedPayment();
+    await age(f.paymentId, 30);
+    const { api } = fakeStripe(f.paymentId);
+    const result = await reconcileSandboxPayments({ db: db!, stripe: api, hasBudget: () => false });
+    expect(result).toMatchObject({ recovered: 0 });
+    expect(await status(f.paymentId)).toBe('reserved');
+  });
+
   it('counts a failed verification and keeps going', async () => {
     const f = await reservedPayment();
     await age(f.paymentId, 30);

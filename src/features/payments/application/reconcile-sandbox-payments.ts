@@ -90,8 +90,11 @@ export async function reconcileSandboxPayments(deps: SandboxReconcilerDeps): Pro
     startingAfter = events.data[events.data.length - 1].id;
   }
 
+  // Only real recovery attempts spend the batch limit; a persistent identity mismatch (retried every
+  // sweep for days) must not starve payments that can be recovered.
+  let attempted = 0;
   for (const [paymentId, event] of found) {
-    if (result.matched >= (deps.batchSize ?? BATCH_SIZE)) break;
+    if (attempted >= (deps.batchSize ?? BATCH_SIZE)) break;
     if (deps.hasBudget && !deps.hasBudget()) break;
     result.matched += 1;
     const payment = byPayment.get(paymentId)!;
@@ -103,6 +106,7 @@ export async function reconcileSandboxPayments(deps: SandboxReconcilerDeps): Pro
       logger.warn({ event: 'payments.sandbox_reconciler.email_mismatch', payment_id: paymentId, event_id: event.id });
       continue;
     }
+    attempted += 1;
     try {
       const recovered = await recoverSandboxCheckout(
         { db: deps.db, stripe: deps.stripe },
