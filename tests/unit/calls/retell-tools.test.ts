@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
+import { CallEventSchema, type CallEvent } from '@/lib/contracts/call-event';
 import type { RawBusinessContext, RawCatalogIndex } from '@/features/orchestration/domain/business-context';
 import type { CallStore } from '@/features/calls/ports/call-store';
 import type { RetellToolCallCorrelationStore } from '@/features/calls/ports/retell-call-correlation-store';
@@ -721,14 +722,19 @@ describe('Retell P0 tool boundary', () => {
     }));
   });
 
-  it.each([{ resultado: 'venta_confirmada' }, { pago_confirmado: true }, { plan_code: 'one_time' },
-    { pidio_no_contactar: false }, { enviar_resumen_whatsapp: true }])('keeps incomplete commercial reports blocked %j', async extra => {
+  it('accepts a result with only some extended fields and emits a contract-valid event without nulls', async () => {
     const deps = dependencies();
     const res = await invoke('registrar_resultado', envelope('registrar_resultado', {
-      resultado: 'buzon_de_voz', resumen: 'Sin conversación.', compromiso_pendiente: 'Sin compromiso', ...extra,
+      resultado: 'no_interesado', resumen: 'Dijo que no.', pago_confirmado: false, pidio_humano: true,
     }), deps);
-    expect(res.body).toMatchObject({ ok: false, error: { code: 'INVALID_TOOL_REQUEST' } });
-    expect(deps.calls.appendEvent).not.toHaveBeenCalled();
+    expect(res.body).toEqual({ ok: true, recorded: true });
+    const event = (deps.calls.appendEvent.mock.calls as unknown as Array<[CallEvent]>)[0]![0];
+    const analysis = (event.payload as { analysis: Record<string, unknown> }).analysis;
+    expect(analysis).toMatchObject({ pago_confirmado: false, pidio_humano: true });
+    expect(analysis).not.toHaveProperty('link_pago_enviado');
+    expect(analysis).not.toHaveProperty('objecion_principal');
+    expect(Object.values(analysis)).not.toContain(undefined);
+    expect(CallEventSchema.safeParse(event).success).toBe(true);
   });
 
   it('maps nulo to canonical null and records the shared analyzed event without direct effects', async () => {

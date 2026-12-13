@@ -406,7 +406,7 @@ describe('bounded Retell post-call analysis', () => {
     }
   });
 
-  it('rejects a partially extended registrar_resultado payload', async () => {
+  it('accepts a partially extended registrar_resultado payload', async () => {
     const deps = toolDependencies();
     const response = await handleRetellToolRequest(signedRequest({
       name: 'registrar_resultado',
@@ -420,10 +420,10 @@ describe('bounded Retell post-call analysis', () => {
         email_capturado: 'lead@example.test',
       },
     }), 'registrar_resultado', deps);
-    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'INVALID_TOOL_REQUEST' } });
+    expect(await response.json()).toEqual({ ok: true, recorded: true });
   });
 
-  it('rejects call_summary-only registrar_resultado as a partial extended analysis', async () => {
+  it('accepts call_summary-only registrar_resultado as a partial extended analysis', async () => {
     const deps = toolDependencies();
     const response = await handleRetellToolRequest(signedRequest({
       name: 'registrar_resultado',
@@ -436,7 +436,7 @@ describe('bounded Retell post-call analysis', () => {
         call_summary: 'Resumen externo.',
       },
     }), 'registrar_resultado', deps);
-    expect(await response.json()).toMatchObject({ ok: false, error: { code: 'INVALID_TOOL_REQUEST' } });
+    expect(await response.json()).toEqual({ ok: true, recorded: true });
   });
 
   it('gives webhook authority over the shared legacy analyzed identity without lexical ordering', () => {

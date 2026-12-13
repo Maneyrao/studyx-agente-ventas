@@ -308,19 +308,7 @@ const ToolArgsSchemas = {
     curso_seleccionado: CourseTextSchema.optional(),
     plan_code: z.string().trim().min(1).max(64).optional(),
     cursos_promocionales: PromotionalCoursesSchema.optional(),
-  }).strict().refine((value) => value.resumen !== undefined || value.call_summary !== undefined)
-    .superRefine((value, context) => {
-      const hasExtendedField = hasRetellExtendedResultFields(value);
-      if (!hasExtendedField || isPartialCallResult(value)) return;
-      for (const key of [
-        'objecion_principal', 'nivel_interes', 'link_pago_enviado', 'pago_confirmado',
-        'pidio_humano', 'pidio_no_contactar', 'pregunto_si_es_ia',
-      ] as const) {
-        if (!(key in value) || value[key] === null) {
-          context.addIssue({ code: 'custom', message: `COMPLETE_ANALYSIS_FIELD_REQUIRED:${key}`, path: [key] });
-        }
-      }
-    }),
+  }).strict().refine((value) => value.resumen !== undefined || value.call_summary !== undefined),
   enviar_link_pago: z.union([
     z.object({
       curso: CourseTextSchema,
