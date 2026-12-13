@@ -1,5 +1,6 @@
 -- A follow-up handed to the per-chat WhatsApp system lane (STUDYX_LANE_CHAT_FOLLOWUP) is 'queued':
 -- composed and authorized by the cron, owned by the lane until its settler reports the final word.
+BEGIN;
 ALTER TABLE public.agent_a_chat_followups DROP CONSTRAINT agent_a_chat_followups_state_check;
 ALTER TABLE public.agent_a_chat_followups ADD CONSTRAINT agent_a_chat_followups_state_check
   CHECK (state IN ('offered','scheduled','queued','sent','cancelled','expired','blocked'));
@@ -22,3 +23,4 @@ CREATE TRIGGER close_chat_followup_lane_job AFTER UPDATE ON public.agent_a_chat_
   FOR EACH ROW WHEN (OLD.state = 'queued' AND (NEW.state IN ('cancelled','expired','blocked')
     OR (NEW.pilot_quarantined_at IS NOT NULL AND OLD.pilot_quarantined_at IS NULL)))
   EXECUTE FUNCTION studyx_private.close_chat_followup_lane_job();
+COMMIT;

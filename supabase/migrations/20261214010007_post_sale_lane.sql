@@ -1,5 +1,6 @@
 -- A post-sale notification handed to the WhatsApp system job lane is parked as 'queued': dispatchNotifications
 -- and the narrative lease reclaim only look at pending/dispatched/processing, so a queued row is never claimed twice.
+BEGIN;
 ALTER TABLE public.post_sale_notifications DROP CONSTRAINT post_sale_notifications_status_check;
 ALTER TABLE public.post_sale_notifications ADD CONSTRAINT post_sale_notifications_status_check
   CHECK (status IN ('pending', 'dispatched', 'processing', 'queued', 'sent', 'ambiguous', 'dead_letter', 'cancelled'));
@@ -13,7 +14,7 @@ BEGIN
    last_reason_code=CASE WHEN NEW.pilot_quarantined_at IS NOT NULL AND OLD.pilot_quarantined_at IS NULL
      THEN 'PILOT_SCOPE_DENIED' ELSE 'POST_SALE_LEDGER_NOT_QUEUED' END,
    settled_at=clock_timestamp(), lease_until=NULL, token=NULL
-  WHERE s.kind='post_sale' AND s.ledger_id=NEW.id AND s.state IN ('pending','leased','held');
+  WHERE s.kind='post_sale' AND s.ledger_id=NEW.id AND s.state IN ('pending','held');
  RETURN NEW;
 END $$;
 CREATE TRIGGER post_sale_lane_retire BEFORE UPDATE OF status, pilot_quarantined_at ON public.post_sale_notifications
@@ -37,3 +38,4 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION studyx_private.post_sale_lane_reclaim() FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION studyx_private.post_sale_lane_reclaim() TO orchestrator_role,service_role;
+COMMIT;

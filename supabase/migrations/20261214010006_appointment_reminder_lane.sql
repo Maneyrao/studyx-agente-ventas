@@ -1,5 +1,15 @@
 -- A call appointment reminder handed to the per-chat WhatsApp system lane (STUDYX_LANE_APPOINTMENT_REMINDER) is 'queued':
 -- composed and authorized by the cron, owned by the lane until its settler reports the final word.
+BEGIN;
+-- A queued reminder still counts as a planned appointment for the silence offers.
+DO $$
+DECLARE def text := pg_get_viewdef('public.agent_a_silence_due'::regclass); patched text;
+BEGIN
+ patched := replace(def, 'r.appointment_state = ''planned''::text', 'r.appointment_state = ANY (ARRAY[''planned''::text, ''queued''::text])');
+ IF patched = def THEN RAISE EXCEPTION 'SILENCE_DUE_VIEW_PATTERN_MISSING'; END IF;
+ EXECUTE 'CREATE OR REPLACE VIEW public.agent_a_silence_due WITH (security_invoker=true) AS ' || rtrim(patched, ';');
+END $$;
+
 ALTER TABLE public.retell_followup_requests DROP CONSTRAINT retell_followup_requests_appointment_state_check;
 ALTER TABLE public.retell_followup_requests ADD CONSTRAINT retell_followup_requests_appointment_state_check
   CHECK (appointment_state IN ('legacy','planned','queued','reminded','reserved','expired','blocked','cancelled'));
@@ -25,12 +35,4 @@ CREATE TRIGGER close_appointment_reminder_lane_job AFTER UPDATE ON public.retell
     OR NEW.appointment_revision <> OLD.appointment_revision
     OR (NEW.pilot_quarantined_at IS NOT NULL AND OLD.pilot_quarantined_at IS NULL)))
   EXECUTE FUNCTION studyx_private.close_appointment_reminder_lane_job();
-
--- A queued reminder still counts as a planned appointment for the silence offers.
-DO $$
-DECLARE def text := pg_get_viewdef('public.agent_a_silence_due'::regclass); patched text;
-BEGIN
- patched := replace(def, 'r.appointment_state = ''planned''::text', 'r.appointment_state = ANY (ARRAY[''planned''::text, ''queued''::text])');
- IF patched = def THEN RAISE EXCEPTION 'SILENCE_DUE_VIEW_PATTERN_MISSING'; END IF;
- EXECUTE 'CREATE OR REPLACE VIEW public.agent_a_silence_due WITH (security_invoker=true) AS ' || rtrim(patched, ';');
-END $$;
+COMMIT;

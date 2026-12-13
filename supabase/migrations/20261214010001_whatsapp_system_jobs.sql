@@ -272,7 +272,7 @@ CREATE FUNCTION studyx_private.whatsapp_system_job_stats(w uuid, a text, p text)
 -- oldest_pending_age_seconds ignores jobs deferred to the future (quiet hours): they are waiting by design, not stale.
 RETURNS TABLE(pending integer, held integer, dead integer, oldest_pending_age_seconds integer)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public AS $$
- SELECT count(*) FILTER (WHERE s.state IN ('pending','leased'))::integer, count(*) FILTER (WHERE s.state='held')::integer,
+ SELECT count(*) FILTER (WHERE s.state IN ('pending','leased'))::integer, count(*) FILTER (WHERE s.state='held' AND s.settled_at > clock_timestamp() - interval '15 minutes')::integer,
   count(*) FILTER (WHERE s.state='dead')::integer,
   ceil(extract(epoch FROM clock_timestamp()-min(s.enqueued_at) FILTER (WHERE s.state IN ('pending','leased') AND s.next_attempt_at<=clock_timestamp())))::integer
  FROM studyx_private.whatsapp_system_jobs s WHERE s.workspace_id=w AND s.waba_id=a AND s.phone_number_id=p
