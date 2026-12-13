@@ -27,7 +27,7 @@ export type DirectWhatsAppDeps = {
 };
 type Part = { conversation_id:string; destination: string; content: string; metadata: Record<string, unknown>; contact_id: string; window_open: boolean; fresh: boolean; opt_out_ack: boolean; inbound_content: string };
 type Attempt = { outbound_id: string; trace_id: string; attempt: number; provider_message_id: string | null; accepted_at: Date | null;
-  delivered_at: Date | null; read_at: Date | null; failed_at: Date | null; route_token: string; error_code: string | null };
+  sent_at: Date | null; delivered_at: Date | null; read_at: Date | null; failed_at: Date | null; route_token: string; error_code: string | null };
 
 /** Persisted part identity is authoritative. Input text never grants authorization. */
 async function loadPart(db: DbClient, i: DirectWhatsAppInput, part: AuthorizedWhatsAppPart): Promise<Part | null> {
@@ -244,12 +244,28 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
   return results;
 }
 
+/** A signed callback can recover the provider id when its original HTTP response was lost. */
+async function recoverUnacknowledgedWhatsAppSends(scope: WhatsAppScope, deps: DirectWhatsAppDeps, captureId?: string) {
+  const db = deps.db ?? sql;
+  const rows = await db<{outbound_id: string; attempt: number; trace_id: string; provider_message_id: string; managed: boolean}[]>`
+    SELECT * FROM studyx_private.whatsapp_recover_receipt_acceptance(
+      ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${captureId ?? null}::uuid)`;
+  for (const row of rows) {
+    if (!row.managed) await (deps.recordReport ?? recordDeliveryReport)({
+      outbound_id: row.outbound_id, trace_id: row.trace_id, delivery_attempt: row.attempt,
+      status: 'submitted_to_botpress', botpress_message_id: row.provider_message_id, replayed: true, error_code: null,
+    });
+  }
+  return rows;
+}
+
 /** Inbox retains unmatched early receipts. Join only exact signed scope + wamid + recipient. */
 export async function reconcileDirectWhatsAppReceipt(scope: WhatsAppScope, captureId: string, deps: DirectWhatsAppDeps = {}) {
   return reconcileDirectWhatsAppReceipts(scope, deps, captureId);
 }
 export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps: DirectWhatsAppDeps = {}, captureId?: string, currentAttempt?: {outboundId:string;attempt:number}) {
   const db = deps.db ?? sql;
+  if (captureId || !currentAttempt) await recoverUnacknowledgedWhatsAppSends(scope, deps, captureId);
   // Send-path reconciliation is one exact attempt. An explicit history sweep
   // without a capture/attempt processes at most 100 recent accepted attempts.
   const rows = await db<Attempt[]>`WITH candidates AS (
@@ -282,6 +298,9 @@ export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps
     const [canonical] = await db`SELECT state FROM outbound_deliveries WHERE message_id=${row.outbound_id}::uuid`;
     if (at && canonical && !['delivered','cancelled','dead_letter'].includes(String(canonical.state))) await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: row.outbound_id, trace_id: row.trace_id, delivery_attempt: row.attempt,
       status: 'delivered', botpress_message_id: row.provider_message_id, replayed: false, error_code: null, delivered_at: new Date(at).toISOString() });
+    if (row.provider_message_id && (row.sent_at || at || row.failed_at)) {
+      await (deps.routes ?? new PostgresWhatsAppRouteStore(db)).release(scope, row.route_token, 'confirmed');
+    }
     const applied=row.read_at?'read':row.delivered_at?'delivered':row.failed_at?'failed':null;
     if(applied)await db`UPDATE studyx_private.whatsapp_direct_attempts SET receipt_applied_status=${applied}
       WHERE outbound_id=${row.outbound_id}::uuid AND attempt=${row.attempt} AND provider_message_id=${row.provider_message_id}
@@ -294,6 +313,10 @@ export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps
 export async function recoverAcceptedWhatsAppEvidence(scope: WhatsAppScope,deps: DirectWhatsAppDeps={},limit=50):Promise<{reconciled:number}> {
   const db=deps.db??sql;
   const bound=Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:50));
+  const unacknowledged = await recoverUnacknowledgedWhatsAppSends(scope, deps);
+  for (const row of unacknowledged) {
+    await reconcileDirectWhatsAppReceipts(scope, {...deps, db}, undefined, {outboundId: row.outbound_id, attempt: row.attempt});
+  }
   // Canonical acceptance may commit before the asynchronous attempt projection.
   await db`INSERT INTO studyx_private.whatsapp_direct_attempts(outbound_id,attempt,trace_id,workspace_id,waba_id,phone_number_id,
     revision,route_token,destination,provider_message_id,accepted_at,started_at)
@@ -329,7 +352,7 @@ export async function recoverAcceptedWhatsAppEvidence(scope: WhatsAppScope,deps:
     await reconcileDirectWhatsAppReceipts(scope,{...deps,db},undefined,{outboundId:row.outbound_id,attempt:row.attempt});
     await (deps.routes??new PostgresWhatsAppRouteStore(db)).release(scope,row.route_token,'confirmed');
   }
-  return {reconciled:attempts.length};
+  return {reconciled:new Set([...unacknowledged,...attempts].map(row=>row.outbound_id)).size};
 }
 
 export { startWhatsAppTyping } from './whatsapp-cloud.channel';

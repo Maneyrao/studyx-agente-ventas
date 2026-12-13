@@ -92,6 +92,9 @@ export async function isWhatsAppNumberBusyForOtherContact(db: DbClient, scope: W
     SELECT 1 FROM studyx_private.whatsapp_routes r CROSS JOIN own_effect proof
     WHERE r.workspace_id=${scope.workspaceId}::uuid AND r.waba_id=${scope.wabaId} AND r.phone_number_id=${scope.phoneNumberId}
       AND r.owner=${owner} AND r.revision=${revision} AND r.reservation_uncertain=false
+      AND NOT EXISTS (SELECT 1 FROM studyx_private.whatsapp_send_intents pending
+        WHERE pending.workspace_id=r.workspace_id AND pending.waba_id=r.waba_id AND pending.phone_number_id=r.phone_number_id
+          AND pending.contact_id=${contactId}::uuid AND pending.phase='uncertain')
       AND (${effect?.kind ?? null}::text IS NULL OR proof.unsent)
       AND ((r.reservation_token IS NULL AND proof.unsent) OR EXISTS (
         SELECT 1 FROM studyx_private.whatsapp_send_intents intent

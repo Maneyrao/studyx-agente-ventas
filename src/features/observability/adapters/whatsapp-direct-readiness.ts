@@ -13,6 +13,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
  try {
   const query=db<{schema_ready:boolean;role_ready:boolean;application_role:boolean}[]>`
     WITH functions(signature) AS (VALUES
+      ('studyx_private.whatsapp_recover_receipt_acceptance(uuid,text,text,uuid)'),
       ('studyx_private.whatsapp_capture_ingestible(uuid,uuid,text,text)'),
       ('studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)'),
       ('studyx_private.whatsapp_reopen_batch_jobs(uuid)'),
@@ -58,6 +59,14 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
    owner=route?.owner??null;revision=route?Number(route.revision):null;
    const expected=env.STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION;
    add('direct_route',owner==='meta'&&(!expected||Number(expected)===revision),'DIRECT_ROUTE_OWNER_OR_REVISION_MISMATCH');
+   let uncertainSends: number | null = null;
+   try {
+     const [row] = await bounded(db<{count:number}[]>`SELECT studyx_private.whatsapp_uncertain_send_count(
+       ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId}) AS count`);
+     uncertainSends = row.count;
+   } catch { /* Diagnostic only. Keep the channel serving other contacts. */ }
+   checks.push({name:'uncertain_contact_sends',required:false,ready:uncertainSends===0,configured:uncertainSends!==null,
+     reason:uncertainSends===0?null:uncertainSends===null?'UNCERTAIN_SEND_COUNT_UNKNOWN':'WHATSAPP_SEND_AWAITING_EVIDENCE'});
    // Claimed turns whose lease expired over 2 min ago: a live job re-claims within seconds, so nobody will finish these.
    // Reported only (not required); its own failure never flips readiness.
    try{
