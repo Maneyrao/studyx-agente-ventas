@@ -14,8 +14,7 @@ const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
 afterAll(async () => { await db?.end(); await sql.end(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-async function lead(count = 0, invitation?: string) {
-  const id = randomUUID();
+async function lead(count = 0, invitation?: string, id: string = randomUUID()) {
   const scope = { workspaceSlug: 'studyx', phoneId: 'account-' + id };
   const envelope: InboundEnvelope = { schema_version: 1, source: 'botpress', channel: 'whatsapp',
     integration_id: 'test-' + id, external_message_id: id, external_conversation_id: id,
@@ -58,6 +57,12 @@ run('Invitation after silence', () => {
     expect(compose).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
     expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
+  });
+  it('applies quiet hours by the contact phone, not by a Botpress conversation id that looks like +1', async () => {
+    const { compose, execute, send } = await lead(0, undefined, '1' + randomUUID().slice(1));
+    expect((await execute()).sent).toBe(1);
+    expect(compose).toHaveBeenCalled();
+    expect(send).toHaveBeenCalledTimes(1);
   });
   it('skips the offer for an Argentine contact at 03:23 local without composing or sending', async () => {
     const { compose, scope, send, cid } = await lead();

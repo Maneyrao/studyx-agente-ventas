@@ -10,7 +10,7 @@ import { logger } from '@/lib/observability/structured-log';
 export type SilenceTopic = { course: string | null; previouslyOffered: boolean; previousInvitation?: string; rewrite?: boolean };
 type Offer = {
   decision_id: string; source_delivery_id: string; lease_token: string; workspace_id: string;
-  conversation_id: string; contact_id: string; destination: string; call_offer_count: number;
+  conversation_id: string; contact_id: string; destination: string; contact_phone: string | null; call_offer_count: number;
   route_snapshot: { owner: 'legacy' } | { owner: 'meta' | 'botpress'; revision: number };
   course: string | null; body: string | null; prior_parts: string[];
 };
@@ -49,6 +49,7 @@ export async function claimSilenceOffers(db: DbClient, scope: Scope) {
       RETURNING *
     )
     SELECT claimed.*,due.destination,due.course,due.call_offer_count,
+      (SELECT c.phone FROM contacts c WHERE c.id=claimed.contact_id) AS contact_phone,
       ARRAY(
         SELECT m.content FROM messages m
         JOIN outbound_deliveries d ON d.message_id=m.id AND d.state IN ('submitted','delivered')
@@ -152,7 +153,8 @@ export async function sendSilenceOffers(db: DbClient, scope: Scope, deps: {
     // The view only offers a 15-30 minute window, so an offer cannot wait for 09:00: skip it.
     // The lease is left to expire; nothing is reserved or marked stopped.
     if (!quietHoursDecisionV1({
-      phoneE164: '+' + row.destination, workspaceTimezone: workspace?.timezone ?? 'America/Argentina/Buenos_Aires',
+      // The destination is a Botpress conversation id on inherited threads, never a phone there.
+      phoneE164: row.contact_phone, workspaceTimezone: workspace?.timezone ?? 'America/Argentina/Buenos_Aires',
       now: (deps.now ?? (() => new Date()))(),
     }).allowed) { counts.deferred++; return; }
     try {
