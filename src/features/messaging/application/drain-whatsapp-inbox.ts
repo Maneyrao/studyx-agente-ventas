@@ -3,15 +3,20 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { metric } from '@vercel/functions';
 import { logger } from '@/lib/observability/structured-log';
+import type { SystemJobSettler } from './run-whatsapp-system-job';
 import { isWhatsAppSystemJob, type WhatsAppInboxJobs, type WhatsAppInboxProcessors, type WhatsAppSystemJob,
-  type WhatsAppSystemLane, type WhatsAppSystemProcessors } from '../ports/whatsapp-inbox-jobs';
+  type WhatsAppSystemJobKind, type WhatsAppSystemLane, type WhatsAppSystemProcessors, type WhatsAppSystemSettlement } from '../ports/whatsapp-inbox-jobs';
 
 /** A turn needs model + send time after waking; past this point the sweep owns the job. */
 export const WHATSAPP_DRAIN_MIN_PROCESSING_MS = 25_000;
 const MAX_ITERATIONS = 100;
+/** A system job holds its chat's turns while leased, so its lease is short: the rest of this invocation plus a margin, at most 60 s. */
+const SYSTEM_LEASE_MARGIN_MS = 10_000;
+const SYSTEM_LEASE_MAX_MS = 60_000;
+const SETTLER_ATTEMPTS = 3;
 
 type Options = { limit?: number; deadlineMs?: number; workerId?: string; enabled?: boolean;
-  jobs?: WhatsAppInboxJobs & Partial<WhatsAppSystemLane>; now?: () => number; sleep?: (ms: number) => Promise<void> } & Partial<WhatsAppInboxProcessors> & Partial<WhatsAppSystemProcessors>;
+  jobs?: WhatsAppInboxJobs & Partial<WhatsAppSystemLane>; settlers?: Partial<Record<WhatsAppSystemJobKind, SystemJobSettler>>; now?: () => number; sleep?: (ms: number) => Promise<void> } & Partial<WhatsAppInboxProcessors> & Partial<WhatsAppSystemProcessors>;
 export async function drainWhatsAppInbox(options: Options = {}) {
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => delay(ms));
@@ -30,7 +35,8 @@ export async function drainWhatsAppInbox(options: Options = {}) {
     let recheckedDue = false;
     for (let iteration = 0; iteration < MAX_ITERATIONS && worked < limit && now() < deadline; iteration++) {
       // Lease exceeds the function's bounded lifetime. A killed invocation can be reclaimed.
-      const job = await (jobs.claimWork ? jobs.claimWork(workerId, 120_000) : jobs.claim(workerId, 120_000));
+      const systemLeaseMs = Math.min(SYSTEM_LEASE_MAX_MS, Math.max(1_000, deadline - now() + SYSTEM_LEASE_MARGIN_MS));
+      const job = await (jobs.claimWork ? jobs.claimWork(workerId, 120_000, systemLeaseMs) : jobs.claim(workerId, 120_000));
       if (!job) {
         // Nothing claimable now. Without this wait a lone message whose batch window closes in
         // a few seconds would stay pending until another webhook or the sweep arrived.
@@ -53,7 +59,7 @@ export async function drainWhatsAppInbox(options: Options = {}) {
       recheckedDue = false;
       counts.claimed++;
       if (isWhatsAppSystemJob(job)) {
-        const outcome = await drainSystemJob(job, jobs as WhatsAppSystemLane, options.processSystem, deadline);
+        const outcome = await drainSystemJob(job, jobs as WhatsAppSystemLane, options, deadline, sleep);
         if (outcome.worked) worked++;
         if (outcome.failed) counts.failed++;
         if (!outcome.changed) counts.stale++; else if (outcome.completed) counts.completed++;
@@ -94,21 +100,41 @@ export async function drainWhatsAppInbox(options: Options = {}) {
   }
 }
 
-/** A system job never reaches a turn processor: it settles through its own registry, and a thrown error retries it. */
-async function drainSystemJob(job: WhatsAppSystemJob, jobs: WhatsAppSystemLane,
-  processSystem: WhatsAppSystemProcessors['processSystem'] | undefined, deadlineAt: number) {
+/**
+ * A system job never reaches a turn processor: it settles through its own registry. The job is settled first and the
+ * writer's ledger is told only if this worker still held the lease, so a stale worker never writes the ledger.
+ * A thrown handler error retries the job; on its last allowed attempt the job dies and the ledger is told.
+ */
+async function drainSystemJob(job: WhatsAppSystemJob, jobs: WhatsAppSystemLane, options: Options, deadlineAt: number,
+  sleep: (ms: number) => Promise<void>) {
+  const run = await import('./run-whatsapp-system-job');
+  let settlement: WhatsAppSystemSettlement;
+  let failed = false;
   try {
-    const run = processSystem ?? (await import('./run-whatsapp-system-job')).processSystem;
-    const settlement = await run({ ...job, deadlineAt });
-    const changed = await jobs.settleSystem(job, settlement);
-    logger.info({ event: 'whatsapp.system_job.settled', system_job_id: job.systemJobId, kind: job.kind, state: settlement.state,
-      reason: settlement.reason, settlement_changed: changed });
-    return { changed, completed: settlement.state === 'completed', failed: false, worked: settlement.classification !== 'waiting' };
+    settlement = await (options.processSystem ?? run.processSystem)({ ...job, deadlineAt });
   } catch (error) {
     const code = error instanceof Error && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(error.message) ? error.message : 'WHATSAPP_SYSTEM_JOB_FAILED';
-    const changed = await jobs.settleSystem(job, { state: 'pending', reason: code, classification: 'failed_transient',
-      retryAt: new Date(Date.now() + Math.min(300, 2 ** Math.min(job.failureCount + 1, 8)) * 1000) });
+    settlement = { state: 'pending', reason: code, classification: 'failed_transient',
+      retryAt: new Date(Date.now() + Math.min(300, 2 ** Math.min(job.failureCount + 1, 8)) * 1000) };
+    failed = true;
     logger.warn({ event: 'whatsapp.system_job.failed', system_job_id: job.systemJobId, kind: job.kind, reason: code });
-    return { changed, completed: false, failed: true, worked: true };
   }
+  const stored = run.storedSettlement(job, settlement);
+  const changed = await jobs.settleSystem(job, settlement);
+  logger.info({ event: 'whatsapp.system_job.settled', system_job_id: job.systemJobId, kind: job.kind, state: stored.state,
+    reason: stored.reason, settlement_changed: changed });
+  if (changed && stored.state !== 'held') {
+    // The ledger must hear the job's final word. A failing settler is retried, and an exhausted one is loud, never silent.
+    const settler = (options.settlers ?? run.systemJobSettlers)[job.kind];
+    for (let attempt = 1; settler; attempt++) {
+      try { await settler(job, stored); break; } catch (error) {
+        const last = attempt >= SETTLER_ATTEMPTS;
+        (last ? logger.error : logger.warn)({ event: 'whatsapp.system_job.settler_failed', system_job_id: job.systemJobId, kind: job.kind,
+          state: stored.state, attempt, reason: error instanceof Error ? error.message.slice(0, 200) : 'UNKNOWN' });
+        if (last) { failed = true; break; }
+        await sleep(250 * attempt);
+      }
+    }
+  }
+  return { changed, completed: stored.state === 'completed', failed, worked: failed || settlement.classification !== 'waiting' };
 }

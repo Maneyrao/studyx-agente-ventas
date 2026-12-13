@@ -2,6 +2,7 @@ import { prepareTransientWhatsAppMediaRecovery } from './whatsapp-transient-medi
 import { loadWhatsAppPilotScope, matchesWhatsAppChannel } from '../domain/whatsapp-pilot-policy';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
+import { systemLaneEnabled } from '../domain/whatsapp-system-lane';
 import { sql } from '@/lib/db/orchestrator';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppInboxJob, WhatsAppInboxJobs, WhatsAppSystemJob, WhatsAppSystemLane, WhatsAppSystemSettlement } from '../ports/whatsapp-inbox-jobs';
@@ -28,33 +29,46 @@ export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs, WhatsAppSys
   async nextDueInMs(): Promise<number | null> {
     const scope = await this.resolveScope();
     const selector = this.selector(scope);
+    // The extra argument exists only after the migration; it is sent only when the system lane is on.
+    const system = systemLaneEnabled();
     if (selector && 'mode' in selector) {
-      const [row] = await this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_public_inbox_next_due_ms(
-        ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}) AS due_ms`;
+      const [row] = await (system ? this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_public_inbox_next_due_ms(
+        ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, true::boolean) AS due_ms`
+        : this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_public_inbox_next_due_ms(
+        ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}) AS due_ms`);
       return row?.due_ms == null ? null : Number(row.due_ms);
     }
-    const [row] = await this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_pilot_inbox_next_due_ms(
-      ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, ${selector?.participantPhoneE164.slice(1) ?? null}) AS due_ms`;
+    const participant = selector && !('mode' in selector) ? selector.participantPhoneE164.slice(1) : null;
+    const [row] = await (system ? this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_pilot_inbox_next_due_ms(
+      ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, ${participant}, true::boolean) AS due_ms`
+      : this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_pilot_inbox_next_due_ms(
+      ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, ${participant}) AS due_ms`);
     return row?.due_ms == null ? null : Number(row.due_ms);
   }
   async claim(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | null> {
     return await this.claimLane(workerId, leaseMs, false) as WhatsAppInboxJob | null;
   }
-  async claimWork(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null> {
-    return this.claimLane(workerId, leaseMs, true);
+  async claimWork(workerId: string, leaseMs: number, systemLeaseMs = 45_000): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null> {
+    return this.claimLane(workerId, leaseMs, systemLaneEnabled(), systemLeaseMs);
   }
-  private async claimLane(workerId: string, leaseMs: number, includeSystem: boolean): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null> {
+  private async claimLane(workerId: string, leaseMs: number, includeSystem: boolean, systemLeaseMs = 45_000): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null> {
     const scope = await this.resolveScope();
     await prepareTransientWhatsAppMediaRecovery(this.db,scope);
     const selector = this.selector(scope);
     type Claim = { capture_id: string; workspace_id: string; waba_id: string;
       phone_number_id: string; revision: number; kind: 'message' | 'status'; token: string; attempts: number; decision_id: string | null;
       job_type: 'turn' | 'system'; system_job: SystemJobRow | null };
+    const participant = selector && !('mode' in selector) ? selector.participantPhoneE164.slice(1) : null;
+    // Without the system lane the pre-system signatures are called, so the code also runs before the migration is applied.
     const [row] = selector && 'mode' in selector
-        ? await this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_public_inbox_claim(${workerId}, ${leaseMs}::integer,
-          ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${includeSystem}::boolean)`
-        : await this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_pilot_inbox_claim(${workerId}, ${leaseMs}::integer,
-        ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${selector?.participantPhoneE164.slice(1) ?? null},${includeSystem}::boolean)`;
+        ? await (includeSystem ? this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_public_inbox_claim(${workerId}, ${leaseMs}::integer,
+          ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},true::boolean,${systemLeaseMs}::integer)`
+          : this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_public_inbox_claim(${workerId}, ${leaseMs}::integer,
+          ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId})`)
+        : await (includeSystem ? this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_pilot_inbox_claim(${workerId}, ${leaseMs}::integer,
+          ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${participant},true::boolean,${systemLeaseMs}::integer)`
+          : this.db<Claim[]>`SELECT * FROM studyx_private.whatsapp_pilot_inbox_claim(${workerId}, ${leaseMs}::integer,
+          ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${participant})`);
     if (row?.job_type === 'system' && row.system_job) return toSystemJob(row.system_job, row);
     return row ? { captureId: row.capture_id, scope: { workspaceId: row.workspace_id, wabaId: row.waba_id,
       phoneNumberId: row.phone_number_id }, expectedRevision: Number(row.revision), kind: row.kind,

@@ -67,6 +67,10 @@ En llamadas, la petición inmediata dura tres minutos antes del intento. El lím
 
 El bloque `media_recovery` sólo atiende capturas nuevas posteriores a su apertura. Si un audio o imagen tuvo un fallo transitorio, sigue sin lote y no tiene lease, un texto/etiqueta seleccionada posterior válido del mismo remitente y línea puede crear una prueba durable exacta. El mismo trabajo queda listo una sola vez: al reanudar incorpora la marca de medio no interpretado y el caption original sin descargar ni interpretar el archivo. Una prueba existente no reinicia el backoff en cada barrido. El archivo y ambos ingresos se conservan; una caída entre sus incorporaciones se retoma de forma idempotente. Un caption STOP se atiende antes de cualquier medio. La apertura no revive audios anteriores ni convierte títulos, reacciones o IDs de botones en texto válido.
 
+## Carril de trabajos del sistema (`whatsapp_system_jobs`)
+
+Orden de despliegue: **primero la migración `20261214010001_whatsapp_system_jobs.sql`, después el backend**. La migración corre entera en una transacción (`BEGIN/COMMIT`), de modo que las funciones de claim nunca desaparecen a mitad de `psql -f`. El backend nuevo sólo envía los argumentos extra (`include_system`, `system_lease_ms`) cuando el carril está habilitado: `STUDYX_SYSTEM_JOBS_EXECUTION` distinto de `off` y al menos un `STUDYX_LANE_*` en `true`. Con todas las banderas apagadas llama a las firmas anteriores, así que el código desplegado antes de la migración sigue funcionando; para habilitar un `STUDYX_LANE_*` la migración ya debe estar aplicada. El kill switch `STUDYX_SYSTEM_JOBS_EXECUTION=off` deja de reclamar trabajos del sistema; los que ya estaban tomados vuelven a `pending` con espera de 60 s sin contar como fallo. El lease de un trabajo del sistema es corto (resto del presupuesto de la invocación más 10 s, máximo 60 s) para que un worker caído frene los turnos del chat sólo unos segundos.
+
 ## Diagnóstico acotado y simulación de recuperación
 
 El operador utiliza una conexión de lectura explícita y ejecuta:

@@ -196,31 +196,49 @@ run('system jobs in the per-chat WhatsApp lane', () => {
     expect(await state(job.id)).toMatchObject({ state: 'completed', settlement_kind: 'completed', token: null });
   });
 
-  it('settles a claimed job with no handler as held and never sends', async () => {
+  it('keeps a claimed job with no handler queued, waiting a minute and not counted as a failure', async () => {
     const { sender, contactId } = await chat();
     const job = await enqueue(contactId);
     const fetchSpy = vi.fn(); vi.stubGlobal('fetch', fetchSpy);
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
     stubWhatsAppPilotFixture(scope(), '+' + sender, ['turn']);
     const jobs = new PostgresWhatsAppInboxJobs(db, scope());
     const counts = await drainWhatsAppInbox({ enabled: true, jobs, workerId: 'system-drain' });
     expect(counts).toMatchObject({ claimed: 1, failed: 0 });
-    expect(await state(job.id)).toMatchObject({ state: 'held', last_reason_code: 'SYSTEM_JOB_HANDLER_MISSING', settlement_kind: 'held', token: null });
+    const row = await state(job.id);
+    expect(row).toMatchObject({ state: 'pending', last_reason_code: 'SYSTEM_JOB_HANDLER_MISSING', settlement_kind: 'waiting', failure_count: 0, token: null });
+    const wait = new Date(row.next_attempt_at).getTime() - Date.now();
+    expect(wait).toBeGreaterThan(50_000); expect(wait).toBeLessThanOrEqual(60_000);
     expect(fetchSpy).not.toHaveBeenCalled();
-    expect(await jobs.nextDueInMs()).toBeNull();
+    const due = await jobs.nextDueInMs();
+    expect(due).toBeGreaterThan(50_000);
   });
 
-  it('leaves a claimed job untouched under the execution kill switch', async () => {
+  it('never claims system jobs while the kill switch is on, and leaves them untouched', async () => {
     const { sender, contactId } = await chat();
     const job = await enqueue(contactId);
     const handler = vi.fn(async () => ({ outcome: 'sent' as const, reason: null }));
     systemJobHandlers.chat_followup = handler;
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
     vi.stubEnv('STUDYX_SYSTEM_JOBS_EXECUTION', 'off');
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
     stubWhatsAppPilotFixture(scope(), '+' + sender, ['turn']);
-    await drainWhatsAppInbox({ enabled: true, jobs: new PostgresWhatsAppInboxJobs(db, scope()), workerId: 'system-off' });
+    const counts = await drainWhatsAppInbox({ enabled: true, jobs: new PostgresWhatsAppInboxJobs(db, scope()), workerId: 'system-off' });
+    expect(counts.claimed).toBe(0);
     expect(handler).not.toHaveBeenCalled();
-    expect(await state(job.id)).toMatchObject({ state: 'held', last_reason_code: 'SYSTEM_JOBS_EXECUTION_OFF' });
+    expect(await state(job.id)).toMatchObject({ state: 'pending', attempts: 0 });
+  });
+
+  it('does not claim system jobs without any lane flag, using the pre-migration signatures', async () => {
+    const { sender, contactId } = await chat();
+    const job = await enqueue(contactId);
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
+    stubWhatsAppPilotFixture(scope(), '+' + sender, ['turn']);
+    const jobs = new PostgresWhatsAppInboxJobs(db, scope());
+    expect((await drainWhatsAppInbox({ enabled: true, jobs, workerId: 'no-lane' })).claimed).toBe(0);
+    expect(await jobs.nextDueInMs()).toBeNull();
+    expect(await state(job.id)).toMatchObject({ state: 'pending', attempts: 0 });
   });
 
   it('runs the registered handler through the generic gates and completes the job', async () => {
@@ -228,6 +246,7 @@ run('system jobs in the per-chat WhatsApp lane', () => {
     const job = await enqueue(contactId);
     const handler = vi.fn(async () => ({ outcome: 'sent' as const, reason: null }));
     systemJobHandlers.chat_followup = handler;
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
     stubWhatsAppPilotFixture(scope(), '+' + sender, ['turn']);
     await drainWhatsAppInbox({ enabled: true, jobs: new PostgresWhatsAppInboxJobs(db, scope()), workerId: 'system-run' });
@@ -235,16 +254,152 @@ run('system jobs in the per-chat WhatsApp lane', () => {
     expect(await state(job.id)).toMatchObject({ state: 'completed', settlement_kind: 'completed' });
   });
 
-  it('counts system jobs in next-due and readiness stats', async () => {
+  it('counts system jobs in next-due and the readiness pending total', async () => {
     const { contactId } = await chat();
     const [before] = await db`SELECT * FROM studyx_private.whatsapp_system_job_stats(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId})`;
     const job = await enqueue(contactId);
     await db`UPDATE studyx_private.whatsapp_system_jobs SET next_attempt_at=now()+interval '30 seconds' WHERE id=${job.id}::uuid`;
-    const [{ due }] = await db`SELECT studyx_private.whatsapp_inbox_next_due_ms(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId}) AS due`;
+    const [{ due }] = await db`SELECT studyx_private.whatsapp_inbox_next_due_ms(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId},'*') AS due`;
     expect(Number(due)).toBeGreaterThan(20_000); expect(Number(due)).toBeLessThanOrEqual(30_000);
     const [after] = await db`SELECT * FROM studyx_private.whatsapp_system_job_stats(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId})`;
     expect(after.pending).toBe(before.pending + 1);
-    expect(after.oldest_pending_age_seconds).not.toBeNull();
     await db`UPDATE studyx_private.whatsapp_system_jobs SET state='dead' WHERE id=${job.id}::uuid`;
+  });
+
+  it('does not let a blocked head system job mask the wake-up of the turn that blocks it', async () => {
+    const { sender, contactId } = await chat();
+    await enqueue(contactId);
+    await capture(sender);
+    const turn = (await claimAny())!;
+    await db`SELECT studyx_private.whatsapp_inbox_settle_result(${turn.capture_id}::uuid,${turn.token}::uuid,false,40000,false,NULL,NULL,NULL)`;
+    const due = async (scopeSystem: string) => (await db`SELECT studyx_private.whatsapp_inbox_next_due_ms(${workspaceId}::uuid,
+      ${account.businessAccountId},${account.phoneNumberId},${scopeSystem}) AS due`)[0].due as number | null;
+    expect(await due('*')).toBeGreaterThan(30_000);
+    expect(await due('')).toBeGreaterThan(30_000);
+  });
+
+  it('sleeps until the batch window of a turn closes instead of breaking on a blocked system job', async () => {
+    const { sender, contactId } = await chat();
+    const job = await enqueue(contactId);
+    await capture(sender);
+    const turn = (await claimAny())!;
+    await db`SELECT studyx_private.whatsapp_inbox_settle_result(${turn.capture_id}::uuid,${turn.token}::uuid,false,1500,false,NULL,NULL,NULL)`;
+    systemJobHandlers.chat_followup = vi.fn(async () => ({ outcome: 'sent' as const, reason: null }));
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
+    stubWhatsAppPilotFixture(scope(), '+' + sender, ['turn']);
+    const order: string[] = [];
+    const counts = await drainWhatsAppInbox({ enabled: true, jobs: new PostgresWhatsAppInboxJobs(db, scope()), workerId: 'wake-turn', deadlineMs: 45_000,
+      processCapture: async () => { order.push('turn'); return { outcome: 'done' }; }, processStatus: async () => ({ outcome: 'done' }),
+      processSystem: async () => { order.push('system'); return { state: 'completed', reason: 'SYSTEM_JOB_SENT', classification: 'completed' }; } });
+    expect(counts.waits).toBeGreaterThanOrEqual(1);
+    expect(order).toEqual(['turn', 'system']);
+    expect((await state(job.id)).state).toBe('completed');
+  });
+
+  it('limits next-due to the system jobs inside the requested chat scope', async () => {
+    const a = await chat(); const b = await chat();
+    const job = await enqueue(b.contactId);
+    await db`UPDATE studyx_private.whatsapp_system_jobs SET next_attempt_at=now()+interval '30 seconds' WHERE id=${job.id}::uuid`;
+    const due = async (scopeSystem: string) => (await db`SELECT studyx_private.whatsapp_inbox_next_due_ms(${workspaceId}::uuid,
+      ${account.businessAccountId},${account.phoneNumberId},${scopeSystem}) AS due`)[0].due as number | null;
+    expect(await due(a.sender)).toBeNull();
+    expect(await due(b.sender)).toBeGreaterThan(20_000);
+    expect(await due('')).toBeNull();
+    const pilot = async (participant: string, include: boolean) => (await db`SELECT studyx_private.whatsapp_pilot_inbox_next_due_ms(${workspaceId}::uuid,
+      ${account.businessAccountId},${account.phoneNumberId},${participant},${include}::boolean) AS due`)[0].due as number | null;
+    expect(await pilot(a.sender, true)).toBeNull();
+    expect(await pilot(b.sender, true)).toBeGreaterThan(20_000);
+    expect(await pilot(b.sender, false)).toBeNull();
+  });
+
+  it('uses a short system lease so a dead worker only fences the chat\'s turns briefly', async () => {
+    const { sender, contactId } = await chat();
+    const job = await enqueue(contactId);
+    const claimWith = async (systemLeaseMs: number) => (await db`SELECT * FROM studyx_private.whatsapp_inbox_claim('dead-worker',120000::integer,
+      ${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId},'*',${systemLeaseMs}::integer)`)[0];
+    const claimed = await claimWith(1500);
+    expect(claimed.job_type).toBe('system');
+    await capture(sender);
+    expect(await claimAny('turn-worker')).toBeUndefined();
+    await new Promise(resolve => setTimeout(resolve, 1700));
+    // The system worker died without settling: once its short lease lapses the turn is served.
+    expect((await claimAny('turn-worker'))?.job_type).toBe('turn');
+    expect((await state(job.id)).state).toBe('leased');
+  });
+
+  it('ignores the generic 120 s lease for system jobs and clamps the system lease to a minute', async () => {
+    const a = await chat(); const b = await chat();
+    const first = await enqueue(a.contactId); const second = await enqueue(b.contactId);
+    const lease = async (id: string) => new Date((await state(id)).lease_until).getTime() - Date.now();
+    await claimAny('w1', 120_000);
+    expect(await lease(first.id)).toBeLessThanOrEqual(46_000);
+    await db`SELECT * FROM studyx_private.whatsapp_inbox_claim('w2',120000::integer,${workspaceId}::uuid,${account.businessAccountId},
+      ${account.phoneNumberId},'*',600000::integer)`;
+    const secondLease = await lease(second.id);
+    expect(secondLease).toBeGreaterThan(50_000); expect(secondLease).toBeLessThanOrEqual(60_000);
+  });
+
+  it('promotes a job to dead on its eighth transient failure', async () => {
+    const { contactId } = await chat();
+    const job = await enqueue(contactId);
+    for (let attempt = 1; attempt <= 8; attempt++) {
+      const claimed = (await claimAny())!;
+      expect(claimed.system_job?.id).toBe(job.id);
+      await db`SELECT studyx_private.whatsapp_system_settle(${job.id}::uuid,${claimed.token}::uuid,'pending','WHATSAPP_429','failed_transient',now())`;
+    }
+    expect(await state(job.id)).toMatchObject({ state: 'dead', settlement_kind: 'failed_final', failure_count: 8 });
+  });
+
+  it('claims the head of a second chat even when another chat has 150 queued jobs', async () => {
+    const a = await chat(); const b = await chat();
+    for (let i = 0; i < 150; i++) await enqueue(a.contactId);
+    const other = await enqueue(b.contactId);
+    const first = (await claimAny())!;
+    expect(first.system_job?.chat_key).toContain(a.sender);
+    const second = (await claimAny())!;
+    expect(second.system_job?.id).toBe(other.id);
+    expect(await claimAny()).toBeUndefined();
+  });
+
+  it('queues under the identity the contact last wrote from, and falls back to the oldest', async () => {
+    const { sender, secondSender, contactId } = await chat(true);
+    const fallback = await enqueue(contactId);
+    expect(fallback.chat_key.endsWith(`:${sender}`)).toBe(true);
+    await capture(secondSender!);
+    const latest = await enqueue(contactId);
+    expect(latest.chat_key.endsWith(`:${secondSender}`)).toBe(true);
+  });
+
+  it('ignores deferred jobs in the readiness age', async () => {
+    const { contactId } = await chat();
+    const job = await enqueue(contactId);
+    await db`UPDATE studyx_private.whatsapp_system_jobs SET enqueued_at=now()-interval '2 hours',next_attempt_at=now()+interval '1 hour' WHERE id=${job.id}::uuid`;
+    const stats = async () => (await db`SELECT * FROM studyx_private.whatsapp_system_job_stats(${workspaceId}::uuid,${account.businessAccountId},${account.phoneNumberId})`)[0];
+    const deferred = await stats();
+    expect(deferred.pending).toBeGreaterThanOrEqual(1);
+    expect(deferred.oldest_pending_age_seconds).toBeNull();
+    await db`UPDATE studyx_private.whatsapp_system_jobs SET next_attempt_at=now()-interval '1 second' WHERE id=${job.id}::uuid`;
+    expect((await stats()).oldest_pending_age_seconds).toBeGreaterThanOrEqual(7200);
+  });
+
+  it('grants the runtime role exactly the entry points it needs', async () => {
+    const roles = ['anon', 'authenticated', 'orchestrator_role', 'service_role'];
+    const can = async (fn: string) => Object.fromEntries(await Promise.all(roles.map(async role =>
+      [role, (await db`SELECT has_function_privilege(${role},${'studyx_private.' + fn},'EXECUTE') AS ok`)[0].ok as boolean])));
+    const none = { anon: false, authenticated: false, orchestrator_role: false, service_role: false };
+    const runtime = { ...none, orchestrator_role: true };
+    expect(await can('whatsapp_inbox_claim(text,integer,uuid,text,text,text,integer)')).toEqual(none);
+    expect(await can('whatsapp_inbox_next_due_ms(uuid,text,text,text)')).toEqual(none);
+    expect(await can('whatsapp_system_job_blocked(uuid)')).toEqual(none);
+    expect(await can('whatsapp_pilot_inbox_claim(text,integer,uuid,text,text,text,boolean,integer)')).toEqual(runtime);
+    expect(await can('whatsapp_public_inbox_claim(text,integer,uuid,text,text,boolean,integer)')).toEqual(runtime);
+    expect(await can('whatsapp_pilot_inbox_next_due_ms(uuid,text,text,text,boolean)')).toEqual(runtime);
+    expect(await can('whatsapp_public_inbox_next_due_ms(uuid,text,text,boolean)')).toEqual(runtime);
+    const system = { ...none, orchestrator_role: true, service_role: true };
+    expect(await can('whatsapp_system_enqueue(uuid,text,text,uuid,text,uuid,text,jsonb,jsonb,timestamptz,text,timestamptz,timestamptz)')).toEqual(system);
+    expect(await can('whatsapp_system_settle(uuid,uuid,text,text,text,timestamptz)')).toEqual(system);
+    expect(await can('whatsapp_system_lease_owned(uuid,uuid,uuid,text,text)')).toEqual(system);
+    expect(await can('whatsapp_system_job_stats(uuid,text,text)')).toEqual(system);
   });
 });

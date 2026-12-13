@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import { classifySendResult, isSuperseded, processSystem, quietHoursGate, routeStillOwned, systemJobHandlers,
+import { classifySendResult, isSuperseded, processSystem, quietHoursGate, routeStillOwned, storedSettlement, systemJobHandlers,
   type SystemJobContext } from '@/features/messaging/application/run-whatsapp-system-job';
+import { WHATSAPP_DRAIN_MIN_PROCESSING_MS } from '@/features/messaging/application/drain-whatsapp-inbox';
 import type { WhatsAppSystemJob } from '@/features/messaging/ports/whatsapp-inbox-jobs';
 
 const NOW = new Date('2026-12-14T15:00:00Z'); // 12:00 in Buenos Aires: open hours
@@ -78,29 +79,34 @@ describe('outcome classification', () => {
 describe('processSystem', () => {
   const ok = vi.fn(async () => ({ outcome: 'sent' as const, reason: null }));
   const deps = (over = {}) => ({ handlers: { chat_followup: ok }, loadContext: async () => context(), now: () => NOW, env: {}, ...over });
-  it('ships with an empty registry and holds a job without a handler', async () => {
+  it('ships with an empty registry and asks to look again in a minute when a job has no handler', async () => {
     expect(systemJobHandlers).toEqual({});
     const loadContext = vi.fn();
     expect(await processSystem(job(), { loadContext, now: () => NOW, env: {} }))
-      .toMatchObject({ state: 'held', reason: 'SYSTEM_JOB_HANDLER_MISSING' });
+      .toEqual({ state: 'pending', reason: 'SYSTEM_JOB_HANDLER_MISSING', classification: 'waiting', retryAt: new Date(NOW.getTime() + 60_000) });
     expect(loadContext).not.toHaveBeenCalled();
   });
-  it('tells the writer ledger every non-held settlement, including the ones decided without sending', async () => {
-    const settle = vi.fn(async () => undefined);
-    const settlers = { chat_followup: settle };
-    await processSystem(job(), deps({ settlers }));
-    expect(settle).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ state: 'completed' }));
-    await processSystem(job(), deps({ settlers, loadContext: async () => context({ latestInboundAt: new Date('2026-12-14T14:30:00Z') }) }));
-    expect(settle).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ classification: 'superseded' }));
-    settle.mockClear();
-    await processSystem(job(), deps({ settlers, env: { STUDYX_SYSTEM_JOBS_EXECUTION: 'off' } }));
-    await processSystem(job(), deps({ settlers, handlers: { chat_followup: async () => ({ outcome: 'rejected_by_policy' as const, reason: 'LOGICAL_SEND_UNCERTAIN' }) } }));
-    expect(settle).not.toHaveBeenCalled();
-  });
-  it('holds untouched under the kill switch', async () => {
+  it('waits a minute, without failing, under the kill switch and never runs the handler', async () => {
     ok.mockClear();
-    expect(await processSystem(job(), deps({ env: { STUDYX_SYSTEM_JOBS_EXECUTION: 'off' } }))).toMatchObject({ state: 'held', reason: 'SYSTEM_JOBS_EXECUTION_OFF' });
+    expect(await processSystem(job(), deps({ env: { STUDYX_SYSTEM_JOBS_EXECUTION: 'off' } })))
+      .toEqual({ state: 'pending', reason: 'SYSTEM_JOBS_EXECUTION_OFF', classification: 'waiting', retryAt: new Date(NOW.getTime() + 60_000) });
     expect(ok).not.toHaveBeenCalled();
+  });
+  it('refuses to start the handler without the minimum processing time left before the invocation deadline', async () => {
+    ok.mockClear();
+    const tight = job({ deadlineAt: NOW.getTime() + WHATSAPP_DRAIN_MIN_PROCESSING_MS - 1 });
+    expect(await processSystem(tight, deps())).toMatchObject({ state: 'pending', classification: 'waiting', reason: 'SYSTEM_JOB_BUDGET_TOO_SHORT' });
+    expect(ok).not.toHaveBeenCalled();
+    expect(await processSystem(job({ deadlineAt: NOW.getTime() + WHATSAPP_DRAIN_MIN_PROCESSING_MS }), deps()))
+      .toMatchObject({ state: 'completed' });
+    expect(ok).toHaveBeenCalledTimes(1);
+  });
+  it('stores a transient failure as dead on the last allowed attempt', () => {
+    const transient = { state: 'pending' as const, reason: 'WHATSAPP_429', classification: 'failed_transient' as const, retryAt: NOW };
+    expect(storedSettlement(job({ failureCount: 6 }), transient)).toBe(transient);
+    expect(storedSettlement(job({ failureCount: 7 }), transient)).toEqual({ state: 'dead', reason: 'WHATSAPP_429', classification: 'failed_final' });
+    const waiting = { ...transient, classification: 'waiting' as const };
+    expect(storedSettlement(job({ failureCount: 7 }), waiting)).toBe(waiting);
   });
   it('runs the gates in order before the handler', async () => {
     ok.mockClear();

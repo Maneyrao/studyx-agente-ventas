@@ -27,7 +27,8 @@ export type WhatsAppSystemSettlement = {
 export const isWhatsAppSystemJob = (job: WhatsAppInboxJob | WhatsAppSystemJob): job is WhatsAppSystemJob => 'systemJobId' in job;
 /** Implemented by stores that also serve system jobs; `claim` stays turn/status-only for existing callers. */
 export interface WhatsAppSystemLane {
-  claimWork(workerId: string, leaseMs: number): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null>;
+  /** `systemLeaseMs` is the (short) lease of a system job; turns keep `leaseMs`. */
+  claimWork(workerId: string, leaseMs: number, systemLeaseMs?: number): Promise<WhatsAppInboxJob | WhatsAppSystemJob | null>;
   settleSystem(job: WhatsAppSystemJob, settlement: WhatsAppSystemSettlement): Promise<boolean>;
 }
 export interface WhatsAppInboxJobs {
