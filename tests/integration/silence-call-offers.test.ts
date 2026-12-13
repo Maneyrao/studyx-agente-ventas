@@ -73,6 +73,14 @@ run('Invitation after silence', () => {
     expect(send).not.toHaveBeenCalled();
     expect(await db!`SELECT 1 FROM conversation_sales_context_states_v1 WHERE conversation_id=${cid} AND silence_offer_reservation IS NOT NULL`).toHaveLength(0);
   });
+  it('keeps a Botpress-owned route on the direct path even with the lane flag on', async () => {
+    vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+    const { execute, send, cid } = await lead();
+    const result = await execute();
+    expect(result).toEqual({ sent: 1, stopped: 0, deferred: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await db!`SELECT 1 FROM studyx_private.whatsapp_system_jobs WHERE ledger_id IN (SELECT decision_id FROM agent_a_silence_offers WHERE conversation_id=${cid})`).toHaveLength(0);
+  });
   it('rewrites an unconfirmed action before sending the invitation', async () => {
     const { compose, execute, send } = await lead();
     compose.mockResolvedValueOnce('Te llamo ahora.');
