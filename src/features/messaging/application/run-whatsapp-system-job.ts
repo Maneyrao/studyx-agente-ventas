@@ -6,6 +6,13 @@ import { isWhatsAppOperationalHold } from './whatsapp-operational-hold';
 /** What a writer-specific handler reports after attempting the send. */
 export type SystemSendResult = { outcome: SendOutcome; reason: string | null };
 export type SystemJobHandler = (job: WhatsAppSystemJob) => Promise<SystemSendResult>;
+/**
+ * Applies the job's final word to the writer's own ledger (follow-up row, offer, notification...).
+ * Called for EVERY settlement processSystem decides, including the ones decided without sending
+ * (superseded, expired, owner changed, quiet-hours reschedule). Must be idempotent: a crash between
+ * this call and the job settle re-runs the job, and the send is deduplicated by its idempotency key.
+ */
+export type SystemJobSettler = (job: WhatsAppSystemJob, settlement: WhatsAppSystemSettlement) => Promise<void>;
 /** Facts the generic gates need, read at execution time (never at enqueue time). */
 export type SystemJobContext = {
   latestInboundAt: Date | null; phoneE164: string | null; workspaceTimezone: string;
@@ -13,6 +20,7 @@ export type SystemJobContext = {
 };
 export type SystemJobDeps = {
   handlers?: Partial<Record<WhatsAppSystemJobKind, SystemJobHandler>>;
+  settlers?: Partial<Record<WhatsAppSystemJobKind, SystemJobSettler>>;
   loadContext?: (job: WhatsAppSystemJob) => Promise<SystemJobContext>;
   now?: () => Date;
   env?: Readonly<Record<string, string | undefined>>;
@@ -20,6 +28,8 @@ export type SystemJobDeps = {
 
 /** Step 0: empty. Each writer registers its handler when it moves onto the lane. */
 export const systemJobHandlers: Partial<Record<WhatsAppSystemJobKind, SystemJobHandler>> = {};
+/** Ledger callbacks, registered next to each handler. */
+export const systemJobSettlers: Partial<Record<WhatsAppSystemJobKind, SystemJobSettler>> = {};
 
 const held = (reason: string): WhatsAppSystemSettlement => ({ state: 'held', reason, classification: 'held' });
 const SYSTEM_RETRY_BASE_MS = 15_000;
@@ -72,6 +82,13 @@ export function classifySendResult(job: Pick<WhatsAppSystemJob, 'attempts' | 'wi
  * route, quiet hours, then the writer's handler. Nothing is sent unless every gate passes.
  */
 export async function processSystem(job: WhatsAppSystemJob, deps: SystemJobDeps = {}): Promise<WhatsAppSystemSettlement> {
+  const settlement = await decideSystem(job, deps);
+  // Held jobs (kill switch, missing handler, uncertain send) stay owned by the lane: the ledger is not told.
+  if (settlement.state !== 'held') await (deps.settlers ?? systemJobSettlers)[job.kind]?.(job, settlement);
+  return settlement;
+}
+
+async function decideSystem(job: WhatsAppSystemJob, deps: SystemJobDeps): Promise<WhatsAppSystemSettlement> {
   const env = deps.env ?? process.env;
   if (env.STUDYX_SYSTEM_JOBS_EXECUTION === 'off') return held('SYSTEM_JOBS_EXECUTION_OFF');
   const handler = (deps.handlers ?? systemJobHandlers)[job.kind];

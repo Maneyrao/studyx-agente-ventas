@@ -85,6 +85,18 @@ describe('processSystem', () => {
       .toMatchObject({ state: 'held', reason: 'SYSTEM_JOB_HANDLER_MISSING' });
     expect(loadContext).not.toHaveBeenCalled();
   });
+  it('tells the writer ledger every non-held settlement, including the ones decided without sending', async () => {
+    const settle = vi.fn(async () => undefined);
+    const settlers = { chat_followup: settle };
+    await processSystem(job(), deps({ settlers }));
+    expect(settle).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ state: 'completed' }));
+    await processSystem(job(), deps({ settlers, loadContext: async () => context({ latestInboundAt: new Date('2026-12-14T14:30:00Z') }) }));
+    expect(settle).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ classification: 'superseded' }));
+    settle.mockClear();
+    await processSystem(job(), deps({ settlers, env: { STUDYX_SYSTEM_JOBS_EXECUTION: 'off' } }));
+    await processSystem(job(), deps({ settlers, handlers: { chat_followup: async () => ({ outcome: 'rejected_by_policy' as const, reason: 'LOGICAL_SEND_UNCERTAIN' }) } }));
+    expect(settle).not.toHaveBeenCalled();
+  });
   it('holds untouched under the kill switch', async () => {
     ok.mockClear();
     expect(await processSystem(job(), deps({ env: { STUDYX_SYSTEM_JOBS_EXECUTION: 'off' } }))).toMatchObject({ state: 'held', reason: 'SYSTEM_JOBS_EXECUTION_OFF' });
