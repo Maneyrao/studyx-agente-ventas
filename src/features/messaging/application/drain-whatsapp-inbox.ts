@@ -4,8 +4,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { metric } from '@vercel/functions';
 import { logger } from '@/lib/observability/structured-log';
 import type { SystemJobSettler } from './run-whatsapp-system-job';
-// Registers every system-lane handler/settler.
-import './system-jobs';
 import { isWhatsAppSystemJob, type WhatsAppInboxJobs, type WhatsAppInboxProcessors, type WhatsAppSystemJob,
   type WhatsAppSystemJobKind, type WhatsAppSystemLane, type WhatsAppSystemProcessors, type WhatsAppSystemSettlement } from '../ports/whatsapp-inbox-jobs';
 
@@ -109,6 +107,8 @@ export async function drainWhatsAppInbox(options: Options = {}) {
  */
 async function drainSystemJob(job: WhatsAppSystemJob, jobs: WhatsAppSystemLane, options: Options, deadlineAt: number,
   sleep: (ms: number) => Promise<void>) {
+  // Registers every system-lane handler/settler on first use: their adapters need the database at import time.
+  await import('./system-jobs');
   const run = await import('./run-whatsapp-system-job');
   let settlement: WhatsAppSystemSettlement;
   let failed = false;

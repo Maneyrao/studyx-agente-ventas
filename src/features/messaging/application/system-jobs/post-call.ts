@@ -1,10 +1,5 @@
-import { sql } from '@/lib/db/orchestrator';
-import { PostgresPostCallFollowupStore } from '@/features/calls/adapters/postgres-post-call-followup-store';
-import { postCallBoundaryReason } from '@/features/calls/application/post-call-followup';
 import type { PostCallFollowupStore, TerminalCallForFollowup } from '@/features/calls/ports/post-call-followup-store';
 import type { PostCallFollowupBriefV1 } from '@/features/calls/domain/post-call-followup';
-import { isPilotConversationAllowed } from '../../adapters/postgres-whatsapp-pilot-policy';
-import { createManagedOutboundSender } from '../../adapters/managed-outbound';
 import { systemJobHandlers, systemJobSettlers } from '../run-whatsapp-system-job';
 
 /** Everything the send needs, authored and boundary-checked by the sweep before it enqueued. */
@@ -17,23 +12,31 @@ const BOUNDARY_REASONS: readonly string[] = ['DO_NOT_CONTACT', 'INBOUND_ORDER_AM
   'FOLLOWUP_ROUTE_CHANGED', 'CONTACT_BLOCKED', ...REVIEW_REASONS];
 const LANE_REFUSALS: readonly string[] = ['FOLLOWUP_LEDGER_NOT_QUEUED', 'PILOT_SCOPE_DENIED'];
 const OWNER_CHANGED = 'WHATSAPP_SCHEDULE_OWNER_CHANGED';
-const store = () => new PostgresPostCallFollowupStore(sql);
+// The database client is loaded on first use: importing this file only registers the handler.
+const loadSql = async () => (await import('@/lib/db/orchestrator')).sql;
+const store = async () => {
+  const { PostgresPostCallFollowupStore } = await import('@/features/calls/adapters/postgres-post-call-followup-store');
+  return new PostgresPostCallFollowupStore(await loadSql());
+};
 
 systemJobHandlers.post_call = async (job) => {
+  const { postCallBoundaryReason } = await import('@/features/calls/application/post-call-followup');
+  const { isPilotConversationAllowed } = await import('../../adapters/postgres-whatsapp-pilot-policy');
+  const { createManagedOutboundSender } = await import('../../adapters/managed-outbound');
   const p = job.payload as PostCallPayload;
   const { call } = p;
   // Last look before the physical send: the row must still be parked, and the pilot gate must still allow it.
-  if (!await store().isLaneFollowupLive(call.call_id)) return { outcome: 'rejected_by_policy', reason: 'FOLLOWUP_LEDGER_NOT_QUEUED' };
+  if (!await (await store()).isLaneFollowupLive(call.call_id)) return { outcome: 'rejected_by_policy', reason: 'FOLLOWUP_LEDGER_NOT_QUEUED' };
   const sender = job.chatKey.slice(`${job.scope.workspaceId}:${job.scope.wabaId}:${job.scope.phoneNumberId}:`.length);
-  if (!await isPilotConversationAllowed(sql, { workspaceId: call.workspace_id!, contactId: call.contact_id, conversationId: call.conversation_id }, sender, 'followup')) {
+  if (!await isPilotConversationAllowed(await loadSql(), { workspaceId: call.workspace_id!, contactId: call.contact_id, conversationId: call.conversation_id }, sender, 'followup')) {
     return { outcome: 'rejected_by_policy', reason: 'PILOT_SCOPE_DENIED' };
   }
   let boundary: string | null = null;
-  const delivery = await createManagedOutboundSender(sql, undefined, undefined, false, undefined, true)({
+  const delivery = await createManagedOutboundSender(await loadSql(), undefined, undefined, false, undefined, true)({
     workspaceId: call.workspace_id!, contactId: call.contact_id, conversationId: call.conversation_id, text: p.content,
     authorizedEgress: p.authorized_egress, idempotencyKey: job.idempotencyKey, preferredChannel: call.channel, purpose: 'conversational',
     // Financial and routing state can change between compose and send: the same check as the sweep, at the physical boundary.
-    beforeSend: async () => { boundary = await postCallBoundaryReason(store(), call, p.trace_id, p.narrative_schedule, p.narrative_payment); return boundary === null; },
+    beforeSend: async () => { boundary = await postCallBoundaryReason(await store(), call, p.trace_id, p.narrative_schedule, p.narrative_payment); return boundary === null; },
   });
   if (delivery.outcome === 'sent') return { outcome: 'sent', reason: null };
   if (boundary) return { outcome: 'rejected_by_policy', reason: boundary };
@@ -44,7 +47,7 @@ systemJobHandlers.post_call = async (job) => {
 systemJobSettlers.post_call = async (job, settlement) => {
   const p = job.payload as PostCallPayload;
   const { call } = p;
-  const ledger = store();
+  const ledger = await store();
   if (settlement.classification === 'completed') {
     await (ledger as PostCallFollowupStore).markFollowupCompleted({ call_id: call.call_id, contact_id: call.contact_id, conversation_id: call.conversation_id,
       trace_id: p.trace_id, followup: p.brief });
