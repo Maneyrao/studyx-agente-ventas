@@ -57,26 +57,58 @@ export interface CallDestinationV1 {
   readonly source_quote: string;
 }
 
-/**
- * Extract complete international phone tokens without accepting a requested
- * number as a prefix of a longer, separator-formatted number.
- */
-export function completeInternationalPhonesV1(text: string): string[] {
+function internationalPhonesV1(text: string): string[] {
   return [...text.matchAll(/\+[1-9][\d\s().-]*/gu)]
     .map((match) => `+${match[0].replace(/\D/gu, '')}`)
     .filter((phone) => CALL_DESTINATION_E164_PATTERN.test(phone));
 }
 
+/**
+ * A national-format number (no "+") is read only against the verified
+ * sender's country, and only for Argentina (+54, mobile "9") and NANP (+1).
+ * Exactly ten national digits (AR may add a leading trunk "0"; NANP a leading
+ * "1"): a fragment or a longer digit run is never a number. The result is a
+ * candidate only; the same-country and NANP fraud guard still decide it.
+ */
+function nationalPhonesV1(text: string, verifiedE164: string): string[] {
+  if (!CALL_DESTINATION_E164_PATTERN.test(verifiedE164)) return [];
+  const country = countryCallingCodeV1(verifiedE164);
+  if (country !== '54' && country !== '1') return [];
+  const rest = text.replace(/\+[1-9][\d\s().-]*/gu, ' ; ');
+  const phones: string[] = [];
+  for (const match of rest.matchAll(/(?<!\d)\d(?:[\d\s().-]*\d)?/gu)) {
+    let digits = match[0].replace(/\D/gu, '');
+    if (country === '54') {
+      if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+      if (/^[1-9]\d{9}$/u.test(digits)) phones.push(`+549${digits}`);
+    } else {
+      if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1);
+      if (/^[2-9]\d{2}[2-9]\d{6}$/u.test(digits)) phones.push(`+1${digits}`);
+    }
+  }
+  return phones;
+}
+
+/**
+ * Extract complete phone tokens without accepting a requested number as a
+ * prefix of a longer, separator-formatted number. With the verified sender
+ * number, national formats of that country are also recognized.
+ */
+export function completeInternationalPhonesV1(text: string, verifiedE164?: string | null): string[] {
+  return [...internationalPhonesV1(text), ...(verifiedE164 ? nationalPhonesV1(text, verifiedE164) : [])];
+}
+
 export function callDestinationQuoteContainsPhoneV1(
   quote: string,
   phoneE164: string,
+  verifiedE164?: string | null,
 ): boolean {
   const requested = `+${phoneE164.replace(/\D/gu, '')}`;
-  return completeInternationalPhonesV1(quote).includes(requested);
+  return completeInternationalPhonesV1(quote, verifiedE164).includes(requested);
 }
 
-export function containsCompleteInternationalPhoneV1(text: string): boolean {
-  return completeInternationalPhonesV1(text).length > 0;
+export function containsCompleteInternationalPhoneV1(text: string, verifiedE164?: string | null): boolean {
+  return completeInternationalPhonesV1(text, verifiedE164).length > 0;
 }
 
 type PhoneProfileUpdateV1 = {

@@ -377,12 +377,12 @@ export async function prepareAgentTurnV2(input: {
   const authorize = (proposal: AgentATurnProposalV1, effectsAllowed = input.conversation_only !== true,
     semanticRejections = input.semantic_rejections) => {
     const action = proposal.proposed_action;
-    const immediate = action.type === 'request_call_now' && action.availability?.kind === 'immediate_request';
+    // An immediacy request never dispatches by itself: only the answer to the
+    // persisted "can you take the call now?" question does.
     const availabilityConfirmed = proposal.move.move === 'request_call' && action.type === 'request_call_now'
       && !['closed','handoff'].includes(state.stage)
-      && (immediate
-        ? action.reason === 'direct_request'
-        : awaitingCallAvailability && (confirmsLiveAppointment || input.delivered_availability_checkpoint === true))
+      && action.availability?.kind !== 'immediate_request'
+      && awaitingCallAvailability && (confirmsLiveAppointment || input.delivered_availability_checkpoint === true)
       && matchesCurrentAvailabilityEvidence(currentCustomerMessages.map((text,index)=>({
         id:input.current_customer_ids?.[index] ?? '',text,
       })),action.availability);

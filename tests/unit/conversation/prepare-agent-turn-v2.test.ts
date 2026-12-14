@@ -115,7 +115,7 @@ describe('chat follow-up does not borrow call consent', () => {
   const awaitingCall = state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' });
   const deps = { state_store: store(awaitingCall), contact_intake: completeIntake, now: () => Date.parse(index.as_of) };
 
-  it.each([['sí', null], ['llámame ahora', 'request_call_now']] as const)(
+  it.each([['sí', null], ['llámame ahora', null]] as const)(
     'does not use old phone consent when answering a delivered chat follow-up: %s', async (text, expected) => {
       const result = await prepareAgentTurnV2({
         ...base, current_customer_ids: [ids.turn], current_customer_messages: [text], reply_to_chat_followup: true,
@@ -1302,6 +1302,61 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
+  it('an explicit immediacy request asks availability instead of dispatching', async () => {
+    const prepared = await prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      current_customer_ids: [ids.turn], current_customer_messages: ['Llamame ahora'],
+      proposal: proposal({
+        move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99 },
+        response: { messages: ['Dale. Puedes atender si te llamamos ahora?'] },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request',
+          availability: { kind: 'immediate_request', source_message_id: ids.turn, source_quote: 'Llamame ahora' } },
+      }),
+    }, { state_store: store(state()), contact_intake: completeIntake, now: () => Date.parse(index.as_of) });
+    expect(prepared.decision.business_action).toBeNull();
+  });
+
+  it.each(['oki', 'sisi', 'perfecto', 'si puedo', 'ya te dije q si', 'dale'])(
+    'an everyday affirmative «%s» answers a delivered availability question', async (text) => {
+      const prepared = await prepareAgentTurnV2({
+        turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+        workspace_slug: 'studyx', business_context: business, catalog_index: index,
+        current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: [text],
+        proposal: proposal({
+          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99 },
+          response: { messages: ['Perfecto, te llamamos ahora.'] },
+          proposed_action: { type: 'request_call_now', reason: 'accepted_offer',
+            availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: text } },
+        }),
+      }, {
+        state_store: store(state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' })),
+        contact_intake: completeIntake,
+        call_intake_readiness: async () => ({ status: 'ready', intake: await completeIntake(), requirements: [] }),
+        now: () => Date.parse(index.as_of),
+      });
+      expect(prepared.decision.business_action?.type).toBe('request_call_now');
+    });
+
+  it('a bare «gracias» never answers the availability question', async () => {
+    await expect(prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: ['gracias'],
+      proposal: proposal({
+        move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99 },
+        response: { messages: ['Perfecto, te llamamos ahora.'] },
+        proposed_action: { type: 'request_call_now', reason: 'accepted_offer',
+          availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: 'gracias' } },
+      }),
+    }, {
+      state_store: store(state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' })),
+      contact_intake: completeIntake,
+      call_intake_readiness: async () => ({ status: 'ready', intake: await completeIntake(), requirements: [] }),
+      now: () => Date.parse(index.as_of),
+    })).rejects.toMatchObject({ reasons: ['ACTION_NOT_AUTHORIZED'] });
+  });
+
   it('asks availability for a plain direct call request when canonical call data is complete', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
@@ -1343,17 +1398,17 @@ describe('prepareAgentTurnV2', () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      current_customer_ids: [ids.turn], current_customer_messages: ['Llamame ahora'],
+      current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: ['Sí, puedo ahora'],
       proposal: proposal({
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99,
         },
         response: { messages: ['Perfecto, te llamo ahora.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request', availability: { kind: 'immediate_request', source_message_id: ids.turn, source_quote: 'Llamame ahora' } },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request', availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: 'Sí, puedo ahora' } },
         call_destination: callDestination,
       }),
     }, {
-      state_store: store(state()),
+      state_store: store(state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' })),
       contact_intake: completeIntake,
       now: () => Date.parse(index.as_of),
     });

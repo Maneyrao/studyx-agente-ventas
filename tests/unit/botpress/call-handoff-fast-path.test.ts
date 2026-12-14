@@ -111,15 +111,17 @@ function claimed(overrides: {
 }
 
 describe('matchCallHandoffFastPath', () => {
-  it('a direct request with request_call_now allowed becomes an immediate v4 request', () => {
-    const decision = matchCallHandoffFastPath(
-      claimed({
-        texts: ['Llamame ahora'],
-        allowedActions: ['request_call_now'],
-        course: 'Python',
-        route: 'call_direct_request',
-      }),
-    );
+  it('a persisted availability answer with request_call_now allowed becomes a v4 request', () => {
+    const answered = claimed({
+      texts: ['Sí, llamame'],
+      allowedActions: ['request_call_now'],
+      course: 'Python',
+      acceptedOffer: true,
+      route: 'call_direct_request',
+      awaitingReply: 'call_or_chat',
+    });
+    Object.assign(answered.conversation_state_v1!, { call_preference: 'call', call_offer_status: 'accepted' });
+    const decision = matchCallHandoffFastPath(answered);
     expect(decision).toMatchObject({
       schema_version: 4,
       response: 'Perfecto, te llamo ahora.',
@@ -384,17 +386,11 @@ describe('matchCallHandoffFastPath', () => {
     ).toBeNull();
   });
 
-  it('requires explicit present-time evidence before using the direct-call fast path', () => {
-    const decision = matchCallHandoffFastPath(
-      claimed({
-        texts: ['Llamame ahora'],
-        allowedActions: ['request_call_now'],
-        route: 'call_direct_request',
-      }),
-    );
-    expect(decision?.business_action).toMatchObject({
-      type: 'request_call_now',
-      reason: 'direct_request',
-    });
+  it('an immediacy request never dispatches: Emma must ask availability first', () => {
+    expect(matchCallHandoffFastPath(claimed({
+      texts: ['Llamame ahora'],
+      allowedActions: ['request_call_now'],
+      route: 'call_direct_request',
+    }))).toBeNull();
   });
 });
