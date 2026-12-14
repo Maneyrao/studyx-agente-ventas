@@ -4,13 +4,13 @@ import path from 'node:path';
 import ts from 'typescript';
 
 // Reviewed application source: bounded repair, partial Retell notes and acknowledged dispatch.
-// Brain v226 / canonical v132; Nov 30 and Dec 1 sales voice preserved.
+// Brain v227 / canonical v133; Nov 30 and Dec 1 sales voice preserved.
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = '0d6980a643839336b4e9538fa7c497dfa5eef43c';
-export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v226';
-export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v132';
+export const BOT_RELEASE_BASE_SHA = '41d4fdba531abe1ab34f2dda454fdb76c1a80f67';
+export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v227';
+export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v133';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
 export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
   'botpress-agent/src/lib/observability/persist-turn-evidence.ts',

@@ -492,7 +492,9 @@ describe('Agent A Brain V1', () => {
     expect(BackendProposalSchema.parse(parsed).proposed_action).toEqual(parsed.proposed_action);
     const errors = validateAgentATurnProposalV1({ proposal: parsed, context: current, planned_fact_ids: parsed.used_fact_ids, rejection_id: other });
     expect(errors?.rejections.some(r => r.subject === 'request_call_now') ?? false).toBe(variant !== 'direct');
-    expect(buildAgentABrainInstructionsV1(current)).toContain('immediate_request');
+    // v227: the brain never authorizes dialing in the same turn; the validator still accepts immediate_request.
+    expect(buildAgentABrainInstructionsV1(current)).not.toContain('immediate_request');
+    expect(buildAgentABrainInstructionsV1(current)).toContain('does not authorize dialing in the same turn');
   });
 
   it.each(['repair','revoked','ack','forged','negative','no_checkpoint'])('checks contextual availability evidence: %s', variant => {
@@ -1002,11 +1004,9 @@ describe('Agent A Brain V1', () => {
 
   it('leaves the timing of an optional call invitation to the conversational model', () => {
     expect(buildAgentABrainInstructionsV1(context())).toContain(
-      'Por iniciativa propia, ofrécela con una razón concreta',
+      'Nunca va temprano: ofrécela sólo cuando el cliente la pide, o como un escalón tardío de la negociación',
     );
-    expect(buildAgentABrainInstructionsV1(context())).toContain(
-      'Una invitación proactiva requiere que ya entiendas qué busca el cliente',
-    );
+    expect(buildAgentABrainInstructionsV1(context())).not.toContain('Por iniciativa propia, ofrécela');
   });
 
   it('does not renew a call invitation merely because the customer changes course', () => {
