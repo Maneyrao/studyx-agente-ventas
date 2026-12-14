@@ -216,6 +216,8 @@ run('direct call continuation through the receipt handler', () => {
     const sender = `1512${randomInt(10000000, 99999999)}`, incomingId = `wamid.${randomUUID()}`;
     const scope = { workspaceId, wabaId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
     await new PostgresWhatsAppRouteStore(db).create(scope, 'meta');
+    // The deployment serves this test's line; background workers only list rows of their own line.
+    vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID', scope.phoneNumberId);
     vi.stubEnv('STUDYX_WHATSAPP_PUBLIC_ENABLED', 'false');
     stubWhatsAppPilotFixture(scope, '+'+sender, ['turn','message','call','followup']);
     await captureWhatsAppWebhookBatch(slug, { businessAccountId: scope.wabaId, phoneNumberId: scope.phoneNumberId }, [{ kind: 'message',
