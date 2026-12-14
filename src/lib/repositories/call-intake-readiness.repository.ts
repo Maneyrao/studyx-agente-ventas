@@ -78,10 +78,11 @@ export async function loadCallIntakeReadinessV1(
     return { status: 'unknown', intake: intakeFromProfile(profile), requirements: [] };
   }
 
-  // The profile phone may be empty after a retraction or rejected correction;
-  // the verified WhatsApp sender number is then the default call number.
+  // A phone never set (or whose correction was rejected) defaults to the
+  // verified WhatsApp sender number. A phone the customer retracted does not:
+  // withdrawing it must not silently revert to a number they dropped.
   let intake = intakeFromProfile(profile);
-  if (!isCallablePhoneE164V1(intake.telefono)) {
+  if (!isCallablePhoneE164V1(intake.telefono) && profile.fields.telefono.status !== 'retracted') {
     const [contact] = await db<Array<{ phone: string | null }>>`
       SELECT phone FROM contacts WHERE id = ${contactId}::uuid AND deleted_at IS NULL LIMIT 1
     `;
