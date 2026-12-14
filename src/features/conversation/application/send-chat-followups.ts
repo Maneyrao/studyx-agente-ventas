@@ -1,6 +1,9 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 import { logger } from '@/lib/observability/structured-log';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
+import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours';
+import { CHAT_FOLLOWUP_WINDOW_MARGIN_MS } from '@/shared/conversation/chat-followup';
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 
 export interface DueChatFollowup {
@@ -13,13 +16,34 @@ export interface DueChatFollowup {
   topic: string;
   resume_text: string | null;
 }
-type Destination = { address: string; academyName: string; firstName: string | null };
+type Destination = {
+  address: string; academyName: string; firstName: string | null;
+  quietHours?: { phoneE164: string | null; workspaceTimezone: string; windowExpiresAt: Date };
+  /** Set when the number is owned by the direct (Meta) route. */
+  route?: { revision: number; wabaId: string; phoneNumberId: string };
+};
+/** Everything the lane's handler needs to send what this cron composed. */
+export type ChatFollowupLanePayload = {
+  address: string; text: string; authorizedEgress: ReturnType<typeof buildAuthorizedEgress>;
+  workspaceId: string; contactId: string; conversationId: string;
+};
+export type ChatFollowupLaneJob = {
+  wabaId: string; phoneNumberId: string; revision: number; payload: ChatFollowupLanePayload;
+  composedAfter: Date; windowExpiresAt: Date;
+};
+export const chatFollowupKey = (id: string) => `agent-a-chat-followup:${id}`;
+/** STUDYX_LANE_CHAT_FOLLOWUP=true moves the send onto the per-chat system lane (Meta-owned routes only). */
+const laneEnabled = () => laneOn('CHAT_FOLLOWUP');
 export interface ChatFollowupStore {
   expire(): Promise<void>;
   claimDue(): Promise<DueChatFollowup[]>;
   destination(row: DueChatFollowup): Promise<Destination | null>;
   prepare(row: DueChatFollowup, text: string): Promise<boolean>;
   finish(row: DueChatFollowup, deliveryId: string | null, reason: string | null): Promise<void>;
+  /** Move a leased booking to a later time and release the lease. */
+  defer(row: DueChatFollowup, until: Date): Promise<void>;
+  /** Hand the composed follow-up to the system lane and mark it queued so this cron does not claim it again. */
+  enqueue?(row: DueChatFollowup, job: ChatFollowupLaneJob): Promise<boolean>;
 }
 export type ComposeChatFollowup = (input: { academyName: string; firstName: string | null; topic: string }) => Promise<string>;
 
@@ -27,10 +51,13 @@ export async function sendChatFollowups(deps: {
   store: ChatFollowupStore;
   compose: ComposeChatFollowup;
   sender(destination: string): ManagedOutboundSender;
+  now?: () => Date;
 }) {
   await deps.store.expire();
   const due = await deps.store.claimDue();
   const counts = { sent: 0, blocked: 0, retryable: 0 };
+  const lane = laneEnabled();
+  const queued = { queued: 0 };
   await Promise.all(due.map(async (row) => {
     try {
       const destination = await deps.store.destination(row);
@@ -39,7 +66,26 @@ export async function sendChatFollowups(deps: {
         counts.blocked += 1;
         return;
       }
-      const { academyName, firstName, address } = destination;
+      const { academyName, firstName, address, quietHours } = destination;
+      if (quietHours) {
+        const quiet = quietHoursDecisionV1({
+          phoneE164: quietHours.phoneE164, workspaceTimezone: quietHours.workspaceTimezone,
+          now: (deps.now ?? (() => new Date()))(),
+        });
+        if (!quiet.allowed) {
+          // Same 23 h cap the booking honours: never defer into the last hour of the reply window.
+          if (quiet.nextOpenAt.getTime() >= quietHours.windowExpiresAt.getTime() - CHAT_FOLLOWUP_WINDOW_MARGIN_MS) {
+            await deps.store.finish(row, null, 'QUIET_HOURS_WINDOW_CLOSED');
+            counts.blocked += 1;
+          } else {
+            await deps.store.defer(row, quiet.nextOpenAt);
+            counts.retryable += 1;
+          }
+          return;
+        }
+      }
+      // Taken before composing: anything the contact writes while the message is being composed makes it stale.
+      const composedAfter = (deps.now ?? (() => new Date()))();
       const text = (row.resume_text ?? await deps.compose({ academyName, firstName, topic: row.topic })).trim();
       const authorizedEgress = buildAuthorizedEgress({ content: text, authorized_urls: [], protected_facts: [] });
       if (!text || !verifyAuthorizedEgress({ content: text, manifest: authorizedEgress }).ok) {
@@ -51,9 +97,17 @@ export async function sendChatFollowups(deps: {
         counts.blocked += 1;
         return;
       }
+      if (lane && destination.route && deps.store.enqueue) {
+        const windowExpiresAt = quietHours?.windowExpiresAt;
+        if (windowExpiresAt && await deps.store.enqueue(row, {
+          ...destination.route, composedAfter, windowExpiresAt,
+          payload: { address, text, authorizedEgress, workspaceId: row.workspace_id, contactId: row.contact_id, conversationId: row.conversation_id },
+        })) queued.queued += 1;
+        return;
+      }
       const result = await deps.sender(address)({
         workspaceId: row.workspace_id, contactId: row.contact_id, conversationId: row.conversation_id,
-        idempotencyKey: `agent-a-chat-followup:${row.id}`, text, authorizedEgress,
+        idempotencyKey: chatFollowupKey(row.id), text, authorizedEgress,
         preferredChannel: 'whatsapp', purpose: 'conversational',
       });
       if (isWhatsAppOperationalHold(result.reason)) { counts.retryable += 1; return; }
@@ -74,5 +128,5 @@ export async function sendChatFollowups(deps: {
       counts.retryable += 1;
     }
   }));
-  return counts;
+  return lane ? { ...counts, ...queued } : counts;
 }

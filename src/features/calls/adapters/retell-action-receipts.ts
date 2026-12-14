@@ -68,7 +68,7 @@ export async function loadRetellActionReceipts(
         WHERE request.call_id = ${callId}::uuid
           AND request.needs_resolution = false
           AND request.scheduled_at IS NOT NULL
-          AND request.appointment_state IN ('planned', 'reminded', 'reserved')
+          AND request.appointment_state IN ('planned', 'queued', 'reminded', 'reserved')
       ) AS followup_scheduled
   `;
   return {

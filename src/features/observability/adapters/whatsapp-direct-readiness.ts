@@ -9,10 +9,12 @@ async function bounded<T>(query:PromiseLike<T>&{cancel?:()=>unknown}):Promise<T>
 export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Record<string,string|undefined>>=process.env) {
  const configuration=inspectWhatsAppDirectEnvironment(env),checks=[...configuration.checks];
  let owner:string|null=null,revision:number|null=null,stuckClaimedBatches:number|null=null;
+ let systemJobs:{pending:number;held:number;dead:number;oldest_pending_age_seconds:number|null}|null=null;
  const add=(name:string,ready:boolean,reason:string)=>checks.push({name,required:true,ready,configured:ready,reason:ready?null:reason} satisfies WhatsAppCapabilityCheck);
  try {
   const query=db<{schema_ready:boolean;role_ready:boolean;application_role:boolean}[]>`
     WITH functions(signature) AS (VALUES
+      ('studyx_private.whatsapp_recover_receipt_acceptance(uuid,text,text,uuid)'),
       ('studyx_private.whatsapp_capture_ingestible(uuid,uuid,text,text)'),
       ('studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)'),
       ('studyx_private.whatsapp_reopen_batch_jobs(uuid)'),
@@ -26,6 +28,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
     columns(schema_name,table_name,column_name) AS (VALUES
       ('public','inbound_batches','direct_recovery_feedback'),
       ('public','outbound_deliveries','physical_send_completed_at'),
+      ('public','outbound_deliveries','call_offer_counted_at'),
       ('studyx_private','whatsapp_direct_attempts','receipt_applied_status'),
       ('studyx_private','whatsapp_inbox_jobs','failure_count'),
       ('studyx_private','whatsapp_inbox_jobs','settlement_kind'),
@@ -58,6 +61,14 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
    owner=route?.owner??null;revision=route?Number(route.revision):null;
    const expected=env.STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION;
    add('direct_route',owner==='meta'&&(!expected||Number(expected)===revision),'DIRECT_ROUTE_OWNER_OR_REVISION_MISMATCH');
+   let uncertainSends: number | null = null;
+   try {
+     const [row] = await bounded(db<{count:number}[]>`SELECT studyx_private.whatsapp_uncertain_send_count(
+       ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId}) AS count`);
+     uncertainSends = row.count;
+   } catch { /* Diagnostic only. Keep the channel serving other contacts. */ }
+   checks.push({name:'uncertain_contact_sends',required:false,ready:uncertainSends===0,configured:uncertainSends!==null,
+     reason:uncertainSends===0?null:uncertainSends===null?'UNCERTAIN_SEND_COUNT_UNKNOWN':'WHATSAPP_SEND_AWAITING_EVIDENCE'});
    // Claimed turns whose lease expired over 2 min ago: a live job re-claims within seconds, so nobody will finish these.
    // Reported only (not required); its own failure never flips readiness.
    try{
@@ -68,7 +79,18 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
     stuckClaimedBatches=stuck?.count??0;
    }catch{stuckClaimedBatches=null;}
    checks.push({name:'stuck_claimed_batches',required:false,ready:stuckClaimedBatches===0,configured:stuckClaimedBatches!==null,reason:stuckClaimedBatches===0?null:stuckClaimedBatches===null?'STUCK_CLAIMED_BATCHES_UNKNOWN':'STUCK_CLAIMED_BATCHES'});
+   // System-initiated sends queued in the per-chat lane. Reported only: a backlog never pauses inbound replies.
+   try{
+    const [jobs]=await bounded(db<{pending:number;held:number;dead:number;oldest_pending_age_seconds:number|null}[]>`
+      SELECT * FROM studyx_private.whatsapp_system_job_stats(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId})`);
+    systemJobs={pending:jobs.pending,held:jobs.held,dead:jobs.dead,oldest_pending_age_seconds:jobs.oldest_pending_age_seconds};
+   }catch{systemJobs=null;}
+   const sj=(name:string,bad:boolean,reason:string)=>checks.push({name,required:false,ready:systemJobs!==null&&!bad,configured:systemJobs!==null,
+     reason:systemJobs===null?'SYSTEM_JOB_COUNTS_UNKNOWN':bad?reason:null});
+   sj('system_jobs_pending',(systemJobs?.oldest_pending_age_seconds??0)>900,'SYSTEM_JOBS_PENDING_STALE');
+   sj('system_jobs_held',(systemJobs?.held??0)>0,'SYSTEM_JOBS_HELD');
+   sj('system_jobs_dead',(systemJobs?.dead??0)>0,'SYSTEM_JOBS_DEAD');
   }else add('direct_route',false,'CHANNEL_SCOPE_MISMATCH');
  }catch{add('direct_database',false,'DIRECT_DATABASE_UNAVAILABLE');}
- return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stuck_claimed_batches:stuckClaimedBatches,stabilization_mode:configuration.stabilizationMode,stabilization_blocks:configuration.stabilizationBlocks};
+ return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stuck_claimed_batches:stuckClaimedBatches,system_jobs:systemJobs,stabilization_mode:configuration.stabilizationMode,stabilization_blocks:configuration.stabilizationBlocks};
 }

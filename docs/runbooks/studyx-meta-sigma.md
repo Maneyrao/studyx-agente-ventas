@@ -67,6 +67,15 @@ En llamadas, la petición inmediata dura tres minutos antes del intento. El lím
 
 El bloque `media_recovery` sólo atiende capturas nuevas posteriores a su apertura. Si un audio o imagen tuvo un fallo transitorio, sigue sin lote y no tiene lease, un texto/etiqueta seleccionada posterior válido del mismo remitente y línea puede crear una prueba durable exacta. El mismo trabajo queda listo una sola vez: al reanudar incorpora la marca de medio no interpretado y el caption original sin descargar ni interpretar el archivo. Una prueba existente no reinicia el backoff en cada barrido. El archivo y ambos ingresos se conservan; una caída entre sus incorporaciones se retoma de forma idempotente. Un caption STOP se atiende antes de cualquier medio. La apertura no revive audios anteriores ni convierte títulos, reacciones o IDs de botones en texto válido.
 
+## Carril de trabajos del sistema (`whatsapp_system_jobs`)
+
+Orden de despliegue: **primero las migraciones `20261214010001` a `20261214010008` (las ocho, en orden), después el backend**. Cada migración corre entera en una transacción (`BEGIN/COMMIT`), de modo que las funciones de claim nunca desaparecen a mitad de `psql -f`. El código nuevo depende de ellas aun con todas las banderas apagadas: llama a `course_bonus_lane_settle` (003), lee `post_call_followup_queued_at` (004) y reclama trabajos del sistema con las firmas nuevas (001), así que desplegarlo antes de aplicarlas rompe envíos que hoy funcionan. Las banderas `STUDYX_LANE_*` nacen apagadas: con las ocho migraciones aplicadas y todas las banderas apagadas el comportamiento de envío es el anterior (cada escritor envía directo).
+
+- Carril del sistema: el drenaje reclama trabajos del sistema siempre que `STUDYX_SYSTEM_JOBS_EXECUTION` sea distinto de `off`, aunque no haya ningún `STUDYX_LANE_*` en `true`, para que un trabajo ya encolado siempre se envíe y cierre su ledger si una bandera se apaga después. Cada escritor sólo encola con su propia bandera `STUDYX_LANE_<TIPO>=true` **y** `STUDYX_SYSTEM_JOBS_EXECUTION` distinto de `off`.
+- Kill switch `STUDYX_SYSTEM_JOBS_EXECUTION=off`: los escritores vuelven al camino directo anterior, el drenaje deja de reclamar trabajos del sistema y vuelve a las firmas anteriores de claim; los que ya estaban tomados vuelven a `pending` con espera de 60 s sin contar como fallo. Los trabajos ya encolados quedan quietos hasta reactivar la ejecución.
+- Rollback: apagar las banderas `STUDYX_LANE_*` de los escritores, esperar a que `whatsapp_system_job_stats` muestre `pending` (que incluye los `leased`) en 0 manteniendo el drenaje encendido (no `off`), y recién entonces considerar revertir el código. Las migraciones no se revierten.
+- El lease de un trabajo del sistema es corto (resto del presupuesto de la invocación más 10 s, máximo 60 s) para que un worker caído frene los turnos del chat sólo unos segundos. Antes de cada envío físico el handler comprueba que su lease siga vigente; si venció, no envía y el nuevo dueño lo hace.
+
 ## Diagnóstico acotado y simulación de recuperación
 
 El operador utiliza una conexión de lectura explícita y ejecuta:
@@ -133,3 +142,10 @@ unset STUDYX_RECOVERY_PARTICIPANT
 ```
 
 La herramienta exige una única fila de lead en espera retenida por PILOT_SCOPE_DENIED, sin intentos, reserva, origen previo ni orden protegido. Revalida captura, ruta y permisos y reconstruye la proyección desde el estado confirmado. Ante un cambio entre ambas ejecuciones, revisar el destino y repetir la vista previa. Ante denegación, revisar el permiso de proyección y la configuración de la hoja sin levantar la protección global. `queued` indica que el envío sigue pendiente. Verificar la misma fila en estado `projected` y en Sheets tras el próximo procesamiento autorizado. El barrido de respaldo está previsto a las 03:40 UTC según vercel.json. No ejecutar un barrido global para probar un caso individual.
+
+
+## Invitaciones y envíos pendientes de confirmación
+
+Aplicar las migraciones `20261213010001` y `20261213010002` antes de publicar esta versión. La primera vincula cada nueva invitación de Emma por Meta a la burbuja que la contiene y al ciclo de venta. La invitación consume un cupo al confirmar el envío y el cron de silencio descarta una invitación que ya salió en ese turno. La segunda permite que otros contactos de la línea continúen cuando un envío queda incierto.
+
+En `/api/ready/whatsapp`, la comprobación `uncertain_contact_sends` avisa si quedan envíos sin resolver. El proceso de recuperación y los recibos entrantes pueden confirmar el intento por su identificador de Meta o, si se perdió la respuesta HTTP, por un recibo que identifique el intento y al destinatario. Mientras falte esa evidencia, conservar el intento para conciliación y evitar su reenvío manual. El cambio de dueño del número espera a que se resuelvan las reservas pendientes.

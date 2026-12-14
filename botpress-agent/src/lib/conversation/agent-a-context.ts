@@ -161,14 +161,16 @@ function inputCapabilityV1(claimed: ClaimedTurn): NonNullable<AgentAContextV1['t
 }
 
 function callDestinationSourcesV1(claimed: ClaimedTurn): ReadonlyArray<{ id: string; text: string }> {
+  // The verified sender country lets national formats ("11 5555 1234") be offered as evidence.
+  const verifiedPhone = claimed.contact_intake?.telefono ?? null;
   const candidates = [
     ...claimed.context.recent_turns.flatMap((turn) => (
-      turn.direction === 'inbound' && turn.id && containsCompleteInternationalPhoneV1(turn.content)
+      turn.direction === 'inbound' && turn.id && containsCompleteInternationalPhoneV1(turn.content, verifiedPhone)
         ? [{ id: turn.id, text: turn.content }]
         : []
     )),
     ...claimed.context.batch_messages.flatMap((message) => (
-      containsCompleteInternationalPhoneV1(message.content)
+      containsCompleteInternationalPhoneV1(message.content, verifiedPhone)
         ? [{ id: message.id, text: message.content }]
         : []
     )),
@@ -686,8 +688,11 @@ export function buildAgentAContextV1(
     && claimed.policy.may_respond && !claimed.contact.blocked && claimed.sales_context.active_call === null
     && inputCapability.status === 'understood'
     && !['handoff','closed'].includes(effectiveStage) && callIntakeReadiness?.status === 'ready';
-  const callExecutionNextStep = interpretAvailability
-    ? awaitingCallAvailability ? 'interpret_availability' as const : 'interpret_immediate' as const
+  // Owner 2026-12-14: Emma always asks "can you take the call now?" first. An
+  // immediacy request only leads to that question (confirm_availability); the
+  // dispatch needs the answer, so interpret_immediate is no longer produced.
+  const callExecutionNextStep = interpretAvailability && awaitingCallAvailability
+    ? 'interpret_availability' as const
     : claimed.sales_context.active_call === null && callIntentRemainsActive
       && (currentCallRequest
         || (!claimed.chat_followup?.reply_is_chat_only && effectiveCallPreference === 'call' && effectiveCallOfferStatus === 'accepted'))

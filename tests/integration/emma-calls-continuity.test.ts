@@ -118,12 +118,12 @@ run('Emma: call interpretation, inbox recovery and post-call continuity together
     await Promise.all([drain('receipt-one'), drain('receipt-two')]);
   }
 
-  it('reserves the first immediate request from verified WhatsApp ownership before any sales state', async () => {
+  // Owner 2026-12-14: always ask availability. A first «llámame ahora», even with complete data, never
+  // reserves or dials in that turn; the delivered-yes path below is the only dispatch authority.
+  it('never reserves or dials on a first immediate request, even with complete WhatsApp-verified data', async () => {
     const sender = `1512${randomInt(10000000, 99999999)}`;
     const profile = await writtenProfile(sender);
     const before = voice.placeCall.mock.calls.length;
-    expect(await db`SELECT 1 FROM conversation_sales_context_states_v1 WHERE conversation_id=${profile.conversation_id}::uuid
-      UNION SELECT 1 FROM sales_context_states WHERE conversation_id=${profile.conversation_id}::uuid`).toHaveLength(0);
     const f = transport(async () => {
       const [turn] = await db`SELECT id FROM messages WHERE contact_id=${profile.contact_id}::uuid
         AND direction='inbound' AND content='llámame ahora'`;
@@ -132,12 +132,11 @@ run('Emma: call interpretation, inbox recovery and post-call continuity together
     });
     await capture(sender, 'llámame ahora');
     await drain('first-immediate');
-    expect(await db`SELECT workspace_id FROM call_sessions WHERE contact_id=${profile.contact_id}::uuid`)
-      .toEqual([{ workspace_id: workspaceId }]);
-    expect(voice.placeCall.mock.calls.length).toBe(before);
     for (const part of f.sent) await acknowledge(sender, part.id);
     await drain('first-immediate-replay');
-    expect(voice.placeCall.mock.calls.length - before).toBe(1);
+    expect(await db`SELECT id FROM call_sessions WHERE contact_id=${profile.contact_id}::uuid`).toHaveLength(0);
+    expect(voice.placeCall.mock.calls.length).toBe(before);
+    expect(f.sent.map(part => part.text).join(' ')).not.toMatch(/te llamo ahora/i);
   }, 90000);
 
   it('recovers a recognized request, asks availability without an invitation, then dispatches once after a delivered yes', async () => {

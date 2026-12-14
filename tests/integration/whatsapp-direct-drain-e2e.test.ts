@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server';
 import { GET as appointmentCron } from '@/app/api/cron/call-appointments/route';
-import { sendSilenceOffers } from '@/features/conversation/application/silence-call-offers';
+import { sendSilenceOffers, claimSilenceOffers, queueSilenceOffer } from '@/features/conversation/application/silence-call-offers';
 import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
 import { randomUUID, randomInt } from 'node:crypto';
@@ -8,6 +8,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { sql } from '@/lib/db/orchestrator';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
+import { processSystem, systemJobHandlers } from '@/features/messaging/application/run-whatsapp-system-job';
+import '@/features/messaging/application/system-jobs';
+import * as turnPorts from '@/features/messaging/application/whatsapp-direct-turn-ports';
 import { processCapture, processStatus } from '@/features/messaging/application/run-whatsapp-direct-job';
 import { PostgresWhatsAppInboxJobs } from '@/features/messaging/adapters/postgres-whatsapp-inbox-jobs';
 import { captureWhatsAppWebhookBatch } from '@/features/messaging/adapters/postgres-whatsapp-webhook-inbox';
@@ -18,12 +21,13 @@ import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgr
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const draft = 'Qué te gustaría lograr con lo que aprendas?';
 
-type Transport = { typing?: { id: string; at: number; sends: number }[]; requests: number; sends: number; instructions: string[]; failSends?: boolean };
+type Transport = { typing?: { id: string; at: number; sends: number }[]; requests: number; sends: number; instructions: string[]; failSends?: boolean; modelAt?: number[] };
 function stubTransport(state: Transport) {
   vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
     const target = new URL(request instanceof Request ? request.url : String(request));
     if (target.href === 'https://api.deepseek.com/responses') {
       state.requests++;
+      (state.modelAt ??= []).push(Date.now());
       state.instructions.push(JSON.parse(String(init?.body)).instructions);
       return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
         schema_version: 1, move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
@@ -155,6 +159,36 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(await jobStates([id])).toEqual(['completed']);
   }, 60_000);
 
+  it('re-claims its own batch right after a failed turn instead of waiting out the 120 s lease', async () => {
+    const transport: Transport = { requests: 0, sends: 0, instructions: [] };
+    stubTransport(transport);
+    let failedAt = 0;
+    const turn = vi.spyOn(turnPorts, 'createConfiguredDirectTurnPorts')
+      .mockImplementationOnce(async () => { failedAt = Date.now(); throw new Error('SYNTHETIC_TURN_FAILURE'); });
+    const id = await capture(`1512${randomInt(10000000, 99999999)}`, 'Me interesa inglés');
+    const counts = await drain('fails-once');
+    turn.mockRestore();
+    expect(counts.failed).toBe(1);
+    expect(failedAt).toBeGreaterThan(0);
+    expect(transport.modelAt![0] - failedAt).toBeLessThan(5000);
+    expect(transport.requests).toBe(1);
+    expect(transport.sends).toBe(1);
+    expect(await jobStates([id])).toEqual(['completed']);
+  }, 60_000);
+
+  it('does not release a batch whose decision was committed', async () => {
+    const transport: Transport = { requests: 0, sends: 0, instructions: [], failSends: true };
+    stubTransport(transport);
+    const id = await capture(`1512${randomInt(10000000, 99999999)}`, 'Me interesa inglés');
+    await drain('committed');
+    const [batch] = await db`SELECT b.id,b.state,b.claimed_by FROM inbound_batches b JOIN studyx_private.whatsapp_webhook_inbox cap ON cap.direct_batch_id=b.id WHERE cap.id=${id}::uuid`;
+    const claimedBy = batch.claimed_by ?? 'whatsapp-direct:none';
+    await db`UPDATE inbound_batches SET state='claimed',claimed_by=${claimedBy},claim_token=coalesce(claim_token,gen_random_uuid()),claimed_at=coalesce(claimed_at,now()),
+      lease_until=now()+interval '2 minutes',completed_at=NULL WHERE id=${batch.id}::uuid`;
+    expect((await db`SELECT release_inbound_batch_claim(${batch.id}::uuid,${claimedBy}) AS released`)[0].released).toBe(false);
+    expect((await db`SELECT lease_until>now() AS live FROM inbound_batches WHERE id=${batch.id}::uuid`)[0].live).toBe(true);
+  }, 120_000);
+
   it('never resends after an uncertain acknowledgement', async () => {
     const transport: Transport = { requests: 0, sends: 0, instructions: [], failSends: true };
     stubTransport(transport);
@@ -169,8 +203,7 @@ run('direct WhatsApp end to end through the drain', () => {
   }, 120_000);
 
   async function silentTurn(publicMode = false) {
-    // An uncertain send intentionally fences the entire number. Give each
-    // scenario its own route rather than releasing another test's reservation.
+    // Each scenario owns its route, participants and pilot settings.
     account.phoneNumberId = String(randomInt(10000000, 99999999));
     vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID',account.phoneNumberId);
     await new PostgresWhatsAppRouteStore(db).create({
@@ -198,7 +231,7 @@ run('direct WhatsApp end to end through the drain', () => {
     };
     const compose = vi.fn(async () => 'Te gustaría que sigamos por llamada para resolver tus dudas?');
     const execute = (before?:()=>Promise<void>) => sendSilenceOffers(db,
-      {workspaceSlug:slug,phoneId:scope.phoneNumberId}, {compose,
+      {workspaceSlug:slug,phoneId:scope.phoneNumberId}, {compose,now:()=>new Date('2026-12-13T20:00:00Z'),
         sender:(dest, check)=>createManagedOutboundSender(db,dest,undefined,true,async()=>{
           await before?.();
           return check();
@@ -239,6 +272,9 @@ run('direct WhatsApp end to end through the drain', () => {
     for (const key of ['BOTPRESS_MANAGED_EGRESS_TOKEN','BOTPRESS_MANAGED_EGRESS_BOT_ID']) vi.stubEnv(key,undefined);
     vi.stubEnv('STUDYX_SILENCE_CALL_PHONE_NUMBER_ID',f.scope.phoneNumberId);
     vi.stubEnv('STUDYX_SILENCE_CALL_OFFERS_ENABLED','false');
+    // The route reads the wall clock for quiet hours: pin it to 17:00 in Buenos Aires (Date only).
+    vi.useFakeTimers({toFake:['Date']});
+    vi.setSystemTime(new Date('2026-12-13T20:00:00Z'));
     const cron = async()=> (await appointmentCron(new NextRequest('https://example.test/api/cron/call-appointments',
       {headers:{authorization:'Bearer fixture'}}))).json();
     expect((await cron()).silence_offers).toBeUndefined();
@@ -253,6 +289,7 @@ run('direct WhatsApp end to end through the drain', () => {
     vi.stubGlobal('fetch',sent);
     expect((await cron()).silence_offers).toMatchObject({sent:1});
     expect((await cron()).silence_offers.sent).toBe(0);
+    vi.useRealTimers();
     expect(sent).toHaveBeenCalledTimes(2);
     expect(await f.state()).toMatchObject({call_offer_count:1,awaiting_reply:'call_or_chat',silence_offer_reservation:null});
     expect(await db`SELECT 1 FROM agent_a_silence_offers f JOIN agent_a_voice_offers v ON v.id=f.decision_id AND f.offered_at=v.created_at
@@ -291,4 +328,150 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(f.compose).not.toHaveBeenCalled();
     expect(f.transport.sends).toBe(1);
   },60000);
+
+  describe('silence offers on the system lane (STUDYX_LANE_SILENCE_OFFER)', () => {
+    const at = (iso: string) => ({ processSystem: async (job: Parameters<typeof processSystem>[0]) => { try { return await processSystem(job, { now: () => new Date(iso) }); } catch (error) { console.error(error); throw error; } } });
+    const laneDrain = (worker: string, iso = '2026-12-13T20:00:00Z') =>
+      drainWhatsAppInbox({ enabled: true, jobs: jobs(), workerId: worker, deadlineMs: 45_000, processCapture, processStatus, ...at(iso) });
+    const laneJob = async (contactId: string) => (await db`SELECT * FROM studyx_private.whatsapp_system_jobs
+      WHERE contact_id=${contactId}::uuid AND kind='silence_offer'`)[0];
+    const ledger = async (contactId: string) => (await db`SELECT * FROM agent_a_silence_offers WHERE contact_id=${contactId}::uuid`)[0];
+    /** The fixed clock stands in for a day-time execution: lift the 30 minute window so only the gate under test decides. */
+    const openWindow = (contactId: string) => db`UPDATE studyx_private.whatsapp_system_jobs SET not_after='2099-01-01' WHERE contact_id=${contactId}::uuid`;
+
+    it('flag off: the cron sends directly and enqueues nothing', async () => {
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).sent).toBe(1);
+      expect(f.transport.sends).toBe(2);
+      expect(await laneJob(f.row.contact_id)).toBeUndefined();
+    }, 60000);
+
+    it('queues instead of sending, keeps the offer out of the cron, and the drain sends it once', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      const queued = await f.execute();
+      expect(queued).toMatchObject({ sent: 0, queued: 1 });
+      expect(f.transport.sends).toBe(1);
+      const job = await laneJob(f.row.contact_id);
+      expect(job).toMatchObject({ state: 'pending', idempotency_key: `silence-call:${job.ledger_id}`, quiet_policy: 'contact_hours' });
+      const [{ ok }] = await db`SELECT abs(extract(epoch FROM j.not_after - (d.submitted_at + interval '30 minutes'))) < 1 AS ok FROM studyx_private.whatsapp_system_jobs j,
+        outbound_deliveries d WHERE j.id=${job.id}::uuid AND d.id=${f.row.id}`;
+      expect(ok).toBe(true);
+      expect(await f.state()).toMatchObject({ silence_offer_reservation: null, call_offer_count: 0 });
+      // The cron neither re-claims nor re-queues it, however long it waits in the lane.
+      expect((await f.execute()).queued).toBeUndefined();
+      expect(f.compose).toHaveBeenCalledTimes(1);
+      await openWindow(f.row.contact_id);
+      expect(await laneDrain('lane-send')).toMatchObject({ failed: 0 });
+      expect(f.transport.sends).toBe(2);
+      expect(await laneJob(f.row.contact_id)).toMatchObject({ state: 'completed', settlement_kind: 'completed' });
+      expect(await f.state()).toMatchObject({ call_offer_count: 1, awaiting_reply: 'call_or_chat', silence_offer_reservation: null });
+      expect((await ledger(f.row.contact_id)).offered_at).not.toBeNull();
+      await laneDrain('lane-again');
+      expect((await f.execute()).sent).toBe(0);
+      expect(f.transport.sends).toBe(2);
+    }, 60000);
+
+    it('a contact write after the compose supersedes the job: no send, ledger handled', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).queued).toBe(1);
+      await capture(f.sender, 'Prefiero chat'); f.enable();
+      await openWindow(f.row.contact_id);
+      // The new inbound's batch window closes on the DB clock: drain until its turn and then the job have run.
+      for (let i = 0; i < 20 && (await laneJob(f.row.contact_id)).state !== 'completed'; i++) {
+        await new Promise(resolve => setTimeout(resolve, 1_000));
+        await laneDrain(`lane-superseded-${i}`);
+      }
+      expect(await laneJob(f.row.contact_id)).toMatchObject({ state: 'completed', settlement_kind: 'superseded' });
+      expect(await ledger(f.row.contact_id)).toMatchObject({ delivery_id: null });
+      expect((await ledger(f.row.contact_id)).stopped_at).not.toBeNull();
+      expect(await f.state()).toMatchObject({ call_offer_count: 0, silence_offer_reservation: null });
+    }, 60000);
+
+    it('quiet hours at execution reschedule the job and release nothing it never reserved', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).queued).toBe(1);
+      await openWindow(f.row.contact_id);
+      await laneDrain('lane-quiet', '2026-12-13T06:23:00Z');
+      const job = await laneJob(f.row.contact_id);
+      expect(job).toMatchObject({ state: 'pending', last_reason_code: 'QUIET_HOURS_DEFERRED' });
+      expect(f.transport.sends).toBe(1);
+      expect((await ledger(f.row.contact_id)).stopped_at).toBeNull();
+      expect(await f.state()).toMatchObject({ silence_offer_reservation: null });
+    }, 60000);
+
+    it('a job that waits past its 30 minute window expires without sending', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).queued).toBe(1);
+      await laneDrain('lane-expired', new Date(Date.now() + 20 * 60_000).toISOString());
+      expect(await laneJob(f.row.contact_id)).toMatchObject({ state: 'completed', settlement_kind: 'expired' });
+      expect(f.transport.sends).toBe(1);
+      expect((await ledger(f.row.contact_id)).stopped_at).not.toBeNull();
+    }, 60000);
+
+    it('a crash-rerun runs the handler and settler twice and sends once', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).queued).toBe(1);
+      await openWindow(f.row.contact_id);
+      await laneDrain('lane-crash');
+      const row = await laneJob(f.row.contact_id);
+      const job = { ...row, systemJobId: row.id, idempotencyKey: row.idempotency_key, payload: row.payload } as never;
+      expect(await systemJobHandlers.silence_offer!(job)).toEqual({ outcome: 'sent', reason: null });
+      expect(f.transport.sends).toBe(2);
+      expect(await f.state()).toMatchObject({ call_offer_count: 1 });
+    }, 60000);
+
+    it('an uncertain acknowledgement freezes the job and keeps the slot held', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).queued).toBe(1);
+      await openWindow(f.row.contact_id);
+      f.transport.failSends = true;
+      await laneDrain('lane-uncertain');
+      expect(await laneJob(f.row.contact_id)).toMatchObject({ state: 'held', last_reason_code: 'LOGICAL_SEND_UNCERTAIN' });
+      expect(f.transport.sends).toBe(2);
+      await laneDrain('lane-uncertain-2');
+      expect(f.transport.sends).toBe(2);
+      expect((await f.state()).silence_offer_reservation).toBeTruthy();
+      expect((await f.state()).call_offer_count).toBe(0);
+      expect((await ledger(f.row.contact_id)).stopped_at).not.toBeNull();
+    }, 60000);
+    it('cancel-while-queued: a stopped ledger row is never sent and its job ends terminally', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).queued).toBe(1);
+      await openWindow(f.row.contact_id);
+      await db`UPDATE agent_a_silence_offers SET stopped_at=now() WHERE contact_id=${f.row.contact_id}::uuid`;
+      await laneDrain('lane-cancel');
+      expect(await laneJob(f.row.contact_id)).toMatchObject({ state: 'dead', last_reason_code: 'SILENCE_OFFER_NOT_QUEUED' });
+      expect(f.transport.sends).toBe(1);
+      expect(await f.state()).toMatchObject({ call_offer_count: 0, silence_offer_reservation: null });
+    }, 60000);
+
+    it('quarantine-while-queued: a quarantined source capture is never sent and its job ends terminally', async () => {
+      vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      expect((await f.execute()).queued).toBe(1);
+      await openWindow(f.row.contact_id);
+      await db`UPDATE studyx_private.whatsapp_webhook_inbox SET pilot_quarantined_at=now()
+        WHERE workspace_id=${workspaceId}::uuid AND payload#>>'{message,from}'=${f.sender}`;
+      await laneDrain('lane-quarantine');
+      expect(await laneJob(f.row.contact_id)).toMatchObject({ state: 'dead' });
+      expect(f.transport.sends).toBe(1);
+      expect((await ledger(f.row.contact_id)).stopped_at).not.toBeNull();
+      expect(await f.state()).toMatchObject({ call_offer_count: 0, silence_offer_reservation: null });
+    }, 60000);
+
+    it('a failed CAS (offer stopped before queuing) enqueues no job', async () => {
+      const f = await silentTurn(); f.enable(); await f.age(16);
+      const [claimed] = await claimSilenceOffers(db, { workspaceSlug: slug, phoneId: f.scope.phoneNumberId });
+      await db`UPDATE agent_a_silence_offers SET body='Te llamo?', stopped_at=now() WHERE decision_id=${claimed.decision_id}`;
+      expect(await queueSilenceOffer(db, { workspaceSlug: slug, phoneId: f.scope.phoneNumberId }, claimed, 'Te llamo?', {})).toBe(false);
+      expect(await laneJob(f.row.contact_id)).toBeUndefined();
+    }, 60000);
+  });
 });

@@ -307,7 +307,7 @@ export async function reserveCallForDecision(
     if (
       !source
       || !source.content.includes(sourceQuote)
-      || !callDestinationQuoteContainsPhoneV1(sourceQuote, requestedDestination.phone_e164)
+      || !callDestinationQuoteContainsPhoneV1(sourceQuote, requestedDestination.phone_e164, callPhone)
     ) {
       throw new CallRequestRejectedError('CALL_DESTINATION_EVIDENCE_INVALID');
     }
@@ -325,7 +325,7 @@ export async function reserveCallForDecision(
     if (newerInbound.length >= 25) {
       throw new CallRequestRejectedError('CALL_DESTINATION_STALE');
     }
-    const laterPhones = newerInbound.flatMap((message) => completeInternationalPhonesV1(message.content));
+    const laterPhones = newerInbound.flatMap((message) => completeInternationalPhonesV1(message.content, callPhone));
     if (laterPhones.some((phone) => phone !== requestedDestination.phone_e164)) {
       throw new CallRequestRejectedError('CALL_DESTINATION_SUPERSEDED');
     }

@@ -9,12 +9,16 @@ const TWO_DIGIT_COUNTRY_CODES = new Set([
   '92', '93', '94', '95', '98',
 ]);
 
+// Toll-free and premium ranges are never a person's phone.
+const NANP_SERVICE_AREA_CODES = ['800', '833', '844', '855', '866', '877', '888', '900'];
+
 // NANP area codes outside the US and Canada. They share +1 but bill as
 // international calls and are the classic toll-fraud ("one ring") ranges.
 const NANP_NON_DOMESTIC_AREA_CODES = new Set([
   '242', '246', '264', '268', '284', '340', '345', '441', '473', '649', '658',
   '664', '670', '671', '684', '721', '758', '767', '784', '787', '809', '829',
   '849', '868', '869', '876', '939',
+  ...NANP_SERVICE_AREA_CODES,
 ]);
 
 export function countryCallingCodeV1(phoneE164: string): string {
@@ -57,26 +61,80 @@ export interface CallDestinationV1 {
   readonly source_quote: string;
 }
 
-/**
- * Extract complete international phone tokens without accepting a requested
- * number as a prefix of a longer, separator-formatted number.
- */
-export function completeInternationalPhonesV1(text: string): string[] {
+function internationalPhonesV1(text: string): string[] {
   return [...text.matchAll(/\+[1-9][\d\s().-]*/gu)]
     .map((match) => `+${match[0].replace(/\D/gu, '')}`)
     .filter((phone) => CALL_DESTINATION_E164_PATTERN.test(phone));
 }
 
+/**
+ * A national-format number (no "+") is read only against the verified
+ * sender's country, and only for Argentina (+54, mobile "9") and NANP (+1).
+ * Exactly ten national digits (AR may add a leading trunk "0"; NANP a leading
+ * "1"): a fragment or a longer digit run is never a number. The result is a
+ * candidate only; the same-country and NANP fraud guard still decide it.
+ */
+function nationalPhonesV1(text: string, verifiedE164: string): string[] {
+  if (!CALL_DESTINATION_E164_PATTERN.test(verifiedE164)) return [];
+  const country = countryCallingCodeV1(verifiedE164);
+  if (country !== '54' && country !== '1') return [];
+  const rest = text.replace(/\+[1-9][\d\s().-]*/gu, ' ; ');
+  const phones: string[] = [];
+  for (const match of rest.matchAll(/(?<!\d)\d(?:[\d\s().-]*\d)?/gu)) {
+    if (!looksLikePhoneToken(match[0], rest.slice(Math.max(0, match.index - 30), match.index),
+      rest.slice(match.index + match[0].length, match.index + match[0].length + 2))) continue;
+    let digits = match[0].replace(/\D/gu, '');
+    if (country === '54') {
+      if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+      // Geographic area codes start with 1, 2 or 3; a leading "15" is the
+      // mobile prefix without its area code, and 0800/0810/6xx are service
+      // lines. AR landlines are not told apart from mobiles: the mobile "9"
+      // is always inserted, so a landline written nationally dials as mobile.
+      if (/^[123]\d{9}$/u.test(digits) && !digits.startsWith('15')) phones.push(`+549${digits}`);
+    } else {
+      if (digits.length === 11 && digits.startsWith('1')) digits = digits.slice(1);
+      if (/^[2-9]\d{2}[2-9]\d{6}$/u.test(digits) && !NANP_SERVICE_AREA_CODES.includes(digits.slice(0, 3))) {
+        phones.push(`+1${digits}`);
+      }
+    }
+  }
+  return phones;
+}
+
+const IDENTIFIER_CONTEXT = /(?:pedido|orden|order|dni|cuit|cuil|factura|ticket|c[oó]digo)(?:\s+(?:es|era|fue))?(?:\s+(?:el|la))?(?:\s+(?:n[°º.ro]*|n[uú]mero|id))?[\s:#.-]*$/iu;
+
+/** A phone is digit groups split by exactly one space, dash or dot (the first
+ * group may be closed by a parenthesis); never an amount, range, date, time or identifier. */
+function looksLikePhoneToken(token: string, before: string, after: string): boolean {
+  const flat = token.replace(/^(\d+)\)/u, '$1');
+  if (!/^\d+(?:[ .-]\d+)*$/u.test(flat)) return false;
+  if (/^0800|^0810/u.test(flat)) return false;
+  if (/^\d{4}-\d{1,2}-\d{1,2}|^\d{1,2}[/-]\d{1,2}[/-]\d{2,4}/u.test(flat) || /^:\d/u.test(after)) return false;
+  // "50.000", "30.123.456" read as thousands; only the 3.3.4 NANP shape keeps its dots.
+  if (/(?<!\d)\d{1,3}\.\d{3}(?!\d)/u.test(flat) && !/^\d{3}\.\d{3}\.\d{4}$/u.test(flat)) return false;
+  return !IDENTIFIER_CONTEXT.test(before);
+}
+
+/**
+ * Extract complete phone tokens without accepting a requested number as a
+ * prefix of a longer, separator-formatted number. With the verified sender
+ * number, national formats of that country are also recognized.
+ */
+export function completeInternationalPhonesV1(text: string, verifiedE164?: string | null): string[] {
+  return [...internationalPhonesV1(text), ...(verifiedE164 ? nationalPhonesV1(text, verifiedE164) : [])];
+}
+
 export function callDestinationQuoteContainsPhoneV1(
   quote: string,
   phoneE164: string,
+  verifiedE164?: string | null,
 ): boolean {
   const requested = `+${phoneE164.replace(/\D/gu, '')}`;
-  return completeInternationalPhonesV1(quote).includes(requested);
+  return completeInternationalPhonesV1(quote, verifiedE164).includes(requested);
 }
 
-export function containsCompleteInternationalPhoneV1(text: string): boolean {
-  return completeInternationalPhonesV1(text).length > 0;
+export function containsCompleteInternationalPhoneV1(text: string, verifiedE164?: string | null): boolean {
+  return completeInternationalPhonesV1(text, verifiedE164).length > 0;
 }
 
 type PhoneProfileUpdateV1 = {

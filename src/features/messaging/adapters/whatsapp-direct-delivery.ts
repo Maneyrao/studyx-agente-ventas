@@ -25,9 +25,9 @@ export type DirectWhatsAppDeps = {
   recordReport?: typeof recordDeliveryReport;
   sleep?: (ms: number) => Promise<void>;
 };
-type Part = { conversation_id:string; destination: string; content: string; metadata: Record<string, unknown>; contact_id: string; window_open: boolean; fresh: boolean; opt_out_ack: boolean; inbound_content: string };
+type Part = { conversation_id:string; destination: string; content: string; metadata: Record<string, unknown>; contact_id: string; window_open: boolean; fresh: boolean; invitation_current: boolean; opt_out_ack: boolean; inbound_content: string };
 type Attempt = { outbound_id: string; trace_id: string; attempt: number; provider_message_id: string | null; accepted_at: Date | null;
-  delivered_at: Date | null; read_at: Date | null; failed_at: Date | null; route_token: string; error_code: string | null };
+  sent_at: Date | null; delivered_at: Date | null; read_at: Date | null; failed_at: Date | null; route_token: string; error_code: string | null };
 
 /** Persisted part identity is authoritative. Input text never grants authorization. */
 async function loadPart(db: DbClient, i: DirectWhatsAppInput, part: AuthorizedWhatsAppPart): Promise<Part | null> {
@@ -35,6 +35,11 @@ async function loadPart(db: DbClient, i: DirectWhatsAppInput, part: AuthorizedWh
   const [row] = await db<Part[]>`SELECT od.conversation_id,od.destination,m.content,m.metadata,od.contact_id,origin.content AS inbound_content,
     (ad.intent='opt_out' AND ad.response_type='opt_out_ack' AND ad.reason_code='EXPLICIT_OPT_OUT_ACK'
       AND p.part_index=0 AND origin.metadata @> '{"opt_out_ack_eligible":true}'::jsonb) AS opt_out_ack,
+    (od.call_offer_cycle_id IS NULL OR EXISTS(SELECT 1 FROM conversation_sales_context_states_v1 s
+      WHERE s.conversation_id=od.conversation_id AND s.contact_id=od.contact_id AND s.workspace_id=${s.workspaceId}::uuid
+        AND coalesce(s.call_offer_cycle_id,s.conversation_id)=od.call_offer_cycle_id
+        AND s.call_preference='unknown' AND s.call_offer_status IN ('not_offered','offered')
+        AND s.call_offer_count + CASE WHEN s.silence_offer_reservation IS NULL THEN 0 ELSE 1 END < 2)) AS invitation_current,
     EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox cap WHERE cap.kind='message'
       AND cap.workspace_id=${s.workspaceId}::uuid AND cap.business_account_id=${s.wabaId} AND cap.phone_number_id=${s.phoneNumberId}
       AND cap.payload#>>'{message,from}'=si.sender_id AND cap.occurred_at > clock_timestamp()-interval '24 hours'
@@ -88,12 +93,31 @@ async function settleConfirmedRefusal(db:DbClient,row:Attempt,deps:DirectWhatsAp
       AND od.state='dead_letter' AND oe.state='failed_retryable'`;
 }
 /**
+ * Follow-ups scheduled when a decision was committed assume its message reaches the customer. Once every part of
+ * that decision is cancelled unsent, they are cancelled in the same transaction (CAS on pending / offered).
+ */
+async function cancelFollowupsOfUnsentDecision(tx: DbClient, messageId: string, reason: string) {
+  const parts = tx`SELECT sibling.message_id FROM agent_decision_outbound_parts own
+    JOIN agent_decision_outbound_parts sibling ON sibling.decision_id=own.decision_id WHERE own.message_id=${messageId}::uuid
+      AND NOT EXISTS(SELECT 1 FROM agent_decision_outbound_parts other JOIN outbound_deliveries od ON od.message_id=other.message_id
+        WHERE other.decision_id=own.decision_id AND od.state<>'cancelled')`;
+  const followups = await tx<Array<{ id: string; offer_id: string; kind: string }>>`UPDATE course_bonus_followups
+    SET status='cancelled',terminal_reason=${reason},claim_token=NULL,claimed_by=NULL,lease_until=NULL
+    WHERE (status='pending' OR (status='ambiguous' AND terminal_reason='COURSE_BONUS_LANE_QUEUED'))
+      AND source_outbound_message_id IN (${parts}) RETURNING id,offer_id,kind`;
+  await tx`SELECT studyx_private.course_bonus_lane_settle(${followups.map(followup => followup.id)}::uuid[],'UNSENT_DECISION')`;
+  for (const followup of followups) if (followup.kind === 'promotion_review') await tx`UPDATE promotion_offers
+    SET status='cancelled',cancel_reason=${reason} WHERE id=${followup.offer_id}::uuid AND status='pending_review'`;
+  await tx`UPDATE agent_a_chat_followups SET state='cancelled',lease_token=NULL,lease_until=NULL,result_reason=${reason}
+    WHERE state='offered' AND offer_message_id IN (${parts})`;
+}
+/**
  * A part held before any provider call because the customer wrote again, or the 24h window closed, will
  * never be sent: leaving it leased makes reconciliation later pause it as ambiguous. Cancel it only when
  * nothing was sent (no attempt row, no provider id); every other hold reason keeps the part retryable.
  * The route reservation is released by the caller's `finally`.
  */
-const CANCELLABLE_HOLDS = new Set(['NEWER_INBOUND', 'WHATSAPP_WINDOW_CLOSED']);
+const CANCELLABLE_HOLDS = new Set(['NEWER_INBOUND', 'WHATSAPP_WINDOW_CLOSED', 'CALL_INVITATION_EXPIRED']);
 async function cancelUnsentPart(db: DbClient, part: AuthorizedWhatsAppPart, reason: string) {
   if (!CANCELLABLE_HOLDS.has(reason)) return;
   // One transaction (a savepoint when the caller already holds one): a delivery is never cancelled while its outbox event stays live.
@@ -106,6 +130,7 @@ async function cancelUnsentPart(db: DbClient, part: AuthorizedWhatsAppPart, reas
       RETURNING od.id`;
     if (rows.length) await tx`UPDATE outbox_events SET state='cancelled',lease_until=NULL,leased_by=NULL,last_error_code=${reason}
       WHERE delivery_id=${rows[0].id}::uuid AND state IN ('pending','leased','failed_retryable')`;
+    if (rows.length) await cancelFollowupsOfUnsentDecision(tx, part.id, reason);
     return rows;
   });
   if (!cancelled.length) return;
@@ -170,6 +195,10 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
         if (row) await cancelUnsentPart(db, part, reason);
         results.push(held(reason)); break;
       }
+      if (!row.invitation_current) {
+        await cancelUnsentPart(db, part, 'CALL_INVITATION_EXPIRED');
+        results.push(held('CALL_INVITATION_EXPIRED')); break;
+      }
       const facts = await new PostgresChannelIdentityStore(db).loadEligibilityFacts(i.scope.workspaceId, row.contact_id);
       if (!facts || !evaluateSendEligibility(row.opt_out_ack && isExplicitOptOut(row.inbound_content)
         ? { ...facts, consentByChannel: { ...facts.consentByChannel, whatsapp: 'unknown' } } : facts).allowed) { results.push(held('CONTACT_NOT_ELIGIBLE')); break; }
@@ -213,7 +242,7 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
             const fresh = await loadPart(db, i, part);
             const permission = await new PostgresChannelIdentityStore(db).loadEligibilityFacts(i.scope.workspaceId, row.contact_id);
             const owner = await routes.resolve(i.scope);
-            if (!fresh?.fresh || !fresh.window_open || !permission || !evaluateSendEligibility(permission).allowed
+            if (!fresh?.fresh || !fresh.window_open || !fresh.invitation_current || !permission || !evaluateSendEligibility(permission).allowed
               || owner?.owner !== 'meta' || owner.revision !== i.revision)
               throw new ConfirmedChannelError('permanent', 'WHATSAPP_RETRY_NO_LONGER_ALLOWED');
           }
@@ -244,12 +273,28 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
   return results;
 }
 
+/** A signed callback can recover the provider id when its original HTTP response was lost. */
+async function recoverUnacknowledgedWhatsAppSends(scope: WhatsAppScope, deps: DirectWhatsAppDeps, captureId?: string) {
+  const db = deps.db ?? sql;
+  const rows = await db<{outbound_id: string; attempt: number; trace_id: string; provider_message_id: string; managed: boolean}[]>`
+    SELECT * FROM studyx_private.whatsapp_recover_receipt_acceptance(
+      ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${captureId ?? null}::uuid)`;
+  for (const row of rows) {
+    if (!row.managed) await (deps.recordReport ?? recordDeliveryReport)({
+      outbound_id: row.outbound_id, trace_id: row.trace_id, delivery_attempt: row.attempt,
+      status: 'submitted_to_botpress', botpress_message_id: row.provider_message_id, replayed: true, error_code: null,
+    });
+  }
+  return rows;
+}
+
 /** Inbox retains unmatched early receipts. Join only exact signed scope + wamid + recipient. */
 export async function reconcileDirectWhatsAppReceipt(scope: WhatsAppScope, captureId: string, deps: DirectWhatsAppDeps = {}) {
   return reconcileDirectWhatsAppReceipts(scope, deps, captureId);
 }
 export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps: DirectWhatsAppDeps = {}, captureId?: string, currentAttempt?: {outboundId:string;attempt:number}) {
   const db = deps.db ?? sql;
+  if (captureId || !currentAttempt) await recoverUnacknowledgedWhatsAppSends(scope, deps, captureId);
   // Send-path reconciliation is one exact attempt. An explicit history sweep
   // without a capture/attempt processes at most 100 recent accepted attempts.
   const rows = await db<Attempt[]>`WITH candidates AS (
@@ -282,6 +327,9 @@ export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps
     const [canonical] = await db`SELECT state FROM outbound_deliveries WHERE message_id=${row.outbound_id}::uuid`;
     if (at && canonical && !['delivered','cancelled','dead_letter'].includes(String(canonical.state))) await (deps.recordReport ?? recordDeliveryReport)({ outbound_id: row.outbound_id, trace_id: row.trace_id, delivery_attempt: row.attempt,
       status: 'delivered', botpress_message_id: row.provider_message_id, replayed: false, error_code: null, delivered_at: new Date(at).toISOString() });
+    if (row.provider_message_id && (row.sent_at || at || row.failed_at)) {
+      await (deps.routes ?? new PostgresWhatsAppRouteStore(db)).release(scope, row.route_token, 'confirmed');
+    }
     const applied=row.read_at?'read':row.delivered_at?'delivered':row.failed_at?'failed':null;
     if(applied)await db`UPDATE studyx_private.whatsapp_direct_attempts SET receipt_applied_status=${applied}
       WHERE outbound_id=${row.outbound_id}::uuid AND attempt=${row.attempt} AND provider_message_id=${row.provider_message_id}
@@ -294,6 +342,10 @@ export async function reconcileDirectWhatsAppReceipts(scope: WhatsAppScope, deps
 export async function recoverAcceptedWhatsAppEvidence(scope: WhatsAppScope,deps: DirectWhatsAppDeps={},limit=50):Promise<{reconciled:number}> {
   const db=deps.db??sql;
   const bound=Math.max(1,Math.min(100,Number.isSafeInteger(limit)?limit:50));
+  const unacknowledged = await recoverUnacknowledgedWhatsAppSends(scope, deps);
+  for (const row of unacknowledged) {
+    await reconcileDirectWhatsAppReceipts(scope, {...deps, db}, undefined, {outboundId: row.outbound_id, attempt: row.attempt});
+  }
   // Canonical acceptance may commit before the asynchronous attempt projection.
   await db`INSERT INTO studyx_private.whatsapp_direct_attempts(outbound_id,attempt,trace_id,workspace_id,waba_id,phone_number_id,
     revision,route_token,destination,provider_message_id,accepted_at,started_at)
@@ -329,7 +381,7 @@ export async function recoverAcceptedWhatsAppEvidence(scope: WhatsAppScope,deps:
     await reconcileDirectWhatsAppReceipts(scope,{...deps,db},undefined,{outboundId:row.outbound_id,attempt:row.attempt});
     await (deps.routes??new PostgresWhatsAppRouteStore(db)).release(scope,row.route_token,'confirmed');
   }
-  return {reconciled:attempts.length};
+  return {reconciled:new Set([...unacknowledged,...attempts].map(row=>row.outbound_id)).size};
 }
 
 export { startWhatsAppTyping } from './whatsapp-cloud.channel';

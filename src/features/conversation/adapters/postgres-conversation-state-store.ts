@@ -16,6 +16,7 @@ interface ConversationStateRowV1 extends Omit<
 > {
   silence_offer_reservation?: string | null;
   silence_offer_until?: Date | null;
+  call_offer_cycle_id?: string | null;
   created_at: Date | string;
   updated_at: Date | string;
   payment_reported_at: Date | string | null;
@@ -45,9 +46,10 @@ function isoOrNull(value: Date | string | null): string | null {
  * que `toBe` falla y `===` en producción también.
  */
 function mapRow(row: ConversationStateRowV1): ConversationStateV1 {
-  const { silence_offer_reservation: _reservation, silence_offer_until: _until, ...visible } = row;
+  const { silence_offer_reservation: _reservation, silence_offer_until: _until, call_offer_cycle_id: _cycle, ...visible } = row;
   void _reservation;
   void _until;
+  void _cycle;
   return {
     ...visible,
     version: parseConversationStateVersionV1(row.version),
@@ -137,6 +139,8 @@ export class PostgresConversationStateStoreV1 implements ConversationStateStoreV
             selected_offering_code = EXCLUDED.selected_offering_code,
             selected_payment_plan = EXCLUDED.selected_payment_plan,
             stage = EXCLUDED.stage,
+            call_offer_cycle_id = CASE WHEN ${input.reset_payment_reported === true}
+              THEN gen_random_uuid() ELSE conversation_sales_context_states_v1.call_offer_cycle_id END,
             call_preference = EXCLUDED.call_preference,
             call_offer_status = EXCLUDED.call_offer_status,
             call_offer_count = CASE

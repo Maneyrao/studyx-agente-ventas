@@ -1,5 +1,5 @@
 export const CHAT_FOLLOWUP_TOPIC_MAX = 280;
-export const CHAT_FOLLOWUP_WINDOW_MARGIN_MS = 120_000;
+export const CHAT_FOLLOWUP_WINDOW_MARGIN_MS = 3_600_000; // latest slot: 23 h after the last inbound
 export const CHAT_FOLLOWUP_GRACE_MINUTES = 15;
 
 export interface ChatFollowupCapability {

@@ -8,7 +8,7 @@ import {
   type ChatFollowupCapability, type ChatFollowupProposal,
 } from '@/shared/conversation/chat-followup';
 import type { DbClient } from '@/lib/db/types';
-import type { ChatFollowupStore, DueChatFollowup } from '../application/send-chat-followups';
+import { chatFollowupKey, type ChatFollowupLaneJob, type ChatFollowupStore, type DueChatFollowup } from '../application/send-chat-followups';
 
 interface ChatScope {
   conversation_id: string;
@@ -23,8 +23,12 @@ interface WhatsAppWindow {
   destination: string;
   academy_name: string;
   contact_name: string | null;
+  contact_phone: string;
+  workspace_timezone: string;
   now: Date;
   deadline: Date;
+  /** Present when a Meta-owned route resolved: what a system job must pin. */
+  route?: { revision: number; wabaId: string; phoneNumberId: string };
 }
 
 /** Independent of any voice session, tied to the authorized WhatsApp conversation. */
@@ -33,6 +37,7 @@ async function loadWindow(db: DbClient, scope: ChatScope): Promise<WhatsAppWindo
     SELECT workspace.id AS workspace_id, thread.id AS thread_id,
       COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id AND r.owner='meta'), thread.metadata->>'botpress_conversation_id') AS destination,
       workspace.display_name AS academy_name, contact.name AS contact_name,
+      contact.phone AS contact_phone, workspace.timezone AS workspace_timezone,
       now() AS now, permission.reply_window_expires_at AS deadline
     FROM conversations conv
     JOIN contacts contact ON contact.id = conv.contact_id AND contact.deleted_at IS NULL
@@ -58,7 +63,8 @@ async function loadWindow(db: DbClient, scope: ChatScope): Promise<WhatsAppWindo
   const owned = await resolveOwnedWhatsAppRoute(db,{workspaceId:row.workspace_id,contactId:scope.contact_id,conversationId:scope.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1],'followup');
   if (owned) {
     if (owned === 'hold' || owned.owner === 'paused' || !owned.windowExpiresAt || new Date(owned.windowExpiresAt)<=row.now) return null;
-    return {...row,deadline:new Date(owned.windowExpiresAt),destination:owned.owner === 'meta' ? owned.senderId : owned.destination!};
+    return {...row,deadline:new Date(owned.windowExpiresAt),destination:owned.owner === 'meta' ? owned.senderId : owned.destination!,
+      ...(owned.owner === 'meta' ? { route: { revision: owned.revision, wabaId: owned.scope.wabaId, phoneNumberId: owned.scope.phoneNumberId } } : {})};
   }
   return row;
 }
@@ -159,7 +165,7 @@ export async function recordChatFollowup(
     SELECT state
     FROM agent_a_chat_followups
     WHERE workspace_id = ${window.workspace_id}::uuid AND contact_id = ${scope.contact_id}::uuid
-      AND conversation_id = ${scope.conversation_id}::uuid AND state IN ('offered','scheduled')
+      AND conversation_id = ${scope.conversation_id}::uuid AND state IN ('offered','scheduled','queued')
     FOR UPDATE
   `;
   if (proposal.type === 'cancel' && previous.length === 0) return false;
@@ -168,7 +174,7 @@ export async function recordChatFollowup(
     SET state = 'cancelled', lease_token = NULL, lease_until = NULL, result_reason = ${proposal.type === 'cancel' ? 'CUSTOMER_CANCELLED' : 'SUPERSEDED'}
     WHERE workspace_id = ${window.workspace_id}::uuid AND contact_id = ${scope.contact_id}::uuid
       AND conversation_id = ${scope.conversation_id}::uuid
-      AND (state = 'offered' OR (state = 'scheduled' AND ${proposal.type} <> 'offer'))
+      AND (state = 'offered' OR (state IN ('scheduled','queued') AND ${proposal.type} <> 'offer'))
       AND id IS DISTINCT FROM ${acceptedOffer?.id ?? null}::uuid
   `;
   if (proposal.type === 'cancel') return true;
@@ -203,7 +209,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
       UPDATE agent_a_chat_followups
       SET state = 'expired', lease_until = NULL, lease_token = NULL, result_reason = 'TIME_EXPIRED'
       WHERE pilot_quarantined_at IS NULL AND ((state = 'offered' AND scheduled_at <= now())
-        OR (state = 'scheduled' AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) <= now()
+        OR (state IN ('scheduled','queued') AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) <= now()
           AND (lease_until IS NULL OR lease_until <= now())))
     `;
   }
@@ -242,7 +248,18 @@ export class PostgresChatFollowups implements ChatFollowupStore {
     if (!active) return null;
     const window = await loadWindow(this.db, row);
     if (!window || window.thread_id !== row.thread_id) return null;
-    return { address: window.destination, academyName: window.academy_name, firstName: window.contact_name?.trim().split(/\s+/u)[0] ?? null };
+    return {
+      address: window.destination, academyName: window.academy_name, firstName: window.contact_name?.trim().split(/\s+/u)[0] ?? null,
+      quietHours: { phoneE164: window.contact_phone, workspaceTimezone: window.workspace_timezone, windowExpiresAt: window.deadline },
+      route: window.route,
+    };
+  }
+
+  async defer(row: DueChatFollowup, until: Date): Promise<void> {
+    await this.db`
+      UPDATE agent_a_chat_followups SET scheduled_at = ${until.toISOString()}::timestamptz, lease_token = NULL, lease_until = NULL
+      WHERE pilot_quarantined_at IS NULL AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
+    `;
   }
 
   async prepare(row: DueChatFollowup, text: string): Promise<boolean> {
@@ -265,5 +282,65 @@ export class PostgresChatFollowups implements ChatFollowupStore {
         result_reason = ${reason}, lease_token = NULL, lease_until = NULL
       WHERE pilot_quarantined_at IS NULL AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
     `;
+  }
+
+  /**
+   * Hands a composed follow-up to the system lane and takes it off the cron's claim. The job is idempotent on the
+   * follow-up's delivery key, so a crash between the two statements re-enqueues the same job on the next lease.
+   */
+  async enqueue(row: DueChatFollowup, job: ChatFollowupLaneJob): Promise<boolean> {
+    // One statement: the job exists only if this cron still holds the lease and the row moved to 'queued'.
+    const queued = await this.db<{ id: string }[]>`
+      WITH moved AS (
+        UPDATE agent_a_chat_followups SET state = 'queued', lease_token = NULL, lease_until = NULL
+        WHERE pilot_quarantined_at IS NULL AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
+        RETURNING id
+      )
+      SELECT moved.id FROM moved, LATERAL studyx_private.whatsapp_system_enqueue(${row.workspace_id}::uuid,${job.wabaId},${job.phoneNumberId},
+        ${row.contact_id}::uuid,'chat_followup',moved.id,${chatFollowupKey(row.id)},${jsonbParam(this.db, job.payload)},
+        ${jsonbParam(this.db, { owner: 'meta', revision: job.revision })},${job.composedAfter.toISOString()}::timestamptz,'contact_hours',
+        ${job.windowExpiresAt.toISOString()}::timestamptz)
+    `;
+    return queued.length === 1;
+  }
+
+  /** The lane handler's last look before sending: still queued, not quarantined, still inside the pilot scope. */
+  async stillQueued(id: string): Promise<boolean> {
+    await quarantinePilotEffectQueue(this.db, 'followup');
+    const rows = await this.db<{ id: string }[]>`
+      SELECT id FROM agent_a_chat_followups
+      WHERE id = ${id}::uuid AND state = 'queued' AND pilot_quarantined_at IS NULL
+        AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')
+    `;
+    return rows.length === 1;
+  }
+
+  /**
+   * The lane's final word for a queued follow-up. Idempotent: only a 'queued' row moves. A job that ended without a
+   * send goes through the same route/consent rule as `finish` (back on the schedule when the route simply moved).
+   */
+  async settleQueued(id: string, outcome: 'sent' | 'cancelled' | 'expired' | 'unsent', reason: string | null): Promise<void> {
+    if (outcome === 'sent') {
+      await this.db`
+        UPDATE agent_a_chat_followups f SET state = 'sent', result_reason = NULL, lease_token = NULL, lease_until = NULL,
+          delivery_id = (SELECT d.id FROM outbound_deliveries d WHERE d.contact_id = f.contact_id AND d.channel = 'whatsapp'
+            AND d.idempotency_key = ${chatFollowupKey(id)} AND d.state IN ('submitted','delivered') ORDER BY d.created_at DESC LIMIT 1)
+        WHERE f.pilot_quarantined_at IS NULL AND f.id = ${id}::uuid AND f.state = 'queued'
+      `;
+    } else if (outcome === 'unsent') {
+      await this.db`
+        UPDATE agent_a_chat_followups
+        SET state = CASE WHEN NOT studyx_private.followup_route_current(conversation_id,whatsapp_route)
+            AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
+            AND NOT EXISTS (SELECT 1 FROM contact_channel_permissions permission WHERE permission.contact_id=agent_a_chat_followups.contact_id AND permission.consent_status='revoked')
+            THEN 'scheduled' ELSE 'blocked' END, result_reason = ${reason}, lease_token = NULL, lease_until = NULL
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND state = 'queued'
+      `;
+    } else {
+      await this.db`
+        UPDATE agent_a_chat_followups SET state = ${outcome}, result_reason = ${reason}, lease_token = NULL, lease_until = NULL
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND state = 'queued'
+      `;
+    }
   }
 }

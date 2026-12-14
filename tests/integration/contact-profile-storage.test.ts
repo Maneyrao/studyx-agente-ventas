@@ -115,6 +115,29 @@ run('canonical Agent A contact profile persistence', () => {
     expect(await loadContactProfileV1(f.opened.contact.id, db!)).toEqual(after);
   });
 
+  it('the latest corrected value replaces the old one for nombre, apellido, correo and telefono', async () => {
+    const f = await fixture('Ana\nPaz\nana@example.test\nana2@example.test\n+54 9 11 5555 1234\n+54 9 11 4444 9999');
+    await apply({ ...f.request, updates: [
+      update('nombre', 'Ana', f.opened.turn_id, 'Ana'),
+      update('apellido', 'Paz', f.opened.turn_id, 'Paz'),
+      update('correo', 'ana@example.test', f.opened.turn_id, 'ana@example.test'),
+      update('telefono', '+5491155551234', f.opened.turn_id, '+54 9 11 5555 1234'),
+    ] });
+    const fixed = await apply({ ...f.request, expected_version: 1, updates: [
+      update('correo', 'ana2@example.test', f.opened.turn_id, 'ana2@example.test', 'correct'),
+      update('telefono', '+5491144449999', f.opened.turn_id, '+54 9 11 4444 9999', 'correct'),
+    ] });
+    expect(fixed.values).toMatchObject({ correo: 'ana2@example.test', telefono: '+5491144449999' });
+  });
+
+  it('a declared phone replaces the default WhatsApp number without needing operation=correct', async () => {
+    const f = await fixture('mi otro numero es +54 9 11 4444 9999');
+    const receipt = await apply({ ...f.request, updates: [
+      update('telefono', '+5491144449999', f.opened.turn_id, '+54 9 11 4444 9999')] });
+    expect(receipt.rejections).toEqual([]);
+    expect(receipt.values.telefono).toBe('+5491144449999');
+  });
+
   it('requires explicit correction for changes in accents, punctuation or actual name text', async () => {
     const f = await fixture("José\nJose\nJosè\nJosé Luis\nO’Neill\nO'Neill");
     await apply({ ...f.request, updates: [update('nombre', 'José', f.opened.turn_id, 'José'),

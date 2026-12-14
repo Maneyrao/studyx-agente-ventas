@@ -155,6 +155,8 @@ run('post-sale payment / central / Agent A pipeline', () => {
       await db!`INSERT INTO contact_channel_permissions(contact_id,channel,consent_status) VALUES(${f.contactId},'whatsapp','granted')`;
       await captureWhatsAppWebhookBatch(f.workspaceSlug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
         {kind:'message',message_id:`wamid.${randomUUID()}`,status:'',occurred_at:new Date().toISOString(),payload:{message:{from:f.participantPhoneE164.slice(1),type:'text',text:{body:'Hola'}}}}],db!);
+      // Window evidence only: Emma already answered it, so the contact has no pending inbound.
+      await db!`INSERT INTO studyx_private.whatsapp_inbox_jobs(capture_id,chat_key,state) SELECT id,'fixture','completed' FROM studyx_private.whatsapp_webhook_inbox WHERE phone_number_id=${scope.phoneNumberId} AND kind='message' ON CONFLICT DO NOTHING`;
       const central=vi.fn(async()=>Response.json({payment_id:f.paymentId,enrollment_id:'retry-enrollment',student_id:'retry-student',
         enrollment_status:'active',student_was_created:true,access:{login_email:'ana@example.com',welcome_sent:false},
         bonus_enrollments:[{offering_code:f.bonusCode,enrollment_status:'active'}]},{status:201}));

@@ -268,7 +268,7 @@ run('carries one authorized price-objection bonus through payment, Central v2 an
       status:'pending_review',paid_offering_code:paid.code,bonus_offering_code:bonus.code,
     }]);
   await db!`UPDATE course_bonus_followups SET due_at=now()-interval '1 second' WHERE id=${reviewFollowup.id}`;
-  const claim = await claimCommercialFollowupV1(reviewFollowup.id,botpressId,`followup-event-${suffix}`,{db:db!});
+  const claim = await claimCommercialFollowupV1(reviewFollowup.id,botpressId,`followup-event-${suffix}`,{db:db!,now:()=>new Date('2026-12-13T20:00:00Z')});
   if(!claim.claimed) throw new Error('promotion review claim failed');
   expect(await deliverCommercialFollowupV1(reviewFollowup.id,{claim_token:claim.claim_token,
     botpress_conversation_id:botpressId,narrative:{kind:'promotion_review',value_angle:'progression',cta:'advance',treatment:'tu'}},

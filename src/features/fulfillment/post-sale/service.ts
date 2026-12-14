@@ -1,4 +1,5 @@
-import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { laneOn, SYSTEM_JOB_LEASE_LOST } from '@/features/messaging/domain/whatsapp-system-lane';
+import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import { fallbackPostSaleNarrative } from '@/shared/conversation/post-sale-instructions';
 import { generatePostSaleNarrative } from './narrative';
@@ -15,6 +16,8 @@ import {
 } from '@/features/orchestration/domain/egress-guard';
 import { runEnrollmentWorker } from '../central-carga/worker';
 import { logger } from '@/lib/observability/structured-log';
+import type { WhatsAppSystemJob, WhatsAppSystemSettlement } from '@/features/messaging/ports/whatsapp-inbox-jobs';
+import type { SendOutcome } from '@/features/messaging/domain/delivery-outcome';
 import { auditLog } from '@/lib/audit/logger';
 import { sha256Hex } from '@/lib/idempotency/canonical-json';
 import { backendReleaseSha } from '@/lib/services/turn-evidence.service';
@@ -34,7 +37,9 @@ interface Source {
   known_offering_names: string[];
 }
 export interface PostSaleConfig { enabled: boolean; environment: 'test' | 'live'; paidAfter: Date; accessTemplate?: AccessTemplateConfig }
-export interface Deps { db?: postgres.Sql; config?: PostSaleConfig; sender?: ManagedOutboundSender; fetchImpl?: typeof fetch; generateNarrative?: typeof generatePostSaleNarrative }
+export interface Deps { db?: postgres.Sql; config?: PostSaleConfig; sender?: ManagedOutboundSender; fetchImpl?: typeof fetch; generateNarrative?: typeof generatePostSaleNarrative;
+  /** Checked before each notification; false stops the batch (the rest stays pending for the next run). */
+  hasBudget?: () => boolean }
 export function loadPostSaleConfig(): PostSaleConfig {
   const enabled = process.env.POST_SALE_ENABLED === 'true';
   const environment = process.env.PAYMENT_LINK_ENVIRONMENT;
@@ -44,7 +49,7 @@ export function loadPostSaleConfig(): PostSaleConfig {
   }
   return { enabled, environment: environment === 'test' ? 'test' : 'live', paidAfter: new Date(cutoff ?? '2100-01-01'), accessTemplate: enabled ? loadAccessTemplateConfig() : undefined };
 }
-async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, paymentId?: string) {
+async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, paymentId?: string, includeQueued = false) {
   return db<Source[]>`
     SELECT n.*, p.workspace_id, p.contact_id, p.source_conversation_id AS conversation_id,
       t.metadata->>'botpress_conversation_id' AS botpress_conversation_id,
@@ -78,7 +83,7 @@ async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, pa
     LEFT JOIN central_enrollments e ON e.payment_id = p.id
     WHERE n.pilot_quarantined_at IS NULL AND p.status = 'paid' AND p.paid_at >= ${config.paidAfter} AND p.environment = ${config.environment}
       AND p.provider = 'stripe' AND p.plan_code IS NOT NULL AND c.deleted_at IS NULL
-      AND n.status IN ('pending', 'dispatched', 'processing')
+      AND (n.status IN ('pending', 'dispatched', 'processing') OR (${includeQueued} AND n.status = 'queued'))
       AND (${id ?? null}::uuid IS NOT NULL OR (n.available_at <= now() AND (n.lease_until IS NULL OR n.lease_until <= now())))
       AND (n.kind <> 'access_delayed' OR e.payment_id IS NULL OR e.enrollment_status='processing' OR EXISTS (
         SELECT 1 FROM payment_bonus_offerings pending WHERE pending.payment_id=p.id
@@ -127,6 +132,7 @@ export async function consumeDirectNotification(id: string, deps: Deps = {}) {
   const db = deps.db ?? defaultDb;
   const [source] = await sources(db, config, id);
   if (!source || !validateNotificationSource(source) || !await notificationOwnerMatches(db, source, 'meta')) return { outcome: 'not_authorized' };
+  const composedAt = new Date();
   const token = randomUUID();
   const [claimed] = await db`UPDATE post_sale_notifications SET status='processing',claim_token=${token}::uuid,
     lease_until=now()+interval '120 seconds' WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='dispatched'
@@ -158,6 +164,7 @@ export async function consumeDirectNotification(id: string, deps: Deps = {}) {
       await db`UPDATE post_sale_notifications SET prepared_narrative=${db.json(narrative)}
         WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='processing' AND claim_token=${token}::uuid`;
     }
+    if (laneEnabled()) return await queueNotification(db, source, token, composedAt);
     return await deliverNotification(id, { claim_token: token, narrative }, deps);
   } catch {
     await releaseNotification(id, token, deps);
@@ -190,7 +197,7 @@ async function supersedePostSalePredecessors(
     SET status = 'cancelled', lease_until = NULL, claim_token = NULL,
       last_error_code = 'SUPERSEDED_BY_FULFILLMENT_STATE'
     WHERE stale.payment_id IN (SELECT payment_id FROM target_payment)
-      AND stale.status IN ('pending', 'dispatched', 'processing')
+      AND stale.status IN ('pending', 'dispatched', 'processing', 'queued')
       AND (
         (stale.kind = 'payment_received' AND EXISTS (
           SELECT 1 FROM post_sale_notifications newer
@@ -258,8 +265,11 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   const fetchImpl = deps.fetchImpl ?? fetch;
   await quarantinePilotEffectQueue(db,'post_sale');
   await supersedePostSalePredecessors(db, { paymentId });
+  // Regardless of the writer flag: rows queued before the flag went off must still be reclaimed.
+  await db`SELECT studyx_private.post_sale_lane_reclaim()`;
   let dispatched = 0;
   for (const source of await sources(db, config, undefined, paymentId)) {
+    if (deps.hasBudget && !deps.hasBudget()) break;
     const route = await notificationRoute(db, source);
     if (route === 'hold' || route?.owner === 'paused' || (route?.owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true')) continue;
     const direct = route?.owner === 'meta';
@@ -368,7 +378,11 @@ export function assemblePostSaleMessage(
   if (authored.suggestion) throw new PostSaleContentError('POST_SALE_UNEXPECTED_SUGGESTION');
   return authored.intro;
 }
-export async function deliverNotification(id: string, input: { claim_token: string; botpress_conversation_id?: string; narrative?: z.infer<typeof NarrativeSchema> }, deps: Deps = {}) {
+export async function deliverNotification(id: string, input: { claim_token: string; botpress_conversation_id?: string; narrative?: z.infer<typeof NarrativeSchema>;
+  /** Driven by the system job lane: a retry stays 'queued' (the lane owns it) instead of returning to 'pending'. */
+  lane?: boolean;
+  /** The lane job's lease check, evaluated right before the provider call. */
+  leaseGuard?: () => Promise<boolean> }, deps: Deps = {}) {
   const config = deps.config ?? loadPostSaleConfig();
   if (!config.enabled) return { outcome: 'disabled' };
   const templateConfig = accessConfig(config);
@@ -406,6 +420,12 @@ export async function deliverNotification(id: string, input: { claim_token: stri
     }, db);
     return { outcome: 'invalid_content' as const, reason: 'POST_SALE_EGRESS_INVALID' as const };
   }
+  // A lane job whose lease lapsed must not freeze the row as ambiguous: hand it back so the new lease holder sends it.
+  if (input.leaseGuard && !await input.leaseGuard()) {
+    await db`UPDATE post_sale_notifications SET status='queued', lease_until=NULL
+      WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='processing' AND claim_token=${input.claim_token}::uuid`;
+    return { outcome: 'queued' as const, reason: SYSTEM_JOB_LEASE_LOST };
+  }
   const [locked] = await db<Array<{ id: string }>>`
     UPDATE post_sale_notifications SET status = 'ambiguous', last_error_code = 'SEND_IN_PROGRESS'
     WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing' AND claim_token = ${input.claim_token}::uuid
@@ -419,7 +439,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
         : { authorized_egress: authorization }), backend_sha: backendReleaseSha() },
   }, db);
   // Transition before external I/O: a crash cannot silently send the credentials twice.
-  const sender = deps.sender ?? createManagedOutboundSender(db, source.botpress_conversation_id ?? undefined);
+  const sender = deps.sender ?? createManagedOutboundSender(db, source.botpress_conversation_id ?? undefined, undefined, false, undefined, true);
   let result;
   try {
     const [eligible]=await db`SELECT id FROM post_sale_notifications WHERE id=${id}::uuid AND pilot_quarantined_at IS NULL`;
@@ -427,7 +447,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
     result = await sender({ workspaceId: source.workspace_id, contactId: source.contact_id,
       conversationId: source.conversation_id, text, authorizedEgress: authorization,
       ...(source.claimed_owner && source.claimed_route_revision ? { expectedWhatsAppRoute: { owner: source.claimed_owner, revision: Number(source.claimed_route_revision) } } : {}),
-      idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional',
+      idempotencyKey: `post-sale:${source.payment_id}:${source.kind}`, purpose: 'transactional', leaseGuard: input.leaseGuard,
       ...(deterministic && source.student_was_created ? { auditRedactions: [templateConfig.initialPassword] } : {}) });
   } catch {
     return { outcome: 'ambiguous' };
@@ -441,8 +461,9 @@ export async function deliverNotification(id: string, input: { claim_token: stri
       AND confirmed_refusal=true AND request_count>0 AND request_count<3
       AND retry_available_at IS NOT NULL AND result IS NULL` : [];
   const held = result.outcome === 'rejected_by_policy';
-  const status = result.outcome === 'sent' ? 'sent' : confirmedRetry ? 'pending'
-    : result.outcome === 'retryable' ? 'ambiguous' : held ? 'pending' : 'dead_letter';
+  const retryStatus = input.lane ? 'queued' : 'pending';
+  const status = result.outcome === 'sent' ? 'sent' : confirmedRetry ? retryStatus
+    : result.outcome === 'retryable' ? 'ambiguous' : held ? retryStatus : 'dead_letter';
   await db`UPDATE post_sale_notifications SET status = ${status}, provider_message_id = ${result.providerMessageId},
     sent_at = CASE WHEN ${status} = 'sent' THEN now() ELSE NULL END, last_error_code = ${result.reason}, lease_until = NULL,
     dispatch_attempts = CASE WHEN ${held} THEN greatest(dispatch_attempts-1,0) ELSE dispatch_attempts END,
@@ -452,7 +473,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
       WHEN ${held} THEN now() + interval '30 seconds' ELSE available_at END
     WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid`;
   if (status === 'sent') await dispatchNotifications(source.payment_id, deps);
-  return { outcome: status };
+  return input.lane ? { outcome: status, reason: result.reason } : { outcome: status };
 }
 export async function runPostSalePipeline(paymentId?: string) {
   if (!loadPostSaleConfig().enabled) return { enabled: false };
@@ -480,4 +501,109 @@ export async function releaseNotification(id: string, token: string, deps: Deps 
     available_at = now() + interval '30 seconds', last_error_code = 'NARRATIVE_GENERATION_FAILED'
     WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing' AND claim_token = ${token}::uuid`;
   return { outcome: 'released' };
+}
+
+/** Read at enqueue time. Off (default) keeps the direct send exactly as it was. */
+const laneEnabled = () => laneOn('POST_SALE');
+type LanePayload = { notification_id: string; claim_token: string };
+
+/**
+ * Lane hand-off: the guarded CAS processing -> queued and the enqueue are ONE statement, so a lost claim never
+ * leaves a job and an enqueued job always has a queued row. The job key carries the claim token: a superseded
+ * job is settled terminally, and the recomposed notification needs a new job.
+ */
+async function queueNotification(db: postgres.Sql, source: Source, token: string, composedAt: Date) {
+  const route = await notificationRoute(db, source);
+  if (route === 'hold' || !route || route.owner !== 'meta') throw new Error('POST_SALE_LANE_ROUTE_CHANGED');
+  const payload: LanePayload = { notification_id: source.id, claim_token: token };
+  const queued = await db<Array<{ job_id: string }>>`
+    WITH queued AS (
+      UPDATE post_sale_notifications SET status='queued', lease_until=NULL
+      WHERE pilot_quarantined_at IS NULL AND id=${source.id}::uuid AND status='processing' AND claim_token=${token}::uuid
+        AND lease_until>now() RETURNING id)
+    SELECT (studyx_private.whatsapp_system_enqueue(${route.scope.workspaceId}::uuid,${route.scope.wabaId},${route.scope.phoneNumberId},
+      ${source.contact_id}::uuid,'post_sale',q.id,${`post-sale:${source.payment_id}:${source.kind}:${token}`},
+      ${JSON.stringify(payload)}::text::jsonb,${JSON.stringify({ owner: 'meta', revision: route.revision })}::text::jsonb,
+      ${composedAt.toISOString()}::timestamptz,'none')).id AS job_id FROM queued q`;
+  return queued.length ? { outcome: 'queued' } : { outcome: 'claim_lost' };
+}
+
+type LaneResult = { outcome: SendOutcome; reason: string | null };
+const notQueued = (reason: string): LaneResult => ({ outcome: 'rejected_by_policy', reason });
+const OWNER_CHANGED = 'WHATSAPP_SCHEDULE_OWNER_CHANGED';
+
+/**
+ * Handler of the `post_sale` system job. Re-checks everything that can change between compose and send, then sends
+ * through deliverNotification (same text, egress checks, `post-sale:{payment}:{kind}` key as the direct path).
+ */
+export async function runPostSaleLaneJob(job: WhatsAppSystemJob, deps: Deps = {}): Promise<LaneResult> {
+  const config = deps.config ?? loadPostSaleConfig();
+  if (!config.enabled) return { outcome: 'retryable', reason: 'POST_SALE_DISABLED' };
+  const db = deps.db ?? defaultDb;
+  const { notification_id: id, claim_token: token } = job.payload as LanePayload;
+  const [row] = await db<Array<{ status: string; claim_token: string | null; quarantined: boolean }>>`
+    SELECT status, claim_token, pilot_quarantined_at IS NOT NULL AS quarantined FROM post_sale_notifications WHERE id=${id}::uuid`;
+  // A re-run after the send already finished, or one that froze mid-send, never sends again.
+  if (row?.status === 'sent') return { outcome: 'sent', reason: null };
+  if (row?.status === 'ambiguous' && row.claim_token === token) return { outcome: 'retryable', reason: 'LOGICAL_SEND_UNCERTAIN' };
+  if (!row || row.quarantined || row.claim_token !== token || !['queued', 'processing'].includes(row.status)) return notQueued('POST_SALE_LEDGER_NOT_QUEUED');
+  const [source] = await sources(db, config, id, undefined, true);
+  if (!source) return notQueued('POST_SALE_SOURCE_UNAVAILABLE');
+  if (!await isPilotPaymentEffectAllowed(db, { paymentId: source.payment_id, workspaceId: source.workspace_id, contactId: source.contact_id }, 'post_sale')) {
+    return notQueued('PILOT_SCOPE_DENIED');
+  }
+  if (!validateNotificationSource(source)) return notQueued('ENROLLMENT_IDENTITY_MISMATCH');
+  if (!await notificationOwnerMatches(db, source, 'meta')) return notQueued(OWNER_CHANGED);
+  const [claimed] = await db<Array<{ id: string }>>`UPDATE post_sale_notifications SET status='processing', lease_until=now()+interval '120 seconds'
+    WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND claim_token=${token}::uuid
+      AND (status='queued' OR (status='processing' AND lease_until<=now())) RETURNING id`;
+  if (!claimed) return notQueued('POST_SALE_LEDGER_NOT_QUEUED');
+  let delivered: { outcome: string; reason?: string | null };
+  try {
+    delivered = await deliverNotification(id, { claim_token: token, narrative: source.prepared_narrative ?? undefined, lane: true, leaseGuard: job.leaseOwned }, deps);
+  } catch {
+    // Nothing was sent (the send is preceded by the ambiguous marker): hand the row back to the lane for a retry.
+    await db`UPDATE post_sale_notifications SET status='queued', lease_until=NULL
+      WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='processing' AND claim_token=${token}::uuid`;
+    return { outcome: 'retryable', reason: 'POST_SALE_DELIVERY_FAILED' };
+  }
+  switch (delivered.outcome) {
+    case 'sent': return { outcome: 'sent', reason: null };
+    case 'queued': return { outcome: 'retryable', reason: delivered.reason ?? 'CONFIRMED_RETRY_PENDING' };
+    case 'ambiguous': return { outcome: 'retryable', reason: 'LOGICAL_SEND_UNCERTAIN' };
+    case 'dead_letter': return notQueued(delivered.reason ?? 'POST_SALE_DEAD_LETTER');
+    case 'invalid_content':
+      // Proven pre-send: back to pending so the direct claim recomposes it (bounded by dispatch_attempts).
+      await db`UPDATE post_sale_notifications SET status='pending', claim_token=NULL, lease_until=NULL, prepared_narrative=NULL,
+        available_at=now()+interval '30 seconds', last_error_code=${delivered.reason ?? 'POST_SALE_CONTENT_INVALID'}
+        WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='processing' AND claim_token=${token}::uuid`;
+      return notQueued(delivered.reason ?? 'POST_SALE_CONTENT_INVALID');
+    default: return notQueued('POST_SALE_CLAIM_LOST');
+  }
+}
+
+/**
+ * Settler of the `post_sale` job. The send branches (sent / ambiguous / dead_letter / confirmed retry) are written by
+ * deliverNotification inside the handler; this covers the settlements decided WITHOUT a send. A post-sale message is
+ * never dropped: superseded, expired and owner-changed jobs put the row back to pending to be recomposed.
+ */
+export async function settlePostSaleLaneJob(job: WhatsAppSystemJob, settlement: WhatsAppSystemSettlement, deps: Deps = {}) {
+  const db = deps.db ?? defaultDb;
+  const { notification_id: id, claim_token: token } = job.payload as LanePayload;
+  if (settlement.state === 'completed' && settlement.classification === 'completed') return;
+  if (settlement.state === 'pending') return;
+  if (settlement.state === 'dead' && ['PILOT_SCOPE_DENIED', 'POST_SALE_LEDGER_NOT_QUEUED'].includes(settlement.reason)) return;
+  if (settlement.state === 'dead' && settlement.reason === 'ENROLLMENT_IDENTITY_MISMATCH') {
+    await db`UPDATE post_sale_notifications SET status='dead_letter', last_error_code='ENROLLMENT_IDENTITY_MISMATCH'
+      WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='queued' AND claim_token=${token}::uuid`;
+    return;
+  }
+  const stale = settlement.classification === 'superseded' || settlement.classification === 'expired' || settlement.reason === OWNER_CHANGED;
+  const [reverted] = await db<Array<{ payment_id: string }>>`UPDATE post_sale_notifications SET status='pending', claim_token=NULL, lease_until=NULL,
+      prepared_narrative=NULL, available_at=now(), last_error_code=${settlement.reason},
+      dispatch_attempts=CASE WHEN ${stale} THEN greatest(dispatch_attempts-1,0) ELSE dispatch_attempts END
+    WHERE pilot_quarantined_at IS NULL AND id=${id}::uuid AND status='queued' AND claim_token=${token}::uuid RETURNING payment_id`;
+  if (!reverted) return;
+  // Recompose and requeue now; the 5-minute cron picks it up if this fails.
+  await dispatchNotifications(reverted.payment_id, deps).catch(() => logger.warn({ event: 'post_sale.lane_requeue_failed' }));
 }

@@ -23,7 +23,13 @@ export const STUDYX_GENERAL_FACTS_V1: readonly StudyxGeneralFactV1[] = [
   {
     id: 'studyx:administrative_office:v1',
     kind: 'offering_description',
-    value: 'Studyx tiene una oficina administrativa central. Su dirección física es 16500 Collins Ave, Sunny Isles, FL 33160, Estados Unidos. Es exclusivamente administrativa. Allí no se dictan clases presenciales. La cursada es online. No hay información confirmada sobre horarios de atención ni visitas.',
+    value: 'Studyx tiene una oficina administrativa central. Su dirección física es 16500 Collins Ave, Sunny Isles, FL 33160, Estados Unidos. Es exclusivamente administrativa. Allí no se dictan clases presenciales. La cursada es online. No hay información confirmada sobre visitas a la oficina.',
+  },
+  // Official channels from the post-sale welcome message; 24/7 attention confirmed by the owner on 2026-12-14.
+  {
+    id: 'studyx:official_channels:v1',
+    kind: 'offering_description',
+    value: 'Canales oficiales de Studyx: WhatsApp oficial de la academia 786-916-4372 (sólo WhatsApp). Número de asistencia al alumno 866-217-7282. Administración: info@mystudyx.com. Departamento de profesores: studyxtutorias@gmail.com. Por este chat la asesora atiende todos los días, a cualquier hora.',
   },
 ];
 

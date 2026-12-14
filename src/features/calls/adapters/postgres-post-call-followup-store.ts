@@ -12,6 +12,8 @@ import type { PostCallFollowupStore, TerminalCallForFollowup } from '../ports/po
 import { synthesizeCallResultTurn } from '../application/synthesize-call-result-turn';
 import { withSerializableTransactionOn } from '@/lib/db/transaction';
 import { copyNamesCourseV1 } from '@/shared/conversation/course-bonus-claim';
+import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
+import type { SendOutboundMessageInput } from '@/features/messaging/application/send-outbound-message';
 import { hasRetellStripePayment, loadRetellActionReceipts } from './retell-action-receipts';
 
 const TERMINAL_STATUSES: readonly CallStatus[] = [
@@ -661,6 +663,10 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           WHERE ce.event_kind = 'system_call_result'
             AND ce.external_event_id = 'system:call_result:' || cs.id::text
         )
+        -- Follow-ups that failed three times are exhausted for every sweep.
+        AND cs.post_call_followup_attempts < 3
+        -- Parked on the WhatsApp system job lane: its settler owns the row until it releases it.
+        AND cs.post_call_followup_queued_at IS NULL
         -- Review dispositions remove permanently stale drafts from the bounded
         -- oldest-first scan. Real acceptance still recovers the missing marker;
         -- late DNC must always execute even when the draft was suppressed.
@@ -822,6 +828,98 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         ${tx.json({ call_id: input.call_id })},
         now()
       )
+    `;
+  }
+
+  /**
+   * 'queued': the row is parked and the job exists (both in one transaction, only if the guarded claim won).
+   * 'not_lane': the route is not Meta-owned, the caller keeps the old path. 'skipped': the row is not claimable
+   * (already parked, quarantined, exhausted or completed): nothing is sent and nothing is enqueued.
+   * The job expires 24 h after the call ended: after that a follow-up no longer makes sense.
+   */
+  async enqueueLaneFollowup(input: Parameters<NonNullable<PostCallFollowupStore['enqueueLaneFollowup']>>[0]): Promise<'queued' | 'not_lane' | 'skipped'> {
+    const { call } = input;
+    if (!call.workspace_id) return 'not_lane';
+    const route = await resolveOwnedWhatsAppRoute(this.db, { workspaceId: call.workspace_id, contactId: call.contact_id,
+      conversationId: call.conversation_id } as SendOutboundMessageInput);
+    if (!route || route === 'hold' || route.owner !== 'meta') return 'not_lane';
+    const payload = { call, content: input.content, authorized_egress: input.authorizedEgress, brief: input.brief,
+      narrative_schedule: input.narrative_schedule, narrative_payment: input.narrative_payment, trace_id: input.trace_id };
+    return this.db.begin(async (tx) => {
+      const claimed = await tx`
+        UPDATE call_sessions SET post_call_followup_queued_at = now()
+        WHERE id = ${call.call_id}::uuid AND post_call_followup_queued_at IS NULL AND pilot_quarantined_at IS NULL
+          AND post_call_followup_attempts < 3
+          AND NOT EXISTS (SELECT 1 FROM channel_events ce WHERE ce.event_kind = 'system_call_result'
+            AND ce.external_event_id = 'system:call_result:' || call_sessions.id::text)
+        RETURNING id`;
+      if (claimed.length === 0) return 'skipped' as const;
+      await tx`
+        SELECT studyx_private.whatsapp_system_enqueue(${call.workspace_id!}::uuid, ${route.scope.wabaId}, ${route.scope.phoneNumberId},
+          ${call.contact_id}::uuid, 'post_call', ${call.call_id}::uuid, ${`post-call:${call.call_id}`}, ${tx.json(payload as never)},
+          ${tx.json({ owner: 'meta' })}, ${(input.composed_after ?? new Date()).toISOString()}::timestamptz, 'none', NULL,
+          (SELECT COALESCE(completed_at, updated_at) + interval '24 hours' FROM call_sessions WHERE id = ${call.call_id}::uuid))`;
+      return 'queued' as const;
+    });
+  }
+
+  /** True while the ledger row still wants the lane's send: parked and not quarantined. */
+  async isLaneFollowupLive(callId: string): Promise<boolean> {
+    const rows = await this.db`SELECT 1 FROM call_sessions WHERE id = ${callId}::uuid AND post_call_followup_queued_at IS NOT NULL
+      AND pilot_quarantined_at IS NULL`;
+    return rows.length > 0;
+  }
+
+  /** The lane's word on a parked follow-up. Releasing hands the row back to the sweep. */
+  async recordLaneOutcome(input: { call_id: string; reason: string; release: boolean }): Promise<void> {
+    await this.db`
+      UPDATE call_sessions
+      SET post_call_followup_last_error = ${input.reason},
+          post_call_followup_queued_at = CASE WHEN ${input.release} THEN NULL ELSE post_call_followup_queued_at END
+      WHERE id = ${input.call_id}::uuid AND pilot_quarantined_at IS NULL`;
+  }
+
+  /** recordFollowupFailure for a parked row: same attempt accounting, never touches a quarantined row. */
+  async recordLaneFailure(input: { call_id: string; error_code: string }): Promise<void> {
+    await this.db`
+      UPDATE call_sessions
+      SET post_call_followup_attempts = post_call_followup_attempts + 1,
+          post_call_followup_last_error = ${input.error_code},
+          -- A parked row stays with the lane: scheduling a sweep retry here would let another consumer pick it up.
+          post_call_followup_next_at = CASE WHEN post_call_followup_queued_at IS NOT NULL THEN post_call_followup_next_at
+            ELSE CASE post_call_followup_attempts WHEN 0 THEN now() + interval '3 minutes'
+              WHEN 1 THEN now() + interval '10 minutes' ELSE NULL END END
+      WHERE id = ${input.call_id}::uuid AND pilot_quarantined_at IS NULL`;
+  }
+
+  async recordFollowupFailure(input: {
+    call_id: string;
+    error_code: string;
+  }): Promise<{ attempts: number }> {
+    const [row] = await this.db<Array<{ attempts: number }>>`
+      UPDATE call_sessions
+      SET post_call_followup_attempts = post_call_followup_attempts + 1,
+          post_call_followup_last_error = ${input.error_code},
+          post_call_followup_next_at = CASE post_call_followup_attempts
+            WHEN 0 THEN now() + interval '3 minutes'
+            WHEN 1 THEN now() + interval '10 minutes'
+            ELSE NULL
+          END
+      WHERE id = ${input.call_id}::uuid
+      RETURNING post_call_followup_attempts AS attempts
+    `;
+    return { attempts: row?.attempts ?? 0 };
+  }
+
+  async recordFollowupDeferral(input: {
+    call_id: string;
+    reason: string;
+  }): Promise<void> {
+    await this.db`
+      UPDATE call_sessions
+      SET post_call_followup_last_error = ${input.reason},
+          post_call_followup_next_at = now() + interval '2 minutes'
+      WHERE id = ${input.call_id}::uuid
     `;
   }
 

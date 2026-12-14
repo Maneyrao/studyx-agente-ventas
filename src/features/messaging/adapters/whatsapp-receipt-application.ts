@@ -34,7 +34,7 @@ export async function applyWhatsAppReceiptToOrigin(db: DbClient, outboundId: str
   await db`UPDATE retell_followup_requests SET appointment_state=${confirmed?'reminded':'blocked'},appointment_reason=${reason},reminder_delivery_id=${delivery.id}::uuid,updated_at=now()
     WHERE ${delivery.idempotency_key}='call-appointment:'||id::text||':'||appointment_revision::text AND pilot_quarantined_at IS NULL
       AND (${confirmed} OR NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_direct_attempts a WHERE a.outbound_id=${outboundId}::uuid AND (a.read_at IS NOT NULL OR a.delivered_at IS NOT NULL)))
-      AND ((${restore} AND appointment_state='blocked' AND appointment_reason='WHATSAPP_RECEIPT_FAILED') OR (${!confirmed} AND appointment_state IN ('planned','reminded')))`;
+      AND ((${restore} AND appointment_state='blocked' AND appointment_reason='WHATSAPP_RECEIPT_FAILED') OR (${!confirmed} AND appointment_state IN ('planned','queued','reminded')))`;
   await db`UPDATE post_sale_notifications SET status=${confirmed?'sent':'dead_letter'},last_error_code=${reason},
       provider_message_id=${providerMessageId},sent_at=CASE WHEN ${confirmed} THEN coalesce(sent_at,now()) ELSE sent_at END
     WHERE ${delivery.idempotency_key}='post-sale:'||payment_id::text||':'||kind AND pilot_quarantined_at IS NULL

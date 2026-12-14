@@ -7,7 +7,7 @@ import { canonicalTruthSetFromOfferingsV1, enforceCommercialTruthV1 } from '@/fe
 
 describe('Studyx general facts (Gabi manual)', () => {
   it('distinguishes the office from the two facts sourced from the manual', () => {
-    expect([...STUDYX_GENERAL_FACT_IDS_V1]).toEqual(['studyx:benefits:v1', 'studyx:how_it_works:v1', 'studyx:administrative_office:v1']);
+    expect([...STUDYX_GENERAL_FACT_IDS_V1]).toEqual(['studyx:benefits:v1', 'studyx:how_it_works:v1', 'studyx:administrative_office:v1', 'studyx:official_channels:v1']);
     const data = JSON.parse(readFileSync('supabase/seed/data/studyx-general-facts-2026-11-03.json', 'utf8'));
     const manual = readFileSync(data.source, 'utf8').replace(/\s+/gu, ' ');
     for (const fact of data.facts) {
@@ -25,6 +25,19 @@ describe('Studyx general facts (Gabi manual)', () => {
     expect(office).toContain('La cursada es online');
     const canonical = canonicalTruthSetFromOfferingsV1({ offerings: [], selected_offering_code: null });
     expect(enforceCommercialTruthV1({ content: office!, authorized_urls: [], canonical }).violations).toEqual([]);
+  });
+
+  it('authorizes the official channels from the welcome message and round-the-clock attention by this chat', () => {
+    const { facts } = buildCanonicalFactRegistry({ business_context: null, catalog_index: null });
+    const channels = facts.get('studyx:official_channels:v1')?.value;
+    for (const part of ['786-916-4372', '866-217-7282', 'info@mystudyx.com', 'studyxtutorias@gmail.com', 'todos los días, a cualquier hora']) {
+      expect(channels).toContain(part);
+    }
+    const canonical = canonicalTruthSetFromOfferingsV1({ offerings: [], selected_offering_code: null });
+    const reply = 'Sí, son canales oficiales: el WhatsApp de la academia es 786-916-4372 y la asistencia al alumno es 866-217-7282.';
+    for (const content of [channels!, reply]) {
+      expect(enforceCommercialTruthV1({ content, authorized_urls: [], canonical }).violations).toEqual([]);
+    }
   });
 
   it('authorizes flexibility but never a concrete schedule', () => {

@@ -158,7 +158,7 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
       try { after(async()=>{
         try { await runPostCallFollowup({trace_id:traceId,call_id:callId,grace_seconds:0},{
           store:new PostgresPostCallFollowupStore(db),composeFollowup:createAgentAPostCallComposer(),
-          sendOutbound:createManagedOutboundSender(db),log:(event,fields)=>logger.info({event,...fields}),
+          sendOutbound:createManagedOutboundSender(db,undefined,undefined,false,undefined,true),log:(event,fields)=>logger.info({event,...fields}),
         }); } catch {logger.error({event:'calls.dispatch_followup.failed',call_id:callId});}
       }); } catch {logger.error({event:'calls.dispatch_followup.schedule_failed',call_id:callId});}
     }

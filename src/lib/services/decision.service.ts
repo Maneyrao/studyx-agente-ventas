@@ -132,7 +132,7 @@ import {
   reserveCallForDecision,
   type ReservedCallRequest,
 } from '@/features/calls/application/request-call';
-import { matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
+import { asksCallAvailability, matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
 import { selectAuthorizedVoiceConsentSourceIndex } from '@/features/calls/domain/call-consent';
 import {
   applyAcceptedOutboundStatePatchV3,
@@ -990,10 +990,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         // chat, before the first inbound of this intervention. A later call
         // consumes the question even if its terminal result arrived quickly.
         let deliveredCheckpoint = false;
+        let deliveredQuestion = false;
         if (agentTurnProposal.proposed_action.type === 'request_call_now'
           && agentTurnProposal.proposed_action.availability && currentMessages.length) {
-          const [proof] = await db<{valid:boolean}[]>`
-            SELECT EXISTS (
+          const [proof] = await db<{valid:boolean;last_text:string|null}[]>`
+            SELECT (SELECT m.content FROM messages m JOIN messages first_reply ON first_reply.id=${currentMessages[0].id}::uuid
+                WHERE m.conversation_id=${turn.conversation_id}::uuid AND m.contact_id=${turn.contact_id}::uuid
+                  AND m.direction='outbound' AND m.created_at<first_reply.created_at
+                ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text, EXISTS (
               SELECT 1 FROM conversation_sales_context_states_v1 s
               JOIN agent_decisions d ON d.turn_id=s.source_turn_id
               JOIN messages first_reply ON first_reply.id=${currentMessages[0].id}::uuid
@@ -1013,6 +1017,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
                   AND cs.conversation_id=s.conversation_id AND cs.requested_at>=d.created_at)
             ) AS valid`;
           deliveredCheckpoint = proof?.valid === true;
+          deliveredQuestion = deliveredCheckpoint && asksCallAvailability(proof?.last_text ?? '');
           if (matchesCurrentAvailabilityEvidence(
             currentMessages.map(m => ({id:m.id,text:m.content})),agentTurnProposal.proposed_action.availability,
           )) availabilitySourceId = agentTurnProposal.proposed_action.availability.source_message_id;
@@ -1042,6 +1047,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           current_customer_messages: currentMessages.map((message) => message.content),
           current_customer_ids: currentMessages.map((message) => message.id),
           delivered_availability_checkpoint: deliveredCheckpoint,
+          delivered_availability_question: deliveredQuestion,
           ...(courseFocusContext && courseFocusStart ? {course_focus_context:{
             recent_turns:courseFocusContext.logical_recent_turns ?? courseFocusContext.facts.recent_turns,
             batch_started_at:courseFocusStart,
@@ -1937,6 +1943,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       });
     }
     let outbound: CommitDecisionResult['outbound'] = null;
+    let invitationMessageId: string | null = null;
     const outbounds: CommitDecisionResult['outbounds'] = [];
     const commercialFollowups: ScheduledCommercialFollowupV1[] = [];
 
@@ -2120,6 +2127,11 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         : decision.response_type === 'commercial_reply' || decision.response_type === 'clarification'
           ? 'conversational'
           : 'support';
+      const declaredInvitation = validatedInput.agent_turn_v2?.proposal.response.call_offer;
+      const invitationPart = turn.provider === 'whatsapp_cloud' && preparedAgentTurn?.before_call_invitation
+        ? partTexts.findIndex(text => solicitsACall(text, Boolean(declaredInvitation &&
+            (text.includes(declaredInvitation) || declaredInvitation.includes(text)))))
+        : -1;
       const persistedParts: Array<{ message: Message; manifest: AuthorizedEgressV1 }> = [];
 
       for (const [partIndex, content] of partsToPersist.entries()) {
@@ -2217,6 +2229,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           INSERT INTO agent_decision_outbound_parts (decision_id, part_index, message_id)
           VALUES (${decisionId}::uuid, ${partIndex}, ${message.id}::uuid)
         `;
+        if (invitationPart >= 0 && partIndex === mediaParts.length + invitationPart) invitationMessageId = message.id;
         if (isProgramImage) {
           await db`UPDATE course_program_deliveries SET image_outbound_message_id=${message.id}::uuid, updated_at=now()
             WHERE conversation_id=${turn.conversation_id}::uuid AND offering_code=${programDocument!.offering_code}
@@ -2537,12 +2550,26 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       const paymentLinkRequest = preparedAgentTurn.transition.payment_link_request;
       await new PostgresConversationStateStoreV1(db).transition({
         ...preparedAgentTurn.transition,
+        ...(turn.provider === 'whatsapp_cloud' ? {
+          ...preparedAgentTurn.before_call_invitation,
+          // Only a new sale resets the physical invitation count. Ordinary
+          // turns preserve a concurrent acceptance instead of rewriting it.
+          call_offer_count: preparedAgentTurn.transition.reset_payment_reported ? 0 : undefined,
+        } : {}),
         payment_link_request: paymentLinkRequest === undefined || paymentLinkRequest === null
           ? paymentLinkRequest
           : paymentLinkRequest.status === 'pending'
             ? paymentLinkRequest
             : { ...paymentLinkRequest, resolved_by_decision_id: decisionId },
       });
+      if (invitationMessageId) {
+        await db`UPDATE outbound_deliveries d
+          SET call_offer_cycle_id=coalesce(s.call_offer_cycle_id,s.conversation_id),
+              call_offer_expects_reply=${preparedAgentTurn.transition.awaiting_reply === 'call_or_chat'}
+          FROM conversation_sales_context_states_v1 s
+          WHERE d.message_id=${invitationMessageId}::uuid AND d.conversation_id=s.conversation_id
+            AND d.contact_id=s.contact_id AND s.source_turn_id=${turn.id}::uuid`;
+      }
       if (preparedAgentTurn.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
       }

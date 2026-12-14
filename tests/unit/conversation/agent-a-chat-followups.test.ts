@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAgentAChatFollowupComposer } from '@/features/calls/adapters/agent-a-post-call-narrative';
 import { sendChatFollowups, type ChatFollowupStore, type DueChatFollowup } from '@/features/conversation/application/send-chat-followups';
-import { chatFollowupsEnabled, isChatFollowupTimeAllowed } from '@/shared/conversation/chat-followup';
+import { CHAT_FOLLOWUP_WINDOW_MARGIN_MS, chatFollowupsEnabled, isChatFollowupTimeAllowed } from '@/shared/conversation/chat-followup';
 import { ChatFollowupCapabilitySchema as BackendCapability } from '@/features/conversation/adapters/agent-a-brain-schema';
 import { ChatFollowupCapabilitySchema as BotCapability } from '../../../botpress-agent/src/schemas/agent-a-brain';
 
@@ -17,6 +17,7 @@ function setup(due = [row]) {
     destination: vi.fn<ChatFollowupStore['destination']>().mockResolvedValue(destination),
     prepare: vi.fn(async () => true),
     finish: vi.fn(async () => undefined),
+    defer: vi.fn(async () => undefined),
   };
   const compose = vi.fn(async () => 'Hola, Sol! Retomamos lo de los niveles de inglés?');
   const send = vi.fn().mockResolvedValue({ outcome: 'sent', channel: 'whatsapp', deliveryId: 'delivery', reason: null });
@@ -27,6 +28,16 @@ function setup(due = [row]) {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('scheduled Agent A chat follow-ups', () => {
+  it('caps a follow-up one hour before the 24 h window closes (23 h after the last inbound)', () => {
+    expect(CHAT_FOLLOWUP_WINDOW_MARGIN_MS).toBe(60 * 60 * 1000);
+    const lastInbound = Date.parse('2026-12-03T16:00:00Z');
+    const before = new Date(lastInbound + 24 * 3_600_000 - CHAT_FOLLOWUP_WINDOW_MARGIN_MS).toISOString();
+    const now = new Date(lastInbound).toISOString();
+    expect(isChatFollowupTimeAllowed('2026-12-04T14:59:00Z', now, before)).toBe(true);
+    expect(isChatFollowupTimeAllowed('2026-12-04T15:00:00Z', now, before)).toBe(false);
+    expect(isChatFollowupTimeAllowed('2026-12-04T15:30:00Z', now, before)).toBe(false);
+  });
+
   it('only exposes a slot strictly inside the current window and shares both wire schemas', () => {
     const now = '2026-12-03T16:00:00Z';
     const before = '2026-12-04T11:58:00Z';
@@ -53,6 +64,66 @@ describe('scheduled Agent A chat follow-ups', () => {
       idempotencyKey: 'agent-a-chat-followup:booking', text: await f.compose.mock.results[0]?.value,
     }));
     expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, 'delivery', null);
+  });
+
+  it('hands the composed message to the system lane instead of sending when the lane flag is on and the route is Meta', async () => {
+    vi.stubEnv('STUDYX_LANE_CHAT_FOLLOWUP', 'true');
+    try {
+      const f = setup();
+      const enqueue = vi.fn(async () => true);
+      const windowExpiresAt = new Date('2026-12-04T12:00:00Z');
+      f.store.destination.mockResolvedValue({ ...destination, route: { revision: 3, wabaId: 'w', phoneNumberId: 'p' },
+        quietHours: { phoneE164: null, workspaceTimezone: 'UTC', windowExpiresAt } });
+      expect(await sendChatFollowups({ ...f, store: { ...f.store, enqueue }, now: () => new Date('2026-12-03T16:00:00Z') }))
+        .toEqual({ sent: 0, blocked: 0, retryable: 0, queued: 1 });
+      expect(f.send).not.toHaveBeenCalled();
+      expect(enqueue).toHaveBeenCalledExactlyOnceWith(row, expect.objectContaining({ revision: 3, windowExpiresAt,
+        payload: expect.objectContaining({ address: destination.address, text: 'Hola, Sol! Retomamos lo de los niveles de inglés?' }) }));
+      expect(f.store.finish).not.toHaveBeenCalled();
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  describe('quiet hours', () => {
+    const quiet = (windowExpiresAt: string) => ({
+      ...destination,
+      quietHours: { phoneE164: '+5491155550000', workspaceTimezone: 'America/Argentina/Buenos_Aires', windowExpiresAt: new Date(windowExpiresAt) },
+    });
+    const at0323 = () => new Date('2026-12-13T06:23:00Z'); // 03:23 in Buenos Aires
+
+    it('defers an Argentine contact at 03:23 local to 09:00 local without composing or sending', async () => {
+      const f = setup();
+      f.store.destination.mockResolvedValue(quiet('2026-12-13T20:00:00Z'));
+      expect(await sendChatFollowups({ ...f, now: at0323 })).toEqual({ sent: 0, blocked: 0, retryable: 1 });
+      expect(f.store.defer).toHaveBeenCalledExactlyOnceWith(row, new Date('2026-12-13T12:00:00Z'));
+      expect(f.compose).not.toHaveBeenCalled();
+      expect(f.send).not.toHaveBeenCalled();
+      expect(f.store.finish).not.toHaveBeenCalled();
+    });
+
+    it('finishes with QUIET_HOURS_WINDOW_CLOSED when the reply window ends before the next 09:00', async () => {
+      const f = setup();
+      f.store.destination.mockResolvedValue(quiet('2026-12-13T10:00:00Z'));
+      expect(await sendChatFollowups({ ...f, now: at0323 })).toEqual({ sent: 0, blocked: 1, retryable: 0 });
+      expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, null, 'QUIET_HOURS_WINDOW_CLOSED');
+      expect(f.send).not.toHaveBeenCalled();
+    });
+
+    it('does not defer past the 23 h cap: 09:00 local inside the last hour of the window closes it', async () => {
+      const f = setup();
+      // Next open is 12:00Z (09:00 local); the window ends 30 min later, inside the 1 h margin.
+      f.store.destination.mockResolvedValue(quiet('2026-12-13T12:30:00Z'));
+      expect(await sendChatFollowups({ ...f, now: at0323 })).toEqual({ sent: 0, blocked: 1, retryable: 0 });
+      expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, null, 'QUIET_HOURS_WINDOW_CLOSED');
+      expect(f.store.defer).not.toHaveBeenCalled();
+    });
+
+    it('sends inside the contact-local hours', async () => {
+      const f = setup();
+      f.store.destination.mockResolvedValue(quiet('2026-12-14T20:00:00Z'));
+      const result = await sendChatFollowups({ ...f, now: () => new Date('2026-12-13T18:00:00Z') });
+      expect(result).toMatchObject({ sent: 1 });
+      expect(f.store.defer).not.toHaveBeenCalled();
+    });
   });
 
   it('does not compose or send without a due and authorized booking', async () => {

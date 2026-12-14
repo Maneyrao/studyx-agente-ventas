@@ -3,6 +3,7 @@ import {
   callDestinationQuoteContainsPhoneV1,
   callDestinationWithinVerifiedCountryV1,
   countryCallingCodeV1,
+  completeInternationalPhonesV1,
   containsCompleteInternationalPhoneV1,
   excludeCallDestinationFromProfileV1,
 } from '@/shared/conversation/call-destination';
@@ -98,3 +99,129 @@ describe('one-call destination country guard', () => {
     expect(callDestinationWithinVerifiedCountryV1('+5491125334541', '')).toBe(false);
   });
 });
+
+describe('national-format destinations resolved with the verified sender country', () => {
+  const ar = '+5491168004498';
+  const us = '+13473566170';
+
+  it.each([
+    ['llamame al 11 5555 1234', '+5491155551234'],
+    ['llamame al 1155551234', '+5491155551234'],
+    ['mi otro número es 011 5555-1234', '+5491155551234'],
+    ['(11) 5555.1234', '+5491155551234'],
+  ])('Argentina sender: %s', (text, expected) => {
+    expect(completeInternationalPhonesV1(text, ar)).toEqual([expected]);
+    expect(callDestinationQuoteContainsPhoneV1(text, expected, ar)).toBe(true);
+    expect(callDestinationWithinVerifiedCountryV1(expected, ar)).toBe(true);
+    expect(containsCompleteInternationalPhoneV1(text, ar)).toBe(true);
+  });
+
+  it.each([
+    ['call me at 786 916 4375', '+17869164375'],
+    ['call me at (786) 916-4375', '+17869164375'],
+    ['7869164375', '+17869164375'],
+    ['1 786 916 4375', '+17869164375'],
+  ])('US sender: %s', (text, expected) => {
+    expect(completeInternationalPhonesV1(text, us)).toEqual([expected]);
+    expect(callDestinationQuoteContainsPhoneV1(text, expected, us)).toBe(true);
+    expect(callDestinationWithinVerifiedCountryV1(expected, us)).toBe(true);
+  });
+
+  it('keeps the NANP anti-fraud guard for a national-format number', () => {
+    const [jamaica] = completeInternationalPhonesV1('llamame al 876 555 1234', us);
+    expect(jamaica).toBe('+18765551234');
+    expect(callDestinationWithinVerifiedCountryV1(jamaica!, us)).toBe(false);
+  });
+
+  it('never offers a foreign-country number: an explicit + is judged by the same-country rule', () => {
+    expect(completeInternationalPhonesV1('llamame al +52 55 1234 5678', ar)).toEqual(['+525512345678']);
+    expect(callDestinationWithinVerifiedCountryV1('+525512345678', ar)).toBe(false);
+    expect(callDestinationWithinVerifiedCountryV1('+14155550123', ar)).toBe(false);
+  });
+
+  it('does not read fragments, long digit runs, or national numbers without a known sender country', () => {
+    expect(completeInternationalPhonesV1('llamame al 2533-4541', ar)).toEqual([]);
+    expect(completeInternationalPhonesV1('11 5555 1234 5678', ar)).toEqual([]);
+    expect(completeInternationalPhonesV1('llamame al 11 5555 1234')).toEqual([]);
+    expect(completeInternationalPhonesV1('llamame al 11 5555 1234', '+34600123456')).toEqual([]);
+    expect(completeInternationalPhonesV1('son 1500 pesos', ar)).toEqual([]);
+  });
+
+  it('does not double count an international number as a national one', () => {
+    expect(completeInternationalPhonesV1('llamame al +54 9 11 2533-4541', ar)).toEqual(['+5491125334541']);
+  });
+});
+
+describe('national-format false positives are never phone numbers', () => {
+  const ar = '+5491168004498';
+  const us = '+13473566170';
+
+  it.each([
+    'entre 50.000-60.000',
+    'sale entre 50.000-60.000 pesos',
+    'pedido 1234567890',
+    'mi pedido es el 1155551234',
+    'orden 1155551234',
+    'order 5125551234',
+    'dni 30.123.456 15',
+    'dni 1155551234',
+    'cuit 2012345678',
+    'factura 1155551234',
+    'ticket 1155551234',
+    'código 1155551234',
+    '2026-12-14 15:30',
+    '15 5555-1234',
+    '0800 333 1234',
+    '0810 333 1234',
+    '0800-333-1234',
+    '11  5555  1234',
+    '11 - 5555 - 1234',
+  ])('Argentina sender: %s', (text) => {
+    expect(completeInternationalPhonesV1(text, ar)).toEqual([]);
+  });
+
+  it.each([
+    '2026-12-14 15:30',
+    'order 5125551234',
+    'entre 50.000-60.000',
+    '800 555 1234',
+    '(800) 555-1234',
+    '833 555 1234',
+    '844 555 1234',
+    '855 555 1234',
+    '866 555 1234',
+    '877 555 1234',
+    '888 555 1234',
+    '900 555 1234',
+    '512  555  1234',
+  ])('US sender: %s', (text) => {
+    expect(completeInternationalPhonesV1(text, us)).toEqual([]);
+  });
+
+  it('rejects toll-free and premium NANP numbers as destinations even with an explicit +', () => {
+    for (const area of ['800', '833', '844', '855', '866', '877', '888', '900']) {
+      expect(callDestinationWithinVerifiedCountryV1(`+1${area}5551234`, us)).toBe(false);
+    }
+  });
+
+  it.each([
+    ['11 5555 1234', '+5491155551234'],
+    ['1155551234', '+5491155551234'],
+    ['11-5555-1234', '+5491155551234'],
+    ['llamame al 011 5555-1234', '+5491155551234'],
+    ['(11) 5555.1234', '+5491155551234'],
+    ['mi dni es 30.123.456 y llamame al 11 5555 1234', '+5491155551234'],
+  ])('keeps Argentina %s', (text, expected) => {
+    expect(completeInternationalPhonesV1(text, ar)).toEqual([expected]);
+  });
+
+  it.each([
+    ['512 555 1234', '+15125551234'],
+    ['(512) 555-1234', '+15125551234'],
+    ['512.555.1234', '+15125551234'],
+    ['5125551234', '+15125551234'],
+  ])('keeps US %s', (text, expected) => {
+    expect(completeInternationalPhonesV1(text, us)).toEqual([expected]);
+  });
+});
+

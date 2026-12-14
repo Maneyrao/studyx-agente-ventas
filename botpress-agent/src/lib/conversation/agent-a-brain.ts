@@ -770,8 +770,7 @@ function proposalJsonSchema(context: AgentAContextV1, conversationOnly = false):
         type: { type: 'string', enum: ['request_call_now'] },
         ...(interpretsCall(context.capabilities.call_execution?.next_step) ? {
           availability: closedObject({
-            kind: {type:'string',enum:context.capabilities.call_execution?.next_step === 'interpret_immediate'
-              ? ['immediate_request'] : ['availability_reply', 'immediate_request']},
+            kind: {type:'string',enum:['availability_reply']},
             source_message_id: {type:'string',enum:context.turn.batch_messages.map(m=>m.id)},
             source_quote: {type:'string',minLength:1,maxLength:4096},
           }),
@@ -2413,9 +2412,8 @@ export function validateAgentATurnProposalV1(input: {
   const callAuthorized = input.context.capabilities.may_request_call_now || (
     action.type === 'request_call_now' && interpretsCall(input.context.capabilities.call_execution?.next_step)
     && input.proposal.move.move === 'request_call' && canInterpretAvailability(input.context.turn_rejection)
-    && (action.availability?.kind === 'immediate_request'
-      ? action.reason === 'direct_request'
-      : input.context.capabilities.call_execution?.next_step === 'interpret_availability')
+    && action.availability?.kind !== 'immediate_request'
+    && input.context.capabilities.call_execution?.next_step === 'interpret_availability'
     && matchesCurrentAvailabilityEvidence(input.context.turn.batch_messages, action.availability));
   if (action.type === 'request_call_now' && !callAuthorized) {
     rejections.push({ code: 'ACTION_NOT_AUTHORIZED', subject: 'request_call_now' })

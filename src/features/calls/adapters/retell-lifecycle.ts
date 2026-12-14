@@ -83,27 +83,7 @@ const RetellAnalysisDataSchema = z.object({
   pregunto_si_es_ia: z.boolean().optional(),
   compromiso_pendiente: OptionalBoundedTextSchema(1024),
   memory_candidates_json_v1: OptionalBoundedTextSchema(32_768),
-}).passthrough().superRefine((analysis, context) => {
-  // Retell may emit an analysis envelope after a call that never connected.
-  // With no result there is no commercial analysis to validate or persist.
-  if (analysis.resultado === undefined) return;
-  const legacyKeys = new Set([
-    'resultado', 'nivel_interes', 'objecion_principal', 'memory_candidates_json_v1',
-  ]);
-  const hasExtendedField = Object.entries(analysis).some(([key, value]) => (
-    !legacyKeys.has(key)
-    && value !== undefined
-    && value !== null
-    && value !== ''
-    && value !== false
-  ));
-  if (!hasExtendedField) return;
-  for (const key of ['objecion_principal', 'nivel_interes'] as const) {
-    if (!(key in analysis) || analysis[key] === null) {
-      context.addIssue({ code: 'custom', message: `COMPLETE_ANALYSIS_FIELD_REQUIRED:${key}`, path: [key] });
-    }
-  }
-});
+}).passthrough();
 
 const RetellAnalyzedWebhookSchema = z.object({
   event: z.literal('call_analyzed'),
@@ -289,11 +269,11 @@ export function mapRetellLifecycleEvent(
         ? {} : { nivel_interes: custom.nivel_interes }),
       ...(custom.email_capturado === undefined || custom.email_capturado === null
         ? {} : { email_capturado: custom.email_capturado }),
-      link_pago_enviado: custom.link_pago_enviado ?? false,
-      pago_confirmado: custom.pago_confirmado ?? false,
-      pidio_humano: custom.pidio_humano ?? false,
-      pidio_no_contactar: custom.pidio_no_contactar ?? false,
-      pregunto_si_es_ia: custom.pregunto_si_es_ia ?? false,
+      ...(custom.link_pago_enviado === undefined ? {} : { link_pago_enviado: custom.link_pago_enviado }),
+      ...(custom.pago_confirmado === undefined ? {} : { pago_confirmado: custom.pago_confirmado }),
+      ...(custom.pidio_humano === undefined ? {} : { pidio_humano: custom.pidio_humano }),
+      ...(custom.pidio_no_contactar === undefined ? {} : { pidio_no_contactar: custom.pidio_no_contactar }),
+      ...(custom.pregunto_si_es_ia === undefined ? {} : { pregunto_si_es_ia: custom.pregunto_si_es_ia }),
       ...(custom.compromiso_pendiente === undefined || custom.compromiso_pendiente === null
         ? {} : { compromiso_pendiente: custom.compromiso_pendiente }),
       ...(voiceMemoryCandidates.length === 0

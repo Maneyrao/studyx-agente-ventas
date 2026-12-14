@@ -403,7 +403,9 @@ export async function applyContactProfileUpdatesV1(db: DbClient, input: ContactP
         && !await isWrittenWhatsappSourceV1(db, turn.contact_id, current.source_message_id);
       if (!promotesWrittenWhatsappEmail) continue;
     }
-    if (!sameValue && current.value !== null && normalized.value !== null && update.operation !== 'correct') {
+    // The default WhatsApp number is not a customer-confirmed value: declaring another replaces it.
+    if (!sameValue && current.value !== null && normalized.value !== null && update.operation !== 'correct'
+      && !(update.field === 'telefono' && current.source === 'channel')) {
       reject('CORRECTION_REQUIRED'); continue;
     }
     profile.fields[update.field] = { value: normalized.value, status: update.operation === 'retract' ? 'retracted' : 'confirmed',
