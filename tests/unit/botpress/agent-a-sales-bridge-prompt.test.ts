@@ -402,7 +402,8 @@ describe('buildAgentASalesBridgeInstructions', () => {
     const instructions = buildAgentASalesBridgeInstructions(claimedTurn({}));
     expect(instructions).toMatch(/one diagnostic question/i);
     expect(instructions).toMatch(/One idea per message, maximum 3-4 short lines/i);
-    expect(instructions).toMatch(/never[\s\S]{0,100}AI, bot|AI, bot[\s\S]{0,100}never/i);
+    expect(instructions).toMatch(/never[\s\S]{0,100}automation, prompts or systems/i);
+    expect(instructions).toMatch(/asks directly whether you are\s+a bot or a person[\s\S]{0,120}virtual\s+assistant[\s\S]{0,80}never claim to be human/i);
     expect(instructions).toMatch(/choice.?based close|close.*by choice/i);
     expect(instructions).toContain('screenshot can be acknowledged as received, but it is NOT payment');
     expect(instructions).toContain('Only a verified Stripe webhook is');

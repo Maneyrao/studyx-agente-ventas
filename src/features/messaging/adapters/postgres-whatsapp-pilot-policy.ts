@@ -45,7 +45,7 @@ export async function isDirectCallDestinationAllowed(db: DbClient,
       AND cs.status IN ('requested','dispatching') AND cs.pilot_quarantined_at IS NULL`;
   return !!proof && typeof proof.content === 'string'
     && callDestinationWithinVerifiedCountryV1(destination, proof.phone)
-    && callDestinationQuoteContainsPhoneV1(proof.content, destination)
+    && callDestinationQuoteContainsPhoneV1(proof.content, destination, proof.phone)
     && isPilotConversationAllowed(db, input, proof.phone, 'call');
 }
 

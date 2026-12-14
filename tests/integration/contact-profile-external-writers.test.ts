@@ -36,6 +36,18 @@ async function fixture() {
 }
 
 run('canonical contact profile external writers', () => {
+  it('a retracted profile phone never falls back to the WhatsApp number', async () => {
+    const f = await fixture();
+    const readiness = () => loadCallIntakeReadinessV1(f.contact_id, f.conversation_id, db!);
+    expect((await readiness()).intake.telefono).not.toBeNull();
+    await db!`UPDATE contacts SET contact_profile_v1 = jsonb_set(jsonb_set(contact_profile_v1,
+      '{fields,telefono,status}', '"retracted"'), '{fields,telefono,value}', 'null'::jsonb)
+      WHERE id = ${f.contact_id}::uuid`;
+    expect((await loadContactProfileV1(f.contact_id, db!))?.fields.telefono.status).toBe('retracted');
+    // Readiness never asks for the phone; a null number makes request-call reject with CALL_PHONE_INVALID.
+    expect((await readiness()).intake.telefono).toBeNull();
+  });
+
   it('promotes an identical voice email only when the customer types it in WhatsApp', async () => {
     const f = await fixture();
     const voiceEmail = 'voice-then-whatsapp@example.test';

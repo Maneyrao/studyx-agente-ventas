@@ -1,7 +1,6 @@
 import type { ClaimedTurn, Decision } from '../schemas/contracts'
 import { containsCompleteInternationalPhoneV1 } from '../../../src/shared/conversation/call-destination'
 import {
-  batchHasImmediateCallRequestV1,
   classifyBatchSalesSignal,
 } from '../../../src/features/orchestration/domain/sales-signal'
 
@@ -52,7 +51,7 @@ function hasRecentExplicitDestinationContextV1(claimed: ClaimedTurn): boolean {
   return [
     ...claimed.context.batch_messages.map((message) => message.content),
     ...claimed.context.recent_turns.slice(-24).map((turn) => turn.content),
-  ].some(containsCompleteInternationalPhoneV1)
+  ].some((text) => containsCompleteInternationalPhoneV1(text, claimed.contact_intake?.telefono))
 }
 
 function callConfirmation(
@@ -128,8 +127,9 @@ export function matchCallHandoffFastPath(claimed: ClaimedTurn): Decision | null 
         || pendingAvailabilitySignal === 'direct_call_request')
     const confirmsPostCallRetry = claimed.sales_context.last_call_result !== null
       && classifyBatchSalesSignal(currentTexts).type === 'call_acceptance'
-    if (!batchHasImmediateCallRequestV1(currentTexts)
-      && !confirmsPersistedAvailability
+    // An immediacy request ("llamame ahora") is not an answer to the
+    // availability question: Emma must ask first, so it never dispatches here.
+    if (!confirmsPersistedAvailability
       && !confirmsPostCallRetry) return null
     if (hasRecentExplicitDestinationContextV1(claimed)) return null
     if (!allowed.includes('request_call_now') || !hasCompleteCallIdentity(claimed)) return null

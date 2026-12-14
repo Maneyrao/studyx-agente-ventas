@@ -17,7 +17,7 @@ function writtenWhatsappEmail(): CallIntakeEvidenceV1 {
 }
 
 describe('evaluateCallIntakeReadinessV1', () => {
-  it('requires all four durable fields before a call', () => {
+  it('requires nombre, apellido and correo before a call', () => {
     const result = evaluateCallIntakeReadinessV1({
       intake: { ...completeIntake, apellido: null, correo: null },
       email_evidence: null,
@@ -31,6 +31,14 @@ describe('evaluateCallIntakeReadinessV1', () => {
         { field: 'correo', reason: 'missing' },
       ],
     });
+  });
+
+  it('never asks for the phone: the verified WhatsApp number is the default call number', () => {
+    const noPhone = { ...completeIntake, telefono: null };
+    expect(evaluateCallIntakeReadinessV1({ intake: noPhone, email_evidence: writtenWhatsappEmail() }))
+      .toEqual({ status: 'ready', intake: noPhone, requirements: [] });
+    expect(evaluateCallIntakeReadinessV1({ intake: { ...noPhone, nombre: null }, email_evidence: writtenWhatsappEmail() })
+      .requirements).toEqual([{ field: 'nombre', reason: 'missing' }]);
   });
 
   it('distinguishes a known voice email from a missing email', () => {

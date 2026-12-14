@@ -245,6 +245,16 @@ describe('buildAgentAContextV1', () => {
     }]);
   });
 
+  it('offers a national-format destination as evidence using the verified sender country', () => {
+    const claimed = claimedTurn();
+    claimed.contact_intake = { nombre: 'Ana', apellido: 'Paz', correo: 'ana@example.test', telefono: '+5491168004498' };
+    claimed.context.batch_messages[0].content = 'llamame al 11 5555 1234';
+    const sources = buildAgentAContextV1(claimed)!.turn.call_destination_sources;
+    expect(sources).toEqual([{ id: claimed.context.batch_messages[0].id, text: 'llamame al 11 5555 1234' }]);
+    claimed.contact_intake.telefono = '+34600123456';
+    expect(buildAgentAContextV1(claimed)!.turn.call_destination_sources).toEqual([]);
+  });
+
   it('does not reuse another course confirmation or treat offered bonuses as delivered', () => {
     const claimed = claimedTurn();
     Object.assign(claimed, { negotiation_facts: { price_objection_count: 3,
@@ -404,13 +414,17 @@ describe('buildAgentAContextV1', () => {
     });
   });
 
-  it.each(['Marcame ya mismo que estoy libre', 'Llamame ahora', 'Quiero más info'])('exposes the same capability without deciding the customer intent: %s', text => {
+  it.each([
+    ['Marcame ya mismo que estoy libre', 'none'],
+    ['Llamame ahora', 'confirm_availability'],
+    ['Quiero más info', 'none'],
+  ] as const)('never grants immediate dispatch from the request itself, Emma asks availability first: %s', (text, nextStep) => {
     const claimed = claimedTurn();
     claimed.context.batch_messages[0].content = text;
     claimed.call_intake_readiness = { status: 'ready', requirements: [] };
-    expect(buildAgentAContextV1(claimed)!.capabilities.call_execution).toEqual({
-      next_step: 'interpret_immediate', request_call_now_authorized: false,
-    });
+    const step = buildAgentAContextV1(claimed)!.capabilities.call_execution;
+    expect(step).toEqual({ next_step: nextStep, request_call_now_authorized: false });
+    expect(step?.next_step).not.toBe('interpret_immediate');
   });
 
   it.each(['si obvio','puedo'])('asks for interpretation without granting unconditional permission: %s', (text) => {

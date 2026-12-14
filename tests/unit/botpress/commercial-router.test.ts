@@ -262,7 +262,6 @@ describe('routeCommercialTurn', () => {
 
   it.each([
     ['dame de baja', 'opt_out_ack'],
-    ['llamame ahora', 'call_handoff'],
     ['quiero 12 cuotas', 'payment_selection'],
     ['hola', 'greeting'],
   ] as const)('%s remains deterministic for safety/action handling', (message, origin) => {
@@ -270,8 +269,7 @@ describe('routeCommercialTurn', () => {
       automationEnabled: true,
       claimed: claimedTurn({
         texts: [message],
-        route: origin === 'call_handoff' ? 'call_direct_request' : origin === 'greeting' ? 'greeting' : null,
-        allowedActions: origin === 'call_handoff' ? ['request_call_now'] : undefined,
+        route: origin === 'greeting' ? 'greeting' : null,
         optOutAckEligible: origin === 'opt_out_ack',
         allowedResponseTypes: origin === 'opt_out_ack' ? ['opt_out_ack'] : undefined,
       }),
@@ -602,7 +600,7 @@ describe('routeCommercialTurn', () => {
   it.each([
     {
       name: 'a catalog request followed by a direct call request',
-      texts: ['Busco Python', 'Llamame ahora'],
+      texts: ['Busco Python', 'Sí, llamame'],
       catalogResolution: {
         kind: 'not_found' as const,
         requestedText: 'Busco Python\nLlamame ahora',
@@ -612,7 +610,7 @@ describe('routeCommercialTurn', () => {
     },
     {
       name: 'a greeting followed by a direct call request while the snapshot is missing',
-      texts: ['Hola', 'Llamame ahora'],
+      texts: ['Hola', 'Sí, llamame'],
       catalogResolution: { kind: 'unavailable' as const, reason: 'snapshot_missing' as const },
     },
   ])('lets an authorized direct call outrank catalog state: $name', ({ texts, catalogResolution }) => {
@@ -622,6 +620,8 @@ describe('routeCommercialTurn', () => {
         texts,
         catalogResolution,
         route: 'call_direct_request',
+        acceptedOffer: true,
+        availabilityPending: true,
         allowedActions: ['request_call_now'],
       }),
     });
@@ -817,12 +817,25 @@ describe('routeCommercialTurn', () => {
     expect(route).toMatchObject({ kind: 'deterministic', origin: 'catalog_not_found' });
   });
 
-  it('preserves the direct-call request semantics already authorized by the claim', () => {
-    const route = routeCommercialTurn({
+  it('leaves an immediacy request to the model so Emma asks availability first', () => {
+    expect(routeCommercialTurn({
       automationEnabled: true,
       claimed: claimedTurn({
         texts: ['Llamame ahora'],
         route: 'call_direct_request',
+        allowedActions: ['request_call_now'],
+      }),
+    }).kind).toBe('model_required');
+  });
+
+  it('preserves the direct-call request semantics already authorized by the claim', () => {
+    const route = routeCommercialTurn({
+      automationEnabled: true,
+      claimed: claimedTurn({
+        texts: ['Sí, llamame'],
+        route: 'call_direct_request',
+        acceptedOffer: true,
+        availabilityPending: true,
         allowedActions: ['request_call_now'],
       }),
     });

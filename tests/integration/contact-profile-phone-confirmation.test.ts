@@ -78,7 +78,7 @@ run('owned contact profile phone confirmation provenance', () => {
     expect((await loadContactProfileV1(original.contact.id, db!))?.version).toBe(1);
   });
 
-  // Authority line 191: "Un teléfono local requiere formato internacional;
+  // Superseded authority wording (owner, 2026-12-14): "Un teléfono local requiere formato internacional;
   // no asumas país." A delivered assistant suggestion cannot manufacture the
   // missing country/mobile prefix and turn a local number into durable identity.
   it('rejects confirmation of an assistant-inferred international prefix for a local number', async () => {
