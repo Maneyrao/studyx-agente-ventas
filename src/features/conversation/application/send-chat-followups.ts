@@ -3,6 +3,7 @@ import { isWhatsAppOperationalHold } from '@/features/messaging/application/what
 import { logger } from '@/lib/observability/structured-log';
 import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orchestration/domain/egress-guard';
 import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours';
+import { CHAT_FOLLOWUP_WINDOW_MARGIN_MS } from '@/shared/conversation/chat-followup';
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 
 export interface DueChatFollowup {
@@ -72,7 +73,8 @@ export async function sendChatFollowups(deps: {
           now: (deps.now ?? (() => new Date()))(),
         });
         if (!quiet.allowed) {
-          if (quiet.nextOpenAt >= quietHours.windowExpiresAt) {
+          // Same 23 h cap the booking honours: never defer into the last hour of the reply window.
+          if (quiet.nextOpenAt.getTime() >= quietHours.windowExpiresAt.getTime() - CHAT_FOLLOWUP_WINDOW_MARGIN_MS) {
             await deps.store.finish(row, null, 'QUIET_HOURS_WINDOW_CLOSED');
             counts.blocked += 1;
           } else {

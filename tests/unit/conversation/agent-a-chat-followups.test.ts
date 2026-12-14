@@ -108,6 +108,15 @@ describe('scheduled Agent A chat follow-ups', () => {
       expect(f.send).not.toHaveBeenCalled();
     });
 
+    it('does not defer past the 23 h cap: 09:00 local inside the last hour of the window closes it', async () => {
+      const f = setup();
+      // Next open is 12:00Z (09:00 local); the window ends 30 min later, inside the 1 h margin.
+      f.store.destination.mockResolvedValue(quiet('2026-12-13T12:30:00Z'));
+      expect(await sendChatFollowups({ ...f, now: at0323 })).toEqual({ sent: 0, blocked: 1, retryable: 0 });
+      expect(f.store.finish).toHaveBeenCalledExactlyOnceWith(row, null, 'QUIET_HOURS_WINDOW_CLOSED');
+      expect(f.store.defer).not.toHaveBeenCalled();
+    });
+
     it('sends inside the contact-local hours', async () => {
       const f = setup();
       f.store.destination.mockResolvedValue(quiet('2026-12-14T20:00:00Z'));
