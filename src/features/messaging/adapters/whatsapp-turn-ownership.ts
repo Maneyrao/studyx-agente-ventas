@@ -64,9 +64,7 @@ export async function inspectWhatsAppInboundFreshness(db: DbClient, input: {
         AND (n.occurred_at,n.received_at,n.id)>(latest.occurred_at,latest.received_at,latest.id)
     ) SELECT NOT EXISTS (SELECT 1 FROM newer) AS fresh,
       EXISTS (SELECT 1 FROM newer WHERE newer.preview_batch_id IS NULL -- inbox_claim never creates a job for preview captures
-        AND studyx_private.whatsapp_capture_ingestible(newer.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})
-        -- Jobs are created lazily by the first claim: no row yet still means a job will be created.
-        AND NOT EXISTS (SELECT 1 FROM studyx_private.whatsapp_inbox_jobs j WHERE j.capture_id=newer.id AND j.state NOT IN ('pending','leased'))
+        AND studyx_private.whatsapp_capture_can_supersede(newer.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})
       ) AS supersedable
     FROM latest`;
   if (!proof) return { fresh: false, supersedable: false };

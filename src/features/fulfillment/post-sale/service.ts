@@ -24,6 +24,7 @@ import { backendReleaseSha } from '@/lib/services/turn-evidence.service';
 import { assertsModelCredentialValueV1, assertsRequiredPasswordChangeV1, assertsUnverifiedPostSaleAccessV1 } from '@/shared/conversation/post-sale-facts';
 
 import { loadAccessTemplateConfig, renderAccessTemplate, type AccessTemplateConfig } from './access-template';
+import { loadDeploymentLine } from '@/features/messaging/domain/deployment-line';
 export type NotificationKind = 'payment_received' | 'access_ready' | 'access_delayed';
 interface Source {
   id: string; payment_id: string; kind: NotificationKind; status: string; claim_token: string | null;
@@ -50,6 +51,8 @@ export function loadPostSaleConfig(): PostSaleConfig {
   return { enabled, environment: environment === 'test' ? 'test' : 'live', paidAfter: new Date(cutoff ?? '2100-01-01'), accessTemplate: enabled ? loadAccessTemplateConfig() : undefined };
 }
 async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, paymentId?: string, includeQueued = false) {
+  // Another line's notification is never selected, so it cannot be attempted, held or dead-lettered here.
+  const line = loadDeploymentLine();
   return db<Source[]>`
     SELECT n.*, p.workspace_id, p.contact_id, p.source_conversation_id AS conversation_id,
       t.metadata->>'botpress_conversation_id' AS botpress_conversation_id,
@@ -81,7 +84,7 @@ async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, pa
     JOIN conversations v ON v.id = p.source_conversation_id AND v.contact_id = p.contact_id
     JOIN channel_threads t ON t.id = v.channel_thread_id AND t.contact_id = p.contact_id
     LEFT JOIN central_enrollments e ON e.payment_id = p.id
-    WHERE n.pilot_quarantined_at IS NULL AND p.status = 'paid' AND p.paid_at >= ${config.paidAfter} AND p.environment = ${config.environment}
+    WHERE n.pilot_quarantined_at IS NULL AND studyx_private.whatsapp_line_owns(p.workspace_id,p.contact_id,v.id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean) AND p.status = 'paid' AND p.paid_at >= ${config.paidAfter} AND p.environment = ${config.environment}
       AND p.provider = 'stripe' AND p.plan_code IS NOT NULL AND c.deleted_at IS NULL
       AND (n.status IN ('pending', 'dispatched', 'processing') OR (${includeQueued} AND n.status = 'queued'))
       AND (${id ?? null}::uuid IS NOT NULL OR (n.available_at <= now() AND (n.lease_until IS NULL OR n.lease_until <= now())))

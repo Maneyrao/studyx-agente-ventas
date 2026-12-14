@@ -23,6 +23,7 @@ import {
   protectedFactsInContentV1,
   verifyAuthorizedEgress,
 } from '@/features/orchestration/domain/egress-guard';
+import { loadDeploymentLine } from '@/features/messaging/domain/deployment-line';
 
 async function defaultDatabase(): Promise<postgres.Sql> {
   const database = await import('@/lib/db/orchestrator');
@@ -1290,6 +1291,7 @@ export async function dispatchDueCommercialFollowupsV1(
   // legacy scheduler only when no direct pilot configuration is in use.
   const pilotOnly = process.env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON !== undefined
     || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true';
+  const line = loadDeploymentLine();
   const pilot = loadWhatsAppPilotScope();
   if (pilotOnly && (!pilot || process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true'
     || !pilot.allowedEffects.includes('followup'))) return result;
@@ -1298,6 +1300,8 @@ export async function dispatchDueCommercialFollowupsV1(
     SET status = 'ambiguous', claim_token = NULL, claimed_by = NULL, lease_until = NULL,
       provider_event_id = NULL, terminal_reason = 'CLAIM_ATTEMPTS_EXHAUSTED'
     WHERE pilot_quarantined_at IS NULL AND (${input.scope_followup_ids??null}::uuid[] IS NULL OR id=ANY(${input.scope_followup_ids??null}::uuid[])) AND status = 'processing' AND lease_until <= now() AND attempt_count >= max_attempts
+      AND EXISTS (SELECT 1 FROM promotion_offers line_offer WHERE line_offer.id=course_bonus_followups.offer_id
+        AND studyx_private.whatsapp_line_owns(line_offer.workspace_id,line_offer.contact_id,line_offer.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean))
       AND (${!pilotOnly} OR (whatsapp_route->>'owner'='meta' AND EXISTS (
         SELECT 1 FROM promotion_offers o WHERE o.id=course_bonus_followups.offer_id
           AND studyx_private.followup_route_current(o.conversation_id,course_bonus_followups.whatsapp_route)
@@ -1311,6 +1315,8 @@ export async function dispatchDueCommercialFollowupsV1(
     WHERE pilot_quarantined_at IS NULL AND (${input.scope_followup_ids??null}::uuid[] IS NULL OR id=ANY(${input.scope_followup_ids??null}::uuid[])) AND ((status = 'pending' AND provider_event_id IS NULL)
         OR (status = 'processing' AND lease_until <= now()))
       AND schedule_attempt_count >= max_schedule_attempts
+      AND EXISTS (SELECT 1 FROM promotion_offers line_offer WHERE line_offer.id=course_bonus_followups.offer_id
+        AND studyx_private.whatsapp_line_owns(line_offer.workspace_id,line_offer.contact_id,line_offer.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean))
       AND (${!pilotOnly} OR (whatsapp_route->>'owner'='meta' AND EXISTS (
         SELECT 1 FROM promotion_offers o WHERE o.id=course_bonus_followups.offer_id
           AND studyx_private.followup_route_current(o.conversation_id,course_bonus_followups.whatsapp_route)
@@ -1328,7 +1334,7 @@ export async function dispatchDueCommercialFollowupsV1(
       SELECT followup.id
       FROM course_bonus_followups followup
       JOIN promotion_offers owner_offer ON owner_offer.id=followup.offer_id
-      WHERE followup.pilot_quarantined_at IS NULL AND (${input.scope_followup_ids??null}::uuid[] IS NULL OR followup.id=ANY(${input.scope_followup_ids??null}::uuid[])) AND (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${jsonbParam(db,loadWhatsAppPilotScope())},'followup')) AND studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
+      WHERE followup.pilot_quarantined_at IS NULL AND (${input.scope_followup_ids??null}::uuid[] IS NULL OR followup.id=ANY(${input.scope_followup_ids??null}::uuid[])) AND (followup.whatsapp_route->>'owner' IS DISTINCT FROM 'meta' OR studyx_private.whatsapp_pilot_conversation_allowed(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${jsonbParam(db,loadWhatsAppPilotScope())},'followup')) AND studyx_private.whatsapp_line_owns(owner_offer.workspace_id,owner_offer.contact_id,owner_offer.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean) AND studyx_private.followup_route_current(owner_offer.conversation_id,followup.whatsapp_route) AND (
           (followup.status = 'pending' AND followup.provider_event_id IS NULL)
           OR (followup.status = 'processing' AND followup.lease_until <= now()
             AND followup.attempt_count < followup.max_attempts)

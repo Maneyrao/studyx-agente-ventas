@@ -46,6 +46,27 @@ afterAll(async () => {
   vi.unstubAllEnvs(); await db.end(); await sql.end();
 });
 run('inbox recovery through real drain and PostgreSQL settlement', () => {
+  it('checks freshness as the application role without exposing the queue', async () => {
+    const messageId = 'wamid.'+randomUUID();
+    await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[{
+      kind:'message',message_id:messageId,status:'',occurred_at:new Date().toISOString(),
+      payload:{message:{id:messageId,from:sender,type:'text',text:{body:'Synthetic priority check'}}},
+    }],db!);
+    const [capture] = await db!`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
+    const allowed = () => db!.begin(async tx => {
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      const [proof] = await tx`SELECT has_table_privilege(current_user,'studyx_private.whatsapp_inbox_jobs','SELECT') AS reads_queue,
+        studyx_private.whatsapp_capture_can_supersede(${capture.id}::uuid,${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId}) AS eligible`;
+      return proof;
+    });
+    expect(await allowed()).toMatchObject({reads_queue:false,eligible:true});
+    const store = new PostgresWhatsAppInboxJobs(db!,scope);
+    const job = await store.claim('application-role-test',120_000);
+    expect(job?.captureId).toEqual(capture.id);
+    expect(await allowed()).toMatchObject({eligible:true});
+    expect(await store.finish(job!)).toBe(true);
+    expect(await allowed()).toMatchObject({reads_queue:false,eligible:false});
+  });
   it('keeps valid waits outside failure budget, isolates exhausted work and serves next inbound', async () => {
     const store = new PostgresWhatsAppInboxJobs(db!,scope);
     const capture = async (body: string) => {

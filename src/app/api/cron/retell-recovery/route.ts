@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import { logger } from '@/lib/observability/structured-log';
+import { loadDeploymentLine } from '@/features/messaging/domain/deployment-line';
 
 export const runtime = 'nodejs';
 export const maxDuration = 180;
@@ -21,9 +22,11 @@ export async function GET(request: Request) {
     const { workspaceSlug } = loadBusinessWorkspaceConfig();
     const counts = await recoverRetellCalls(sql, workspaceSlug, key);
     // Durable retry after a crash between the lifecycle commit and follow-up.
+    const line = loadDeploymentLine();
     const pending = await sql`
       SELECT cs.id FROM call_sessions cs JOIN workspaces w ON w.id = cs.workspace_id
       WHERE w.slug = ${workspaceSlug} AND w.status = 'active' AND cs.pilot_quarantined_at IS NULL
+        AND studyx_private.whatsapp_line_owns(cs.workspace_id, cs.contact_id, cs.conversation_id, ${line.phoneNumberId}::text, ${line.ownsLegacyRoutes}::boolean)
         AND ((cs.post_call_followup_attempts < 3 AND cs.retell_recovered_at IS NOT NULL AND cs.completed_at > now() - interval '15 minutes'
           AND (cs.analysis_status = 'completed' OR cs.status IN ('failed','no_answer','timed_out')
             OR cs.completed_at < now() - interval '120 seconds')
