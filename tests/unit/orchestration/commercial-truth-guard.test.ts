@@ -122,6 +122,49 @@ describe('plazo del pago separado de la duración del curso', () => {
   });
 });
 
+describe('duración atada al curso que nombra la oración', () => {
+  // Producción 12 y 13-dic: «Asistente y Cuidador de Adultos Mayores tiene una
+  // duración de 9 clases» pasó porque, sin curso elegido, el alcance era todo
+  // el catálogo y Aires Acondicionados sí tiene 9 clases.
+  const canonical = canonicalTruthSetFromOfferingsV1({
+    offerings: [
+      { code: 'cuidador_adultos_mayores', display_name: 'Asistente y Cuidador de Adultos Mayores', price_type: 'fixed', price_amount: '360', currency: 'USD', delivery: { classes: 14 }, metadata: { aliases: ['Cuidador'] } },
+      { code: 'aires_acondicionados', display_name: 'Instalación de Aires Acondicionados', price_type: 'fixed', price_amount: '360', currency: 'USD', delivery: { classes: 9 } },
+    ],
+    selected_offering_code: null,
+  });
+
+  it('veta la duración de otro curso aunque exista en el catálogo', () => {
+    const content = 'El curso de Asistente y Cuidador de Adultos Mayores tiene una duración de 9 clases, y lo cursas online.';
+    expect(enforce(content, canonical).violations).toContainEqual({ code: 'DURATION_NOT_CANONICAL', value: '9 clases' });
+  });
+
+  it.each([
+    'El curso de Asistente y Cuidador de Adultos Mayores son 14 clases online.',
+    'El de Cuidador son 14 clases.',
+    'Instalación de Aires Acondicionados son 9 clases.',
+  ])('conserva la duración propia del curso nombrado: %s', (content) => {
+    expect(enforce(content, canonical).violations).toEqual([]);
+  });
+
+  it('sin curso nombrado sigue aceptando cualquier duración real del catálogo', () => {
+    expect(enforce('Son 9 clases online.', canonical).violations).toEqual([]);
+  });
+
+  it('con un curso elegido, nombrar otro autoriza la duración de ese otro', () => {
+    const selected = canonicalTruthSetFromOfferingsV1({
+      offerings: [
+        { code: 'cuidador_adultos_mayores', display_name: 'Asistente y Cuidador de Adultos Mayores', price_type: 'fixed', price_amount: '360', currency: 'USD', delivery: { classes: 14 } },
+        { code: 'aires_acondicionados', display_name: 'Instalación de Aires Acondicionados', price_type: 'fixed', price_amount: '360', currency: 'USD', delivery: { classes: 9 } },
+      ],
+      selected_offering_code: 'cuidador_adultos_mayores',
+    });
+    expect(enforce('Instalación de Aires Acondicionados son 9 clases.', selected).violations).toEqual([]);
+    expect(enforce('Asistente y Cuidador de Adultos Mayores son 9 clases.', selected).violations)
+      .toContainEqual({ code: 'DURATION_NOT_CANONICAL', value: '9 clases' });
+  });
+});
+
 describe('canonical installment plans', () => {
   const canonical = canonicalTruthSetFromOfferingsV1({
     offerings: [{ code: 'redes', price_type: 'fixed', price_amount: '360', currency: 'USD', delivery: {} }],
