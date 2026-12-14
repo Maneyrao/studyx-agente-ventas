@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createAgentAChatFollowupComposer } from '@/features/calls/adapters/agent-a-post-call-narrative';
 import { sendChatFollowups, type ChatFollowupStore, type DueChatFollowup } from '@/features/conversation/application/send-chat-followups';
-import { chatFollowupsEnabled, isChatFollowupTimeAllowed } from '@/shared/conversation/chat-followup';
+import { CHAT_FOLLOWUP_WINDOW_MARGIN_MS, chatFollowupsEnabled, isChatFollowupTimeAllowed } from '@/shared/conversation/chat-followup';
 import { ChatFollowupCapabilitySchema as BackendCapability } from '@/features/conversation/adapters/agent-a-brain-schema';
 import { ChatFollowupCapabilitySchema as BotCapability } from '../../../botpress-agent/src/schemas/agent-a-brain';
 
@@ -27,6 +27,16 @@ function setup(due = [row]) {
 afterEach(() => { vi.restoreAllMocks(); });
 
 describe('scheduled Agent A chat follow-ups', () => {
+  it('caps a follow-up one hour before the 24 h window closes (23 h after the last inbound)', () => {
+    expect(CHAT_FOLLOWUP_WINDOW_MARGIN_MS).toBe(60 * 60 * 1000);
+    const lastInbound = Date.parse('2026-12-03T16:00:00Z');
+    const before = new Date(lastInbound + 24 * 3_600_000 - CHAT_FOLLOWUP_WINDOW_MARGIN_MS).toISOString();
+    const now = new Date(lastInbound).toISOString();
+    expect(isChatFollowupTimeAllowed('2026-12-04T14:59:00Z', now, before)).toBe(true);
+    expect(isChatFollowupTimeAllowed('2026-12-04T15:00:00Z', now, before)).toBe(false);
+    expect(isChatFollowupTimeAllowed('2026-12-04T15:30:00Z', now, before)).toBe(false);
+  });
+
   it('only exposes a slot strictly inside the current window and shares both wire schemas', () => {
     const now = '2026-12-03T16:00:00Z';
     const before = '2026-12-04T11:58:00Z';

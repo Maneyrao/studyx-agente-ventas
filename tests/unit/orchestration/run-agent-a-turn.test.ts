@@ -368,10 +368,12 @@ describe('one portable Agent A motor', () => {
           value.proposed_action = { type: 'send_payment_link', offering_code: 'redes-informaticas', payment_plan: 'monthly_12' };
           value.response.messages = ['Te comparto el enlace para comenzar.'];
         } else if (kind === 'alternate_call_destination') {
-          current.content = 'Llámame ahora al +5491169004498'; value.move.move = 'request_call';
+          current.content = 'Sí, ahora puedo, llámame al +5491169004498'; value.move.move = 'request_call';
+          Object.assign(state, { call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' });
+          owned.call_intake_readiness = { status: 'ready', requirements: [] };
           value.call_destination = { phone_e164: '+5491169004498', source_message_id: current.id, source_quote: current.content };
           value.proposed_action = { type: 'request_call_now', reason: 'direct_request',
-            availability: { kind: 'immediate_request', source_message_id: current.id, source_quote: current.content } };
+            availability: { kind: 'availability_reply', source_message_id: current.id, source_quote: current.content } };
           value.response.messages = ['Te llamo ahora a ese número.'];
         } else {
           f.ports.commitDecisionUnobserved.execute = vi.fn<AgentATurnPorts['commitDecisionUnobserved']['execute']>(async ({ input }) => {

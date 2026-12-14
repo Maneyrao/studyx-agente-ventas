@@ -14,6 +14,34 @@ export function isCallConsentAcknowledgement(text: string): boolean {
   return /^(?:ok(?:i|ay)?|gracias|muchas gracias|perfecto|entendido)[.!\s]*$/iu.test(text.trim());
 }
 
+const AVAILABILITY_AFFIRMATIVES = [
+  'ok', 'oki', 'okay', 'okey', 'perfecto', 'dale', 'sisi', 'claro', 'si claro', 'si dale',
+  'si puedo', 'ya te dije que si', 'ya te dije q si',
+] as const;
+
+function foldedReply(text: string): string {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/gu, '').toLowerCase()
+    .replace(/[¿¡!?.,;:]+/gu, ' ').replace(/\s+/gu, ' ').trim()
+    .split(' ').map(token => token.replace(/(.)\1+$/u, '$1')).join(' ');
+}
+
+// One-key typo: a single substitution or adjacent swap, never a deletion
+// ("caro" is a price objection, not "claro"); words under four letters are exact.
+function oneKeyTypo(reply: string, known: string): boolean {
+  if (reply.length !== known.length || known.length < 4) return false;
+  const diff = [...reply].flatMap((char, index) => (char === known[index] ? [] : [index]));
+  if (diff.length === 1) return true;
+  return diff.length === 2 && diff[1] === diff[0]! + 1
+    && reply[diff[0]!] === known[diff[1]!] && reply[diff[1]!] === known[diff[0]!];
+}
+
+/** Everyday affirmatives that answer "can you take the call now?". Without a
+ * pending availability question they mean nothing; "gracias" never qualifies. */
+export function isAvailabilityAffirmative(text: string): boolean {
+  const reply = foldedReply(text);
+  return reply.length > 0 && AVAILABILITY_AFFIRMATIVES.some(known => reply === known || oneKeyTypo(reply, known));
+}
+
 export const IMMEDIATE_CALL_REQUEST_LIFETIME_MS = 3 * 60 * 1000;
 export function immediateCallRequestIsCurrent(requestedAt: Date | string, now = Date.now()): boolean {
   const age = now - new Date(requestedAt).getTime();
@@ -39,7 +67,8 @@ export function matchesCurrentAvailabilityEvidence(
   if (!evidence) return false;
   const index = messages.findIndex(m => m.id === evidence.source_message_id);
   const source = messages[index]?.text.trim();
-  if (!source || source !== evidence.source_quote.trim() || isCallConsentAcknowledgement(source)) return false;
+  if (!source || source !== evidence.source_quote.trim()
+    || (isCallConsentAcknowledgement(source) && !isAvailabilityAffirmative(source))) return false;
   return messages.every(({text}) => {
     const signal = classifyBatchSalesSignal([text], {pendingCallReply:true});
     return signal.type !== 'call_decline' && signal.type !== 'opt_out';
@@ -47,5 +76,5 @@ export function matchesCurrentAvailabilityEvidence(
 }
 
 export function interpretsCall(step?: string): boolean {
-  return step === 'interpret_availability' || step === 'interpret_immediate';
+  return step === 'interpret_availability';
 }

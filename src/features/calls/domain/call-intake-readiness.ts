@@ -3,7 +3,6 @@ import {
   type ContactIntakeFieldV1,
   type ContactIntakeV1,
 } from '@/features/conversation/domain/conversation-planner';
-import { isCallablePhoneE164V1 } from '@/lib/heuristics/contact-identity';
 
 export type CallIntakeRequirementReasonV1 =
   | 'missing'
@@ -48,10 +47,13 @@ export function evaluateCallIntakeReadinessV1(input: {
 }): CallIntakeReadinessV1 {
   const requirements: CallIntakeRequirementV1[] = [];
 
+  // The call number is the verified WhatsApp sender (resolved by the loader)
+  // and is never asked of the customer; request-call still rejects a missing or
+  // invalid one with CALL_PHONE_INVALID. Another number travels only as an
+  // explicit one-call destination.
   for (const field of CONTACT_INTAKE_FIELDS_V1) {
-    const value = input.intake[field]?.trim() ?? '';
-    const present = field === 'telefono' ? isCallablePhoneE164V1(value) : value.length > 0;
-    if (!present) requirements.push({ field, reason: 'missing' });
+    if (field === 'telefono') continue;
+    if (!(input.intake[field]?.trim())) requirements.push({ field, reason: 'missing' });
   }
 
   if (input.intake.correo?.trim() && !requirements.some(({ field }) => field === 'correo')) {

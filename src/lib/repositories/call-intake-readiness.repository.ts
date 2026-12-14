@@ -5,6 +5,7 @@ import {
 } from '@/features/calls/domain/call-intake-readiness';
 import type { ContactIntakeV1 } from '@/features/conversation/domain/conversation-planner';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
+import { isCallablePhoneE164V1 } from '@/lib/heuristics/contact-identity';
 import type { DbClient } from '@/lib/db/types';
 import {
   ensureAgentOwnedContactProfileV1,
@@ -77,8 +78,17 @@ export async function loadCallIntakeReadinessV1(
     return { status: 'unknown', intake: intakeFromProfile(profile), requirements: [] };
   }
 
+  // The profile phone may be empty after a retraction or rejected correction;
+  // the verified WhatsApp sender number is then the default call number.
+  let intake = intakeFromProfile(profile);
+  if (!isCallablePhoneE164V1(intake.telefono)) {
+    const [contact] = await db<Array<{ phone: string | null }>>`
+      SELECT phone FROM contacts WHERE id = ${contactId}::uuid AND deleted_at IS NULL LIMIT 1
+    `;
+    intake = { ...intake, telefono: isCallablePhoneE164V1(contact?.phone) ? contact!.phone : null };
+  }
   return evaluateCallIntakeReadinessV1({
-    intake: intakeFromProfile(profile),
+    intake,
     email_evidence: await loadEmailEvidenceV1(
       contactId,
       profile.fields.correo.source_message_id,

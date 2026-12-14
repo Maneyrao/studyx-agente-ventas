@@ -93,7 +93,7 @@ run('direct call continuation through the receipt handler', () => {
       agent_turn_v2:{ schema_version:2,proposal:{ schema_version:1,
         move:{schema_version:1,move:afterLink && !dispatch ? 'price_objection' : direct && !dispatch ? 'provide_contact_details' : 'request_call',secondary_moves:[],vetoes:[],confidence:1},
         response:afterLink && !dispatch ? {messages:['Si querés, te llamo y lo vemos juntos.'],call_offer:'Si querés, te llamo y lo vemos juntos.'} : {messages:[dispatch ? 'Te llamamos ahora.' : direct ? 'Gracias por los datos.' : 'Puedes atender si te llamamos ahora?'],call_offer:null},
-        proposed_action: dispatch ? {type:'request_call_now',reason:'direct_request', availability:{kind:direct || reply==='Llamame ahora' ? 'immediate_request' : 'availability_reply',source_message_id:earlier ?? turnId,source_quote:earlier || ['sin entrega','vencida'].includes(reply) ? 'si obvio' : reply}} : {type:'none'},
+        proposed_action: dispatch ? {type:'request_call_now',reason:'direct_request', availability:{kind:'availability_reply',source_message_id:earlier ?? turnId,source_quote:earlier || ['sin entrega','vencida'].includes(reply) ? 'si obvio' : reply}} : {type:'none'},
         used_fact_ids:[],used_memory_ids:[],memory_candidates:[],profile_updates:[],profile_requests:[],repair_of:null,
       } },
       decision:{schema_version:4,intent:'commercial',kind:'reply',response:'Puedes atender si te llamamos ahora?',response_type:'commercial_reply',
@@ -130,8 +130,10 @@ run('direct call continuation through the receipt handler', () => {
     if(reply==='puedo') await captureText('si obvio');
     if(reply==='gracias') earlier=(await captureText('si obvio')).turnId;
     if(reply==='fuente ajena') earlier=intake.turnId;
-    const reject=['sin entrega','vencida','fuente ajena'].includes(reply);
-    const confirmation = await captureText(reject ? 'si obvio' : reply);
+    // Owner 2026-12-14: an immediacy request never dispatches; it needs the answer to a fresh, delivered availability question.
+    const immediacy=['Llamame ahora por favor','Marcame ya mismo que estoy libre','Llamame ahora'].includes(reply);
+    const reject=immediacy || ['sin entrega','vencida','fuente ajena'].includes(reply);
+    const confirmation = await captureText(reject && !immediacy ? 'si obvio' : reply);
     if(reject){
       await expect(commit(confirmation.turnId,true)).rejects.toThrow('ACTION_NOT_AUTHORIZED');
       expect(await db`SELECT id FROM call_sessions WHERE contact_id=${member.contact_id}::uuid`).toHaveLength(0);
