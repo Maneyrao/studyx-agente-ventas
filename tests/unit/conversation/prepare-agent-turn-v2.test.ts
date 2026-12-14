@@ -1322,7 +1322,7 @@ describe('prepareAgentTurnV2', () => {
       const prepared = await prepareAgentTurnV2({
         turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
         workspace_slug: 'studyx', business_context: business, catalog_index: index,
-        current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, current_customer_messages: [text],
+        current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, delivered_availability_question: true, current_customer_messages: [text],
         proposal: proposal({
           move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99 },
           response: { messages: ['Perfecto, te llamamos ahora.'] },
@@ -1336,6 +1336,27 @@ describe('prepareAgentTurnV2', () => {
         now: () => Date.parse(index.as_of),
       });
       expect(prepared.decision.business_action?.type).toBe('request_call_now');
+    });
+
+  it.each(['ok', 'perfecto', 'dale', 'claro'])(
+    'a short acknowledgement «%s» does not answer when the last delivered message did not ask availability', async (text) => {
+      await expect(prepareAgentTurnV2({
+        turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+        workspace_slug: 'studyx', business_context: business, catalog_index: index,
+        current_customer_ids: [ids.turn], delivered_availability_checkpoint: true, delivered_availability_question: false,
+        current_customer_messages: [text],
+        proposal: proposal({
+          move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.99 },
+          response: { messages: ['Perfecto, te llamamos ahora.'] },
+          proposed_action: { type: 'request_call_now', reason: 'accepted_offer',
+            availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: text } },
+        }),
+      }, {
+        state_store: store(state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' })),
+        contact_intake: completeIntake,
+        call_intake_readiness: async () => ({ status: 'ready', intake: await completeIntake(), requirements: [] }),
+        now: () => Date.parse(index.as_of),
+      })).rejects.toBeInstanceOf(AgentTurnV2RejectedError);
     });
 
   it('a bare «gracias» never answers the availability question', async () => {

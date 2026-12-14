@@ -1,5 +1,5 @@
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
-import { matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
+import { isShortAcknowledgementAffirmative, matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
 import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
 import type { BusinessContextView, CatalogIndexView } from '@/features/orchestration/domain/business-context';
 import type { DecisionV4 } from '@/features/orchestration/domain/decision-v4';
@@ -219,6 +219,8 @@ export async function prepareAgentTurnV2(input: {
   /** Server-derived physical ids and delivered checkpoint, never model flags. */
   readonly current_customer_ids?: readonly string[];
   readonly delivered_availability_checkpoint?: boolean;
+  /** The last delivered outbound text actually asked the availability question. */
+  readonly delivered_availability_question?: boolean;
   /** Internal server snapshot, never accepted from the model/wire proposal. */
   readonly course_focus_context?: {
     readonly recent_turns: readonly RecentTurn[];
@@ -383,6 +385,8 @@ export async function prepareAgentTurnV2(input: {
       && !['closed','handoff'].includes(state.stage)
       && action.availability?.kind !== 'immediate_request'
       && awaitingCallAvailability && (confirmsLiveAppointment || input.delivered_availability_checkpoint === true)
+      && (confirmsLiveAppointment || input.delivered_availability_question === true
+        || !isShortAcknowledgementAffirmative(action.availability?.source_quote ?? ''))
       && matchesCurrentAvailabilityEvidence(currentCustomerMessages.map((text,index)=>({
         id:input.current_customer_ids?.[index] ?? '',text,
       })),action.availability);

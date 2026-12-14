@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  asksCallAvailability,
   isAvailabilityAffirmative,
+  isShortAcknowledgementAffirmative,
   matchesCurrentAvailabilityEvidence,
 } from '@/shared/conversation/call-availability';
 
@@ -39,5 +41,21 @@ describe('everyday affirmatives as availability evidence (only under interpret_a
     expect(matchesCurrentAvailabilityEvidence(
       [{ id, text: 'oki' }, { id: 'b', text: 'no me llames' }], { source_message_id: id, source_quote: 'oki' },
     )).toBe(false);
+  });
+});
+
+describe('availability question proof for short acknowledgements', () => {
+  it.each(['ok', 'oki', 'okay', 'okey', 'perfecto', 'dale', 'claro', 'Dale!!'])('%s needs the question', (text) => {
+    expect(isShortAcknowledgementAffirmative(text)).toBe(true);
+  });
+  it.each(['sisi', 'si puedo', 'ya te dije que si', 'si dale', 'gracias'])('%s does not', (text) => {
+    expect(isShortAcknowledgementAffirmative(text)).toBe(false);
+  });
+  it.each(['¿Podés atender si te llamamos ahora?', 'Podés atender una llamada ahora? Si preferís, seguimos por chat.',
+    '¿Puedes atender?', 'Estás disponible?', '¿Tenés un momento?', '¿Te puedo llamar ahora?'])('detects %s', (text) => {
+    expect(asksCallAvailability(text)).toBe(true);
+  });
+  it('does not detect a plain reply', () => {
+    expect(asksCallAvailability('Te cuento un poco más del curso.')).toBe(false);
   });
 });

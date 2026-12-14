@@ -42,6 +42,25 @@ export function isAvailabilityAffirmative(text: string): boolean {
   return reply.length > 0 && AVAILABILITY_AFFIRMATIVES.some(known => reply === known || oneKeyTypo(reply, known));
 }
 
+const SHORT_ACKNOWLEDGEMENTS = ['ok', 'oki', 'okay', 'okey', 'perfecto', 'dale', 'claro'] as const;
+
+/** «ok / perfecto / dale / claro» alone are acknowledgements: they only answer
+ * availability when the last delivered message actually asked it. «Sí», «si
+ * puedo», «sisi» and «ya te dije que sí» are unambiguous and need no proof. */
+export function isShortAcknowledgementAffirmative(text: string): boolean {
+  const reply = foldedReply(text);
+  return reply.length > 0 && SHORT_ACKNOWLEDGEMENTS.some(known => reply === known || oneKeyTypo(reply, known));
+}
+
+/** The availability question as the backend and the agent phrase it
+ * («¿Podés atender si te llamamos ahora?», «Podés atender una llamada ahora?»). */
+export const AVAILABILITY_QUESTION_PATTERN =
+  /(?:pod[eé]s|puedes)\s+atender|te\s+(?:puedo\s+llamar|llamamos|llamo)\s+ahora|est[aá]s\s+disponible|ten[eé]s\s+un\s+momento/iu;
+
+export function asksCallAvailability(text: string): boolean {
+  return AVAILABILITY_QUESTION_PATTERN.test(text);
+}
+
 export const IMMEDIATE_CALL_REQUEST_LIFETIME_MS = 3 * 60 * 1000;
 export function immediateCallRequestIsCurrent(requestedAt: Date | string, now = Date.now()): boolean {
   const age = now - new Date(requestedAt).getTime();

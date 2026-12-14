@@ -432,6 +432,35 @@ run('agent a call handoff — reservation', () => {
     expect(await sessionsByTurn(acceptanceTurn)).toHaveLength(1);
   });
 
+  async function deliverQuestionThenAnswer(questionText: string, answer: string) {
+    const identity = newIdentity();
+    const request = await seedTurn(identity, 'Quiero una llamada');
+    const [batch] = await db!`UPDATE inbound_batches SET due_at=now()-interval '1 second'
+      WHERE id=(SELECT batch_id FROM messages WHERE id=${request}::uuid) RETURNING id`;
+    const [claim] = await db!`SELECT * FROM claim_inbound_batch(${batch.id}::uuid,'call-question',120000)`;
+    const question = await commitPreparedAvailabilityCall(request, questionText, 'ask');
+    await db!`UPDATE outbound_deliveries SET state='submitted', submitted_at=clock_timestamp()
+      WHERE message_id=${question.outbound!.id}::uuid`;
+    await db!`UPDATE outbound_deliveries SET state='delivered', delivered_at=clock_timestamp()
+      WHERE message_id=${question.outbound!.id}::uuid`;
+    await db!`SELECT * FROM complete_inbound_batch(${batch.id}::uuid,${claim.claim_token}::uuid)`;
+    return seedTurn(identity, answer);
+  }
+
+  it('a short «ok» after a delivered message that did not ask availability never dispatches', async () => {
+    const turn = await deliverQuestionThenAnswer('Te cuento un poco más del curso.', 'ok');
+    await expect(commitPreparedAvailabilityCall(turn)).rejects.toMatchObject({
+      reason: expect.stringContaining('ACTION_NOT_AUTHORIZED'),
+    });
+    expect(await sessionsByTurn(turn)).toHaveLength(0);
+  });
+
+  it('a short «ok» after the delivered availability question dispatches exactly once', async () => {
+    const turn = await deliverQuestionThenAnswer('¿Podés atender ahora?', 'ok');
+    expect((await commitPreparedAvailabilityCall(turn)).status).toBe('committed');
+    expect(await sessionsByTurn(turn)).toHaveLength(1);
+  });
+
   it('a direct request reserves exactly one session with derived consent', async () => {
     const identity = newIdentity();
     const turnId = await seedTurn(identity, 'Llamame ahora');

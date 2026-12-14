@@ -132,7 +132,7 @@ import {
   reserveCallForDecision,
   type ReservedCallRequest,
 } from '@/features/calls/application/request-call';
-import { matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
+import { asksCallAvailability, matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
 import { selectAuthorizedVoiceConsentSourceIndex } from '@/features/calls/domain/call-consent';
 import {
   applyAcceptedOutboundStatePatchV3,
@@ -990,10 +990,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         // chat, before the first inbound of this intervention. A later call
         // consumes the question even if its terminal result arrived quickly.
         let deliveredCheckpoint = false;
+        let deliveredQuestion = false;
         if (agentTurnProposal.proposed_action.type === 'request_call_now'
           && agentTurnProposal.proposed_action.availability && currentMessages.length) {
-          const [proof] = await db<{valid:boolean}[]>`
-            SELECT EXISTS (
+          const [proof] = await db<{valid:boolean;last_text:string|null}[]>`
+            SELECT (SELECT m.content FROM messages m JOIN messages first_reply ON first_reply.id=${currentMessages[0].id}::uuid
+                WHERE m.conversation_id=${turn.conversation_id}::uuid AND m.contact_id=${turn.contact_id}::uuid
+                  AND m.direction='outbound' AND m.created_at<first_reply.created_at
+                ORDER BY m.created_at DESC, m.id DESC LIMIT 1) AS last_text, EXISTS (
               SELECT 1 FROM conversation_sales_context_states_v1 s
               JOIN agent_decisions d ON d.turn_id=s.source_turn_id
               JOIN messages first_reply ON first_reply.id=${currentMessages[0].id}::uuid
@@ -1013,6 +1017,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
                   AND cs.conversation_id=s.conversation_id AND cs.requested_at>=d.created_at)
             ) AS valid`;
           deliveredCheckpoint = proof?.valid === true;
+          deliveredQuestion = deliveredCheckpoint && asksCallAvailability(proof?.last_text ?? '');
           if (matchesCurrentAvailabilityEvidence(
             currentMessages.map(m => ({id:m.id,text:m.content})),agentTurnProposal.proposed_action.availability,
           )) availabilitySourceId = agentTurnProposal.proposed_action.availability.source_message_id;
@@ -1042,6 +1047,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           current_customer_messages: currentMessages.map((message) => message.content),
           current_customer_ids: currentMessages.map((message) => message.id),
           delivered_availability_checkpoint: deliveredCheckpoint,
+          delivered_availability_question: deliveredQuestion,
           ...(courseFocusContext && courseFocusStart ? {course_focus_context:{
             recent_turns:courseFocusContext.logical_recent_turns ?? courseFocusContext.facts.recent_turns,
             batch_started_at:courseFocusStart,
