@@ -15,6 +15,7 @@ import { copyNamesCourseV1 } from '@/shared/conversation/course-bonus-claim';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import type { SendOutboundMessageInput } from '@/features/messaging/application/send-outbound-message';
 import { hasRetellStripePayment, loadRetellActionReceipts } from './retell-action-receipts';
+import { loadDeploymentLine } from '@/features/messaging/domain/deployment-line';
 
 const TERMINAL_STATUSES: readonly CallStatus[] = [
   'completed',
@@ -546,6 +547,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     call_id?: string;
   }): Promise<TerminalCallForFollowup[]> {
     await quarantinePilotEffectQueue(this.db,'followup');
+    const line = loadDeploymentLine();
     const rows = await this.db<Array<{
       id: string;
       contact_id: string;
@@ -606,6 +608,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
        AND wc.contact_id = cs.contact_id
        AND wc.lifecycle_status = 'active'
       WHERE cs.status = ANY(${TERMINAL_STATUSES})
+        AND studyx_private.whatsapp_line_owns(cs.workspace_id,cs.contact_id,cs.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)
         AND (${input.call_id ?? null}::uuid IS NULL OR cs.id = ${input.call_id ?? null}::uuid)
         -- Recomputing analysis legitimately touches updated_at; grace is
         -- measured from terminal completion so an append+projection commit

@@ -21,6 +21,7 @@ import {
 } from './contract';
 import { computeBackoffSeconds, effectiveMaxAttempts, preflight, sandboxLiveBridgeState } from './policy';
 import { openBonusFulfillmentCase } from './manual-case';
+import { loadDeploymentLine } from '@/features/messaging/domain/deployment-line';
 
 const DEFAULT_LIMIT = 10;
 const DEFAULT_LEASE_SECONDS = 120;
@@ -128,10 +129,11 @@ export async function runEnrollmentWorker(
   while (result.claimed < limit) {
     if (deadlineMs - (now() - startedAt) < MIN_JOB_BUDGET_MS) break;
     await quarantinePilotEffectQueue(sql,'enrollment');
+    const line = loadDeploymentLine();
     const claimed = input.scoped ? await sql<ClaimedJob[]>`
       SELECT id, payment_id, workspace_id, attempt_count, max_attempts
       FROM claim_central_enrollment_jobs(${workerId}, ${config.environment}, ${config.paidAfter},
-        ${input.payment_id ?? null}::uuid, ${leaseSeconds})
+        ${input.payment_id ?? null}::uuid, ${leaseSeconds}, ${line.phoneNumberId}::text, ${line.ownsLegacyRoutes}::boolean)
     ` : await sql<ClaimedJob[]>`
       SELECT id, payment_id, workspace_id, attempt_count, max_attempts
       FROM claim_fulfillment_jobs(${workerId}, 1, ${leaseSeconds})

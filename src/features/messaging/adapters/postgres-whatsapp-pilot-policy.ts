@@ -3,6 +3,7 @@ import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
 import { loadWhatsAppPilotScope, isWhatsAppPilotAllowed, type WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
+import { loadDeploymentLine } from '../domain/deployment-line';
 /** Signed, persisted ingress proves the participant; caller-supplied IDs cannot grant permission. */
 export async function isPilotCaptureAllowed(db: DbClient, scope: WhatsAppScope, captureId: string, effect: WhatsAppPilotEffect = 'turn'): Promise<boolean> {
   if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return false;
@@ -100,10 +101,12 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
   if(!scope && !workspaceSlug)return;
   const workspaceId = workspaceSlug ? null : scope?.workspaceId ?? null;
   const phoneNumberId = process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID ?? scope?.phoneNumberId ?? null;
+  // Rows of another line sharing this workspace are never this deployment's to hold or release.
+  const line = loadDeploymentLine();
   if(effect==='enrollment' || effect==='post_sale'){
     const payments=effect==='enrollment'
-      ? await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN fulfillment_jobs j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','failed_retryable','leased') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))`
-      : await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN post_sale_notifications j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','dispatched','processing','queued','ambiguous') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))`;
+      ? await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN fulfillment_jobs j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','failed_retryable','leased') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug})) AND studyx_private.whatsapp_line_owns(p.workspace_id,p.contact_id,p.source_conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)`
+      : await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN post_sale_notifications j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','dispatched','processing','queued','ambiguous') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug})) AND studyx_private.whatsapp_line_owns(p.workspace_id,p.contact_id,p.source_conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)`;
     for(const p of payments)if(!await isPilotPaymentEffectAllowed(db,{paymentId:p.id,workspaceId:p.workspace_id,contactId:p.contact_id},effect)){
       if(effect==='enrollment')await db`UPDATE fulfillment_jobs SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE payment_id=${p.id}::uuid`;
       else await db`UPDATE post_sale_notifications SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE payment_id=${p.id}::uuid`;
@@ -116,7 +119,8 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
  AND r.owner='meta' AND r.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug})) AND (${phoneNumberId}::text IS NULL OR r.phone_number_id=${phoneNumberId}) AND j.status IN ('pending','failed_retryable','leased')
  AND (p.source_conversation_id IS NULL OR NOT studyx_private.whatsapp_pilot_conversation_allowed(p.workspace_id,p.contact_id,c.id,${jsonbParam(db,policy)},'enrollment'))`;
   if(effect==='projection'){
-    const rows=await db<{id:string;workspace_id:string;projection_key:string;spreadsheet_id:string;tab_name:string;row_number:number}[]>`SELECT id,workspace_id,projection_key,spreadsheet_id,tab_name,row_number FROM sheet_projection_rows WHERE pilot_quarantined_at IS NULL AND state IN ('pending','leased','failed_retryable') AND workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))`;
+    const rows=await db<{id:string;workspace_id:string;projection_key:string;spreadsheet_id:string;tab_name:string;row_number:number}[]>`SELECT id,workspace_id,projection_key,spreadsheet_id,tab_name,row_number FROM sheet_projection_rows WHERE pilot_quarantined_at IS NULL AND state IN ('pending','leased','failed_retryable') AND workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
+ AND (${line.phoneNumberId}::text IS NULL OR projection_type<>'lead' OR studyx_private.whatsapp_line_owns(workspace_id,split_part(projection_key,':',3)::uuid,NULL,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean))`;
     for(const row of rows){const contactId=row.projection_key.split(':')[2];if(contactId)await isPilotProjectionEffectAllowed(db,{projectionRowId:row.id,workspaceId:row.workspace_id,contactId,spreadsheetId:row.spreadsheet_id,tabName:row.tab_name,rowNumber:row.row_number});}
   }
   if (effect === 'projection') await db`UPDATE sheet_projection_rows j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
@@ -134,14 +138,17 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
   if (effect === 'followup') {
     await db`UPDATE agent_a_chat_followups j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
    WHERE j.whatsapp_route->>'owner'='meta' AND j.state IN ('offered','scheduled','queued')
+   AND studyx_private.whatsapp_line_owns(j.workspace_id,j.contact_id,j.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)
    AND j.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
    AND NOT studyx_private.whatsapp_pilot_conversation_allowed(j.workspace_id,j.contact_id,j.conversation_id,${jsonbParam(db,policy)},'followup')`;
     await db`UPDATE retell_followup_requests j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
    FROM call_sessions c WHERE c.id=j.call_id AND j.whatsapp_route->>'owner'='meta' AND j.appointment_state IN ('planned','queued','reminded','reserved')
+   AND studyx_private.whatsapp_line_owns(j.workspace_id,j.contact_id,c.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)
    AND j.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
    AND NOT studyx_private.whatsapp_pilot_conversation_allowed(j.workspace_id,j.contact_id,c.conversation_id,${jsonbParam(db,policy)},'followup')`;
     await db`UPDATE course_bonus_followups j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
    FROM promotion_offers o WHERE o.id=j.offer_id AND j.whatsapp_route->>'owner'='meta' AND j.status IN ('pending','processing','ambiguous')
+   AND studyx_private.whatsapp_line_owns(o.workspace_id,o.contact_id,o.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)
    AND o.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
    AND NOT studyx_private.whatsapp_pilot_conversation_allowed(o.workspace_id,o.contact_id,o.conversation_id,${jsonbParam(db,policy)},'followup')`;
     // A quarantined follow-up that was queued on the lane must not leave a live system job behind.
@@ -152,7 +159,8 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
      WHERE c.id=j.conversation_id AND c.contact_id=j.contact_id AND si.canonical_thread_id=c.channel_thread_id AND si.contact_id=j.contact_id
      AND si.workspace_id=j.workspace_id AND r.workspace_id=si.workspace_id AND r.waba_id=si.waba_id AND r.phone_number_id=si.phone_number_id
      AND r.owner='meta' AND j.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
-     AND NOT studyx_private.whatsapp_pilot_conversation_allowed(j.workspace_id,j.contact_id,c.id,${jsonbParam(db,policy)},CASE WHEN j.status IN ('completed','failed','no_answer','timed_out','cancelled') THEN 'followup' ELSE 'call' END)`;
+     AND studyx_private.whatsapp_line_owns(j.workspace_id,j.contact_id,j.conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)
+   AND NOT studyx_private.whatsapp_pilot_conversation_allowed(j.workspace_id,j.contact_id,c.id,${jsonbParam(db,policy)},CASE WHEN j.status IN ('completed','failed','no_answer','timed_out','cancelled') THEN 'followup' ELSE 'call' END)`;
   }
 
 }

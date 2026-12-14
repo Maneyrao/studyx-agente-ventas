@@ -1,4 +1,5 @@
 import { isPilotConversationAllowed, isPilotOutboundQuarantined } from './postgres-whatsapp-pilot-policy';
+import { loadDeploymentLine } from '../domain/deployment-line';
 import { resolveOwnedWhatsAppRoute, ownedWhatsAppIdentities, sendOnOwnedWhatsAppRoute, ownedRouteHold } from './whatsapp-owned-outbound';
 import type { ChannelIdentityStore } from '../ports/channel-identity-store';
 import type postgres from 'postgres';
@@ -106,7 +107,14 @@ export function createManagedOutboundSender(db: postgres.Sql, pinnedDestination?
     }
     if (input.expectedWhatsAppRoute && (!owned || owned === 'hold' || owned.owner !== input.expectedWhatsAppRoute.owner
       || owned.revision !== input.expectedWhatsAppRoute.revision)) return ownedRouteHold('WHATSAPP_SCHEDULE_OWNER_CHANGED');
-    if (!owned) return legacySender(input);
+    if (!owned) {
+      // A contact living on another Meta line is never reached from this deployment's line.
+      const line = loadDeploymentLine();
+      const [elsewhere] = line.phoneNumberId ? await db`SELECT 1 FROM studyx_private.whatsapp_scoped_identities si
+        JOIN studyx_private.whatsapp_routes r ON r.workspace_id=si.workspace_id AND r.waba_id=si.waba_id AND r.phone_number_id=si.phone_number_id AND r.owner='meta'
+        WHERE si.workspace_id=${input.workspaceId}::uuid AND si.contact_id=${input.contactId}::uuid AND si.phone_number_id<>${line.phoneNumberId} LIMIT 1` : [];
+      return elsewhere ? ownedRouteHold('WHATSAPP_OTHER_LINE') : legacySender(input);
+    }
     if (owned === 'hold') return ownedRouteHold('WHATSAPP_MIGRATED_SCOPE_UNAVAILABLE');
     // Resolve provider from conversation owner even when both credentials are configured.
     let ownedChannel: MessageChannel | undefined;

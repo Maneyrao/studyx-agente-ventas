@@ -17,6 +17,7 @@ import {
   PAYMENT_PLAN_PRESENTATIONS,
   isPaymentPlanCode,
 } from '@/features/payments/domain/payment-link';
+import { loadDeploymentLine } from '@/features/messaging/domain/deployment-line';
 
 export { leadProjectionKey };
 
@@ -916,6 +917,7 @@ export async function flushSheetProjections(
   let leaseLost = 0;
   let deadlineReached = false;
 
+  const line = loadDeploymentLine();
   while (claimed < limit) {
     if (deadline.remainingMs() < MIN_OPERATION_BUDGET_MS) {
       deadlineReached = true;
@@ -928,7 +930,7 @@ export async function flushSheetProjections(
         SELECT id,workspace_id,projection_key,spreadsheet_id,tab_name,row_number,payload,attempt_count,max_attempts
         FROM claim_sheet_projection_rows(${input.worker_id},1,${leaseSeconds},${jsonbParam(sql,input.scope)})` : sql<ClaimedRow[]>`
         SELECT id, workspace_id, projection_key, spreadsheet_id, tab_name, row_number, payload, attempt_count, max_attempts
-        FROM claim_sheet_projection_rows(${input.worker_id}, 1, ${leaseSeconds})
+        FROM claim_sheet_projection_rows(${input.worker_id}, 1, ${leaseSeconds}, ${line.phoneNumberId}::text, ${line.ownsLegacyRoutes}::boolean)
       `);
     } catch (error) {
       if (error instanceof WorkerDeadlineExceeded) {
