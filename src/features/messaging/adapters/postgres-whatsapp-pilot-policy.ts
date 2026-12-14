@@ -100,9 +100,9 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
   const workspaceSlug = process.env.BUSINESS_WORKSPACE_SLUG?.trim()||null;
   if(!scope && !workspaceSlug)return;
   const workspaceId = workspaceSlug ? null : scope?.workspaceId ?? null;
-  const phoneNumberId = process.env.WHATSAPP_CLOUD_PHONE_NUMBER_ID ?? scope?.phoneNumberId ?? null;
   // Rows of another line sharing this workspace are never this deployment's to hold or release.
   const line = loadDeploymentLine();
+  const phoneNumberId = line.phoneNumberId ?? scope?.phoneNumberId ?? null;
   if(effect==='enrollment' || effect==='post_sale'){
     const payments=effect==='enrollment'
       ? await db<{id:string;workspace_id:string;contact_id:string}[]>`SELECT p.id,p.workspace_id,p.contact_id FROM payments p JOIN fulfillment_jobs j ON j.payment_id=p.id WHERE j.pilot_quarantined_at IS NULL AND j.status IN ('pending','failed_retryable','leased') AND p.workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug})) AND studyx_private.whatsapp_line_owns(p.workspace_id,p.contact_id,p.source_conversation_id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean)`
@@ -120,8 +120,8 @@ export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollme
  AND (p.source_conversation_id IS NULL OR NOT studyx_private.whatsapp_pilot_conversation_allowed(p.workspace_id,p.contact_id,c.id,${jsonbParam(db,policy)},'enrollment'))`;
   if(effect==='projection'){
     const rows=await db<{id:string;workspace_id:string;projection_key:string;spreadsheet_id:string;tab_name:string;row_number:number}[]>`SELECT id,workspace_id,projection_key,spreadsheet_id,tab_name,row_number FROM sheet_projection_rows WHERE pilot_quarantined_at IS NULL AND state IN ('pending','leased','failed_retryable') AND workspace_id=coalesce(${workspaceId}::uuid,(SELECT id FROM workspaces WHERE slug=${workspaceSlug}))
- AND (${line.phoneNumberId}::text IS NULL OR projection_type<>'lead' OR studyx_private.whatsapp_line_owns(workspace_id,split_part(projection_key,':',3)::uuid,NULL,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean))`;
-    for(const row of rows){const contactId=row.projection_key.split(':')[2];if(contactId)await isPilotProjectionEffectAllowed(db,{projectionRowId:row.id,workspaceId:row.workspace_id,contactId,spreadsheetId:row.spreadsheet_id,tabName:row.tab_name,rowNumber:row.row_number});}
+ AND (${line.phoneNumberId}::text IS NULL OR CASE WHEN projection_type='lead' AND split_part(projection_key,':',3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN studyx_private.whatsapp_line_owns(workspace_id,split_part(projection_key,':',3)::uuid,NULL,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean) ELSE true END)`;
+    for(const row of rows){const contactId=row.projection_key.split(':')[2];if(contactId && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu.test(contactId))await isPilotProjectionEffectAllowed(db,{projectionRowId:row.id,workspaceId:row.workspace_id,contactId,spreadsheetId:row.spreadsheet_id,tabName:row.tab_name,rowNumber:row.row_number});}
   }
   if (effect === 'projection') await db`UPDATE sheet_projection_rows j SET pilot_quarantined_at=coalesce(j.pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
  FROM conversations c,studyx_private.whatsapp_scoped_identities si,studyx_private.whatsapp_routes r

@@ -17,7 +17,12 @@ import { sweepStaleWhatsAppBatches } from '@/features/messaging/application/swee
 import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 import { commitCommercialActionV1, dispatchDueCommercialFollowupsV1 } from '@/features/promotions/application/commercial-followup-service';
 import { hashCallContext } from '@/features/calls/domain/call-context';
+import { GET as retellRecovery } from '@/app/api/cron/retell-recovery/route';
+import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
 
+const followupCalls = vi.hoisted(() => [] as string[]);
+vi.mock('@/features/calls/adapters/retell-recovery', () => ({ recoverRetellCalls: async () => ({}) }));
+vi.mock('@/features/calls/application/post-call-followup', () => ({ runPostCallFollowup: async (input: { call_id: string }) => { followupCalls.push(input.call_id); } }));
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const EFFECTS = ['turn', 'message', 'media', 'call', 'payment', 'enrollment', 'post_sale', 'followup', 'projection'] as const;
 const config = { accessTemplate: postSaleAccessTestConfig, enabled: true, environment: 'test' as const, paidAfter: new Date('2026-10-09T00:00:00Z') };
@@ -306,6 +311,91 @@ run('background workers only touch rows of their own WhatsApp line', () => {
       expect(await owns(leg, a.scope.phoneNumberId, true)).toBe(true);
       expect(await owns(leg, a.scope.phoneNumberId, false)).toBe(false);
       expect(await owns(b, null, false)).toBe(true);
+    });
+  });
+  describe('ambiguity, legacy conversations and the retell recovery cron', () => {
+    it('a contact on another line with a legacy conversation is not held; WHATSAPP_OTHER_LINE is an operational hold', async () => {
+      const { b } = await twoLines();
+      await db`UPDATE conversations SET status='closed' WHERE id=${b.conversationId}::uuid`;
+      const [thread] = await db`INSERT INTO channel_threads(contact_id,provider,integration_id,channel,external_conversation_id,metadata)
+        VALUES(${b.contactId}::uuid,'botpress','whatsapp','whatsapp',${randomUUID()},'{}'::jsonb) RETURNING id`;
+      const [conv] = await db`INSERT INTO conversations(contact_id,channel,channel_thread_id) VALUES(${b.contactId}::uuid,'whatsapp',${thread.id}::uuid) RETURNING id`;
+      const sender = createManagedOutboundSender(db, undefined, undefined, true);
+      const input = (conversationId: string | undefined) => ({ workspaceId, contactId: b.contactId, conversationId, text: 'hola', authorizedEgress: null,
+        idempotencyKey: `line-test:${randomUUID()}`, purpose: 'transactional' }) as Parameters<typeof sender>[0];
+      expect((await sender(input(conv.id as string))).reason).not.toBe('WHATSAPP_OTHER_LINE');
+      expect(isWhatsAppOperationalHold('WHATSAPP_OTHER_LINE')).toBe(true);
+    });
+    it('a row without conversation whose contact lives on several lines goes to the legacy owner only', async () => {
+      const { a, b } = await twoLines();
+      await db`INSERT INTO studyx_private.whatsapp_scoped_identities(workspace_id,waba_id,phone_number_id,sender_id,contact_id,canonical_thread_id)
+        VALUES(${workspaceId}::uuid,${b.scope.wabaId},${b.scope.phoneNumberId},${a.sender},${a.contactId}::uuid,${a.threadId}::uuid)`;
+      const owns = async (conversation: string | null, legacyOwner: boolean) =>
+        (await db`SELECT studyx_private.whatsapp_line_owns(${workspaceId}::uuid,${a.contactId}::uuid,${conversation}::uuid,${a.scope.phoneNumberId}::text,${legacyOwner}::boolean) AS v`)[0].v as boolean;
+      expect(await owns(null, true)).toBe(true);
+      expect(await owns(null, false)).toBe(false);
+      // With a conversation, the thread still resolves ownership precisely (here the thread has both lines).
+      expect(await owns(a.conversationId, false)).toBe(true);
+    });
+    it('malformed projection keys cannot abort the claim', async () => {
+      const { a } = await twoLines();
+      await db`INSERT INTO sheet_projection_rows(projection_key,workspace_id,projection_type,spreadsheet_id,tab_name,row_number,payload,payload_hash)
+        VALUES(${`lead:${workspaceId}:not-a-uuid`},${workspaceId}::uuid,'lead',${'bad-' + randomUUID()},'Leads',2,'{}'::jsonb,${'b'.repeat(64)}),
+        (${`payment:${workspaceId}:also-bad`},${workspaceId}::uuid,'payment',${'bad2-' + randomUUID()},'Pagos',2,'{}'::jsonb,${'c'.repeat(64)})`;
+      await expect(db`SELECT id FROM claim_sheet_projection_rows('w',100,120,${a.scope.phoneNumberId}::text,${true}::boolean)`).resolves.toBeDefined();
+      await expect(quarantinePilotEffectQueue(db, 'projection')).resolves.toBeUndefined();
+    });
+    it('the retell recovery cron retries only own-line calls', async () => {
+      const { a, b } = await twoLines();
+      vi.stubEnv('CRON_SECRET', 'secret'); vi.stubEnv('RETELL_API_KEY', 'fixture-key');
+      const ca = await call(a), cb = await call(b);
+      await db`UPDATE call_sessions SET retell_recovered_at=now() WHERE id=ANY(${[ca.callId, cb.callId]}::uuid[])`;
+      followupCalls.length = 0;
+      const response = await retellRecovery(new Request('http://localhost/api/cron/retell-recovery', { headers: { authorization: 'Bearer secret' } }));
+      expect(response.status).toBe(200);
+      expect(followupCalls).toContain(ca.callId); expect(followupCalls).not.toContain(cb.callId);
+    });
+  });
+
+  describe('single Meta line: behavior stays identical to origin/main', () => {
+    /** One Meta line (A) serves the deployment; legacy, Telegram-like, NULL-conversation and stale-identity rows must all stay processable. */
+    it('keeps processing legacy, stale-identity and NULL-conversation rows', async () => {
+      const a = await line();
+      selectLine(a);
+      const legacyContact = await legacy();
+      // Stale identity: a scoped identity whose route is not Meta-owned.
+      const stale = await legacy();
+      const staleScope = { workspaceId, wabaId: String(randomInt(1e6, 1e7)), phoneNumberId: String(randomInt(1e6, 1e7)) };
+      await new PostgresWhatsAppRouteStore(db).create(staleScope, 'botpress');
+      await db`INSERT INTO studyx_private.whatsapp_scoped_identities(workspace_id,waba_id,phone_number_id,sender_id,contact_id,canonical_thread_id)
+        VALUES(${workspaceId}::uuid,${staleScope.wabaId},${staleScope.phoneNumberId},${'1999' + randomInt(1e7, 1e8)},${stale.contactId}::uuid,${stale.threadId}::uuid)`;
+      const owns = async (c: { contactId: string }, conversation: string | null) =>
+        (await db`SELECT studyx_private.whatsapp_line_owns(${workspaceId}::uuid,${c.contactId}::uuid,${conversation}::uuid,${a.scope.phoneNumberId}::text,true) AS v`)[0].v as boolean;
+      expect(await owns(a, a.conversationId)).toBe(true);
+      expect(await owns(a, null)).toBe(true);
+      expect(await owns(legacyContact, legacyContact.conversationId)).toBe(true);
+      expect(await owns(legacyContact, null)).toBe(true);
+      expect(await owns(stale, stale.conversationId)).toBe(true);
+      // The workers still claim every one of them.
+      const rows = [await chatFollowup(a, 1), await chatFollowup(legacyContact, 1), await chatFollowup(stale, 1)];
+      const claimed = (await new PostgresChatFollowups(db).claimDue()).map(r => r.id);
+      for (const id of rows) expect(claimed).toContain(id);
+      // Payments without a source conversation (enrollment) from the Meta contact and from a legacy contact.
+      const payment = async (contactId: string) => {
+        const key = randomUUID(), code = 'OFF-' + key.slice(0, 8);
+        const [o] = await db`INSERT INTO offerings(workspace_id,code,display_name,status,description,price_type,price_amount,currency,billing_interval)
+          VALUES(${workspaceId}::uuid,${code},'Curso','active','Prueba','fixed',360,'USD','one_time') RETURNING id`;
+        const [p] = await db`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,environment,checkout_mode,idempotency_key,provider_session_id,plan_code,registration_email,registration_name)
+          VALUES(${workspaceId}::uuid,${contactId}::uuid,${o.id}::uuid,'360.00','USD','pending','stripe','test','payment',${key},${'cs_test_' + key},'one_time','ana@example.com','Ana') RETURNING id`;
+        await db`UPDATE payments SET status='paid',paid_at=now() WHERE id=${p.id}::uuid`;
+        await db`INSERT INTO fulfillment_jobs(payment_id,workspace_id) VALUES(${p.id}::uuid,${workspaceId}::uuid)`;
+        return p.id as string;
+      };
+      for (const contactId of [a.contactId, legacyContact.contactId, stale.contactId]) {
+        const id = await payment(contactId);
+        const got = await db`SELECT id FROM claim_central_enrollment_jobs('w','test','2026-10-09T00:00:00Z'::timestamptz,${id}::uuid,120,${a.scope.phoneNumberId}::text,${true}::boolean)`;
+        expect(got).toHaveLength(1);
+      }
     });
   });
 });

@@ -3,11 +3,13 @@
 --
 -- Rule (whatsapp_line_owns): a row belongs to a deployment when the row's contact/conversation has a
 -- Meta-owned route on p_phone_number_id. A row with NO Meta route belongs to the deployment that owns
--- legacy routes (p_owns_legacy). p_phone_number_id NULL means "no line filter" (single-line deployment).
-CREATE FUNCTION studyx_private.whatsapp_line_owns(p_workspace uuid, p_contact uuid, p_conversation uuid, p_phone_number_id text, p_owns_legacy boolean)
+-- legacy routes (p_owns_legacy). A row without a conversation whose contact lives on several lines is
+-- ambiguous and also goes to the legacy owner, so two deployments never both claim it. p_phone_number_id NULL means "no line filter" (single-line deployment).
+CREATE OR REPLACE FUNCTION studyx_private.whatsapp_line_owns(p_workspace uuid, p_contact uuid, p_conversation uuid, p_phone_number_id text, p_owns_legacy boolean)
 RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog AS $$
   SELECT p_phone_number_id IS NULL OR COALESCE((
-    SELECT bool_or(r.phone_number_id = p_phone_number_id)
+    SELECT CASE WHEN p_conversation IS NULL AND count(DISTINCT r.phone_number_id) > 1 THEN COALESCE(p_owns_legacy, true)
+      ELSE bool_or(r.phone_number_id = p_phone_number_id) END
     FROM studyx_private.whatsapp_scoped_identities si
     JOIN studyx_private.whatsapp_routes r ON r.workspace_id = si.workspace_id AND r.waba_id = si.waba_id
       AND r.phone_number_id = si.phone_number_id AND r.owner = 'meta'
@@ -27,7 +29,7 @@ REVOKE ALL ON FUNCTION studyx_private.whatsapp_line_owns(uuid,uuid,uuid,text,boo
 GRANT EXECUTE ON FUNCTION studyx_private.whatsapp_line_owns(uuid,uuid,uuid,text,boolean) TO orchestrator_role;
 
 -- Line-scoped enrollment claim (same body as 20261207010002 plus the own-line predicate).
-CREATE FUNCTION public.claim_central_enrollment_jobs(p_worker text, p_environment text, p_paid_after timestamp with time zone, p_payment_id uuid,
+CREATE OR REPLACE FUNCTION public.claim_central_enrollment_jobs(p_worker text, p_environment text, p_paid_after timestamp with time zone, p_payment_id uuid,
   p_lease_seconds integer, p_phone_number_id text, p_owns_legacy boolean)
  RETURNS SETOF fulfillment_jobs
  LANGUAGE sql
@@ -57,7 +59,7 @@ AS $function$
 $function$;
 
 -- Line-scoped sheet projection claim. Lead rows resolve the contact from the key; payment rows via the payment.
-CREATE FUNCTION public.claim_sheet_projection_rows(p_worker_id text, p_limit integer, p_lease_seconds integer, p_phone_number_id text, p_owns_legacy boolean)
+CREATE OR REPLACE FUNCTION public.claim_sheet_projection_rows(p_worker_id text, p_limit integer, p_lease_seconds integer, p_phone_number_id text, p_owns_legacy boolean)
  RETURNS SETOF sheet_projection_rows
  LANGUAGE sql
  SET search_path TO 'pg_catalog', 'public'
@@ -73,9 +75,11 @@ AS $function$
       AND (stale.lease_until IS NULL OR stale.lease_until <= now())
       AND stale.attempt_count >= stale.max_attempts
       AND (p_phone_number_id IS NULL OR CASE stale.projection_type
-        WHEN 'lead' THEN studyx_private.whatsapp_line_owns(stale.workspace_id, split_part(stale.projection_key, ':', 3)::uuid, NULL, p_phone_number_id, p_owns_legacy)
+        WHEN 'lead' THEN CASE WHEN split_part(stale.projection_key, ':', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          THEN studyx_private.whatsapp_line_owns(stale.workspace_id, split_part(stale.projection_key, ':', 3)::uuid, NULL, p_phone_number_id, p_owns_legacy)
+          ELSE COALESCE(p_owns_legacy, true) END
         ELSE COALESCE((SELECT studyx_private.whatsapp_line_owns(pay.workspace_id, pay.contact_id, pay.source_conversation_id, p_phone_number_id, p_owns_legacy)
-          FROM public.payments pay WHERE pay.id = split_part(stale.projection_key, ':', 3)::uuid), COALESCE(p_owns_legacy, true)) END)
+          FROM public.payments pay WHERE pay.id = CASE WHEN split_part(stale.projection_key, ':', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(stale.projection_key, ':', 3)::uuid END), COALESCE(p_owns_legacy, true)) END)
     RETURNING stale.id
   ), candidates AS (
     SELECT spr.id
@@ -89,9 +93,11 @@ AS $function$
       )
       AND spr.attempt_count < spr.max_attempts
       AND (p_phone_number_id IS NULL OR CASE spr.projection_type
-        WHEN 'lead' THEN studyx_private.whatsapp_line_owns(spr.workspace_id, split_part(spr.projection_key, ':', 3)::uuid, NULL, p_phone_number_id, p_owns_legacy)
+        WHEN 'lead' THEN CASE WHEN split_part(spr.projection_key, ':', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+          THEN studyx_private.whatsapp_line_owns(spr.workspace_id, split_part(spr.projection_key, ':', 3)::uuid, NULL, p_phone_number_id, p_owns_legacy)
+          ELSE COALESCE(p_owns_legacy, true) END
         ELSE COALESCE((SELECT studyx_private.whatsapp_line_owns(pay.workspace_id, pay.contact_id, pay.source_conversation_id, p_phone_number_id, p_owns_legacy)
-          FROM public.payments pay WHERE pay.id = split_part(spr.projection_key, ':', 3)::uuid), COALESCE(p_owns_legacy, true)) END)
+          FROM public.payments pay WHERE pay.id = CASE WHEN split_part(spr.projection_key, ':', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN split_part(spr.projection_key, ':', 3)::uuid END), COALESCE(p_owns_legacy, true)) END)
     ORDER BY spr.available_at, spr.created_at, spr.id
     FOR UPDATE SKIP LOCKED
     LIMIT LEAST(GREATEST(p_limit, 1), 100)
@@ -108,7 +114,7 @@ AS $function$
 $function$;
 
 -- Line-scoped stale batch sweep: Meta-only, so only the line matters (p_phone_number_id NULL = any line).
-CREATE FUNCTION public.sweep_stale_whatsapp_batches(p_workspace uuid, p_limit integer, p_phone_number_id text)
+CREATE OR REPLACE FUNCTION public.sweep_stale_whatsapp_batches(p_workspace uuid, p_limit integer, p_phone_number_id text)
 RETURNS TABLE (batch_id uuid, action text)
 LANGUAGE plpgsql
 SECURITY DEFINER
