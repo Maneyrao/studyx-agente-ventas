@@ -109,6 +109,22 @@ export interface PostCallFollowupStore {
     readonly trace_id: string;
   }): Promise<void>;
 
+  /**
+   * Hands the already-authored, boundary-checked follow-up to the WhatsApp system job lane and parks the ledger
+   * row. Claims the row with a guarded UPDATE and enqueues in the same transaction. 'not_lane' (route not Meta-owned) means the caller sends itself; 'skipped' means the row is not claimable.
+   */
+  enqueueLaneFollowup?(input: {
+    readonly call: TerminalCallForFollowup;
+    readonly content: string;
+    readonly authorizedEgress: unknown;
+    readonly brief: PostCallFollowupBriefV1;
+    readonly narrative_schedule: string | null;
+    readonly narrative_payment: boolean | null;
+    readonly trace_id: string;
+    /** When composing began (defaults to now): a contact message after it makes the follow-up stale. */
+    readonly composed_after?: Date;
+  }): Promise<'queued' | 'not_lane' | 'skipped'>;
+
   /** Durable completion marker written only after a provider accepts the message. */
   markFollowupCompleted(input: {
     readonly call_id: string;
@@ -116,5 +132,24 @@ export interface PostCallFollowupStore {
     readonly conversation_id: string;
     readonly trace_id: string;
     readonly followup?: PostCallFollowupBriefV1;
+  }): Promise<void>;
+
+  /**
+   * Record a failed follow-up attempt and schedule the short retry: attempt 1
+   * retries after 3 minutes, attempt 2 after 10, the third is terminal.
+   * Optional so narrow test doubles keep their surface.
+   */
+  recordFollowupFailure?(input: {
+    readonly call_id: string;
+    readonly error_code: string;
+  }): Promise<{ readonly attempts: number }>;
+
+  /**
+   * Defer a follow-up held for an operational reason: retry in ~2 minutes
+   * without spending an attempt. Optional so narrow test doubles keep their surface.
+   */
+  recordFollowupDeferral?(input: {
+    readonly call_id: string;
+    readonly reason: string;
   }): Promise<void>;
 }

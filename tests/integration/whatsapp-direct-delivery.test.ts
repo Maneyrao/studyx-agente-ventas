@@ -17,7 +17,7 @@ import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsap
 import { APPOINTMENT_TEMPLATE_TEXT } from '@/features/calls/domain/call-appointments';
 import { ingestDirectWhatsAppCapture,processInboundMessage } from '@/lib/services/ingestion.service';
 import { commitAgentDecision } from '@/lib/services/decision.service';
-import { sendAuthorizedWhatsAppParts,reconcileDirectWhatsAppReceipt } from '@/features/messaging/adapters/whatsapp-direct-delivery';
+import { sendAuthorizedWhatsAppParts,reconcileDirectWhatsAppReceipt,recoverAcceptedWhatsAppEvidence } from '@/features/messaging/adapters/whatsapp-direct-delivery';
 import { AmbiguousChannelError,ConfirmedChannelError,type WhatsAppMediaChannel } from '@/features/messaging/ports/message-channel';
 const run=process.env.TEST_DATABASE_URL?describe:describe.skip;
 run('direct authorized WhatsApp delivery',()=>{
@@ -142,7 +142,7 @@ run('direct authorized WhatsApp delivery',()=>{
     expect((await sendAuthorizedWhatsAppParts(pilotInput(first),{db,channel:first.channel}))[0].outcome).toBe('accepted');
     expect(first.sendText).toHaveBeenCalledTimes(1);
   });
-  it('does not classify another chat uncertainty or its own live intent as retryable number contention',async()=>{
+  it('holds an uncertain send and allows another contact on the same route to send',async()=>{
     const first=await prepare();const second=await prepare(undefined,false,first.input.scope);
     let entered!:()=>void,release!:()=>void;
     const sending=new Promise<void>(resolve=>{entered=resolve;});const released=new Promise<void>(resolve=>{release=resolve;});
@@ -150,9 +150,9 @@ run('direct authorized WhatsApp delivery',()=>{
     const firstDelivery=sendAuthorizedWhatsAppParts(pilotInput(first),{db,channel:first.channel});await sending;
     expect((await sendAuthorizedWhatsAppParts(pilotInput(first),{db,channel:first.channel}))[0].outcome).toBe('uncertain');
     release();expect((await firstDelivery)[0].outcome).toBe('uncertain');
-    const blocked=await sendAuthorizedWhatsAppParts(pilotInput(second),{db,channel:second.channel});
-    expect(blocked[0]).toMatchObject({outcome:'held',reason:'ROUTE_OWNER_OR_REVISION_CHANGED'});
-    expect(second.sendText).not.toHaveBeenCalled();expect(first.sendText).toHaveBeenCalledTimes(1);
+    const delivered=await sendAuthorizedWhatsAppParts(pilotInput(second),{db,channel:second.channel});
+    expect(delivered[0].outcome).toBe('accepted');
+    expect(second.sendText).toHaveBeenCalledTimes(1);expect(first.sendText).toHaveBeenCalledTimes(1);
   });
   it('reconciles only the current send attempt and applies an older receipt only by its capture',async()=>{
     const first=await prepare();const second=await prepare(undefined,false,first.input.scope);
@@ -191,6 +191,81 @@ run('direct authorized WhatsApp delivery',()=>{
     expect((await sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel}))[0].outcome).toBe('uncertain');
     expect((await sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel}))[0].outcome).toBe('uncertain');
     expect(await new PostgresWhatsAppRouteStore(db).changeOwner(f.input.scope,1,'botpress')).toBeNull();expect(f.sendText).toHaveBeenCalledTimes(1);
+  });
+  it('only an exact late receipt releases the affected contact, without releasing another reservation',async()=>{
+    const first=await prepare();
+    const second=await prepare(undefined,false,first.input.scope);
+    const scope=first.input.scope;
+    const routes=new PostgresWhatsAppRouteStore(db);
+    first.sendText.mockRejectedValueOnce(new AmbiguousChannelError());
+    expect((await sendAuthorizedWhatsAppParts(pilotInput(first),{db,channel:first.channel}))[0].outcome).toBe('uncertain');
+    const [intent]=await db`SELECT contact_id,route_token FROM studyx_private.whatsapp_send_intents WHERE outbound_id=${first.input.parts[0].id}::uuid`;
+    const [other]=await db`SELECT contact_id FROM conversations WHERE id=${second.turn.conversationId}::uuid`;
+    const reserveFirst=()=>routes.reserveIntent(scope,'meta',1,{contactId:intent.contact_id,logicalKey:'async:another'});
+    const held=await routes.reserveIntent(scope,'meta',1,{contactId:other.contact_id,logicalKey:'async:independent'});
+    expect(held).not.toBeNull();
+    expect(await reserveFirst()).toBeNull();
+    expect(await routes.reserve(scope,'meta',1)).toBeNull();
+    async function status(sender:string,callback:string,wamid:string) {
+      await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
+        {kind:'status',message_id:wamid,status:'read',occurred_at:new Date().toISOString(),
+          payload:{id:wamid,status:'read',recipient_id:sender,biz_opaque_callback_data:callback}}],db);
+      const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${wamid} AND status='read'`;
+      return reconcileDirectWhatsAppReceipt(scope,capture.id,{db});
+    }
+    expect(await status(second.sender,first.input.parts[0].id,'wamid.'+randomUUID())).toBe(0);
+    expect(await status(first.sender,randomUUID(),'wamid.'+randomUUID())).toBe(0);
+    const firstId=first.input.parts[0].id;
+    expect(await status(first.sender,firstId,first.wamid)).toBe(1);
+    expect(await status(first.sender,firstId,first.wamid)).toBe(1);
+    expect(await routes.release(scope,intent.route_token,'uncertain')).toBe(false);
+    const [line]=await db`SELECT reservation_token FROM studyx_private.whatsapp_routes WHERE workspace_id=${workspaceId}::uuid AND phone_number_id=${scope.phoneNumberId}`;
+    expect(line.reservation_token).toBe(held!.token);
+    expect((await db`SELECT state FROM outbound_deliveries WHERE message_id=${firstId}::uuid`)[0].state).toBe('delivered');
+    expect(await routes.release(scope,held!.token,'not_sent')).toBe(true);
+    expect(await reserveFirst()).not.toBeNull();
+    expect(first.sendText).toHaveBeenCalledTimes(1);
+  });
+  it.each([false,true])('settles captured evidence for an inactive contact under the runtime role, prior acceptance %s',async(known)=>{
+    const f=await prepare();
+    const {scope,parts}=f.input;
+    if (known) {
+      await expect(sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel,recordReport:async()=>{throw new Error('worker stopped');}})).rejects.toThrow('worker stopped');
+    } else {
+      f.sendText.mockRejectedValueOnce(new AmbiguousChannelError());
+      expect((await sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel}))[0].outcome).toBe('uncertain');
+    }
+    const [intent]=await db`SELECT contact_id FROM studyx_private.whatsapp_send_intents WHERE outbound_id=${parts[0].id}::uuid`;
+    await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
+      {kind:'status',message_id:f.wamid,status:'read',occurred_at:new Date().toISOString(),
+        payload:{id:f.wamid,status:'read',recipient_id:f.sender,...(known?{}:{biz_opaque_callback_data:parts[0].id})}}],db);
+    const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE workspace_id=${scope.workspaceId}::uuid AND message_id=${f.wamid}`;
+    await db`UPDATE workspace_contacts SET lifecycle_status='inactive' WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${intent.contact_id}::uuid`;
+    await db.begin(async tx=>{
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      const count=async()=> (await tx`SELECT studyx_private.whatsapp_uncertain_send_count(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId}) AS n`)[0].n;
+      expect(await count()).toBe(1);
+      const accepted=await tx`SELECT * FROM studyx_private.whatsapp_recover_receipt_acceptance(
+        ${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${capture.id}::uuid)`;
+      expect(accepted).toMatchObject([{outbound_id:parts[0].id,provider_message_id:f.wamid}]);
+      expect(await count()).toBe(0);
+    });
+    expect((await db`SELECT lifecycle_status FROM workspace_contacts WHERE workspace_id=${scope.workspaceId}::uuid AND contact_id=${intent.contact_id}::uuid`)[0].lifecycle_status).toBe('inactive');
+    expect(f.sendText).toHaveBeenCalledTimes(1);
+  });
+  it('isolates a crashed sending intent after lease expiry and still fences the original contact and cutover',async()=>{
+    const first=await prepare(),second=await prepare(undefined,false,first.input.scope);
+    const scope=first.input.scope,routes=new PostgresWhatsAppRouteStore(db);
+    const [a]=await db`SELECT contact_id FROM conversations WHERE id=${first.turn.conversationId}::uuid`;
+    const held=await routes.reserveIntent(scope,'meta',1,{logicalKey:'async:first',contactId:a.contact_id});
+    expect(await routes.markSending(scope,held!.token)).toBe(true);
+    await db`UPDATE studyx_private.whatsapp_send_intents SET lease_until=now()-interval '1 minute' WHERE route_token=${held!.token}::uuid`;
+    expect((await sendAuthorizedWhatsAppParts(pilotInput(second),{db,channel:second.channel}))[0].outcome).toBe('accepted');
+    expect(await routes.reserveIntent(scope,'meta',1,{logicalKey:'async:new',contactId:a.contact_id})).toBeNull();
+    expect(await routes.reserve(scope,'meta',1)).toBeNull();
+    expect(await routes.changeOwner(scope,1,'botpress')).toBeNull();
+    expect(await routes.release(scope,held!.token,'not_sent')).toBe(false);
+    expect(second.sendText).toHaveBeenCalledTimes(1);
   });
   it('holds stale revisions before calling the provider',async()=>{
     const f=await prepare();await new PostgresWhatsAppRouteStore(db).changeOwner(f.input.scope,1,'botpress');
@@ -244,6 +319,38 @@ run('direct authorized WhatsApp delivery',()=>{
       const [delivery]=await db`SELECT state FROM outbound_deliveries WHERE idempotency_key=${input.idempotencyKey}`;expect(delivery.state).toBe('delivered');
       await new PostgresWhatsAppRouteStore(db).changeOwner(f.input.scope,1,'paused');
       expect((await send(input)).outcome).toBe('rejected_by_policy');expect(request).toHaveBeenCalledTimes(1);
+    } finally {vi.unstubAllGlobals();}
+  });
+
+  it('recovers a managed send whose receipt arrived before the HTTP timeout, without another request',async()=>{
+    const f=await prepare(),scope=f.input.scope;
+    vi.stubEnv('WHATSAPP_CLOUD_ACCESS_TOKEN','intercepted-meta');
+    vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID',scope.phoneNumberId);
+    vi.stubEnv('WHATSAPP_CLOUD_GRAPH_API_VERSION','v23.0');
+    const [message]=await db`SELECT content,metadata,contact_id FROM messages WHERE id=${f.input.parts[0].id}::uuid`;
+    const key='async-'+randomUUID();
+    const request=vi.fn<typeof fetch>(async(_url,init)=>{
+      const body=JSON.parse(String(init?.body));
+      expect(body.biz_opaque_callback_data).toBe(key);
+      await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
+        {kind:'status',message_id:f.wamid,status:'delivered',occurred_at:new Date().toISOString(),
+          payload:{id:f.wamid,status:'delivered',recipient_id:f.sender,biz_opaque_callback_data:key}}],db);
+      const [event]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${f.wamid}`;
+      expect(await reconcileDirectWhatsAppReceipt(scope,event.id,{db})).toBe(0);
+      throw new Error('simulated HTTP timeout');
+    });
+    vi.stubGlobal('fetch',request);
+    try {
+      const send=createManagedOutboundSender(db);
+      const input={workspaceId,contactId:message.contact_id,conversationId:f.turn.conversationId,text:message.content,
+        authorizedEgress:message.metadata.authorized_egress,idempotencyKey:key,purpose:'transactional' as const};
+      await send(input);
+      expect((await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE logical_key=${'async:'+key}`)[0].phase).toBe('uncertain');
+      await recoverAcceptedWhatsAppEvidence(scope,{db});
+      const [delivery]=await db`SELECT state,provider_message_id FROM outbound_deliveries WHERE contact_id=${message.contact_id}::uuid AND idempotency_key=${key}`;
+      expect(delivery).toMatchObject({state:'delivered',provider_message_id:f.wamid});
+      expect((await send(input)).outcome).toBe('sent');
+      expect(request).toHaveBeenCalledTimes(1);
     } finally {vi.unstubAllGlobals();}
   });
 
@@ -492,7 +599,9 @@ run('direct authorized WhatsApp delivery',()=>{
       const result=sendAuthorizedWhatsAppParts(f.input,{db,channel:f.channel,authorizeContinuation});
       if(throws)await expect(result).rejects.toThrow('lost continuation response');else expect((await result)[0].outcome).toBe('held');
       const [route]=await db`SELECT reservation_token,reservation_uncertain FROM studyx_private.whatsapp_routes WHERE workspace_id=${workspaceId}::uuid AND phone_number_id=${f.input.scope.phoneNumberId}`;
-      expect(route.reservation_token).toBeTruthy();expect(route.reservation_uncertain).toBe(true);expect(f.sendText).not.toHaveBeenCalled();
+      expect(route.reservation_token).toBeNull();expect(route.reservation_uncertain).toBe(false);
+      const [intent]=await db`SELECT phase FROM studyx_private.whatsapp_send_intents WHERE outbound_id=${f.input.parts[0].id}::uuid`;
+      expect(intent.phase).toBe('uncertain');expect(f.sendText).not.toHaveBeenCalled();
     }
   });
 

@@ -973,8 +973,8 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
       if (appointment) return {
         requestId: appointment.id, scheduledAt, whenText: appointment.when_text,
         channel: 'llamada' as const, reason: appointment.reason,
-        needsResolution: !['planned', 'reminded'].includes(appointment.appointment_state),
-        executable: ['planned', 'reminded'].includes(appointment.appointment_state),
+        needsResolution: !['planned', 'queued', 'reminded'].includes(appointment.appointment_state),
+        executable: ['planned', 'queued', 'reminded'].includes(appointment.appointment_state),
       };
     }
     if (input.confirmedByCustomer && callAppointmentsEnabled()) {
@@ -984,7 +984,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
         UPDATE retell_followup_requests SET appointment_state = 'cancelled',
           appointment_reason = 'REPLACED_WITHOUT_AUTOMATION', updated_at = now()
         WHERE workspace_id = ${workspace.id}::uuid AND contact_id = ${input.contactId}::uuid
-          AND call_id = ${input.callId}::uuid AND appointment_state IN ('planned', 'reminded')
+          AND call_id = ${input.callId}::uuid AND appointment_state IN ('planned', 'queued', 'reminded')
           AND (scheduled_at IS DISTINCT FROM ${scheduledAt}::timestamptz OR channel <> ${input.channel})
       `;
     }

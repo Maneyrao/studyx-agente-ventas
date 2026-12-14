@@ -1,6 +1,10 @@
+import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
 import { isWhatsAppOperationalHold } from '@/features/messaging/application/whatsapp-operational-hold';
+import type { OwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
+import type { WhatsAppSystemJob, WhatsAppSystemSettlement } from '@/features/messaging/ports/whatsapp-inbox-jobs';
+import type { SystemSendResult } from '@/features/messaging/application/run-whatsapp-system-job';
 import { lockPaymentSaleV1, readNegotiationPaymentStateV1 } from '@/features/payments/application/negotiation-payment-state';
 import { createHash, randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
@@ -12,6 +16,7 @@ import {
   isCentralCargaBonusConfigured,
   loadCentralCargaBonusConfig,
 } from '@/features/fulfillment/central-carga/config';
+import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours';
 import { isCentralCargaBonusEnabledForStoredContact } from '@/features/fulfillment/central-carga/bonus-contact-permission';
 import {
   buildAuthorizedEgress,
@@ -556,6 +561,9 @@ interface FollowupSource {
   route_owner: string;
   academy_name: string;
   customer_name: string | null;
+  contact_phone: string;
+  workspace_timezone: string;
+  reply_window_expires_at: Date | null;
 }
 
 async function followupSource(db: DbClient, id: string): Promise<FollowupSource | null> {
@@ -575,7 +583,8 @@ async function followupSource(db: DbClient, id: string): Promise<FollowupSource 
       state.selected_offering_code,
       promotion_context.interest_offering_code AS promotion_interest_offering_code,
       COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=c.id AND r.owner='meta'),thread.metadata->>'botpress_conversation_id') AS botpress_conversation_id,
-      w.display_name AS academy_name, c.name AS customer_name
+      w.display_name AS academy_name, c.name AS customer_name,
+      c.phone AS contact_phone, w.timezone AS workspace_timezone, permission.reply_window_expires_at
     FROM course_bonus_followups f
     JOIN promotion_offers po ON po.id = f.offer_id
     JOIN promotions p ON p.id = po.promotion_id
@@ -655,7 +664,7 @@ export async function claimCommercialFollowupV1(
   id: string,
   botpressConversationId: string,
   providerEventId: string,
-  deps: { readonly db?: postgres.Sql; readonly consumer?: 'meta' | 'botpress' } = {},
+  deps: { readonly db?: postgres.Sql; readonly consumer?: 'meta' | 'botpress'; readonly now?: () => Date } = {},
 ) {
   const db = deps.db ?? await defaultDatabase();
   return db.begin(async (tx) => {
@@ -663,7 +672,14 @@ export async function claimCommercialFollowupV1(
     if(source?.route_owner==='meta' && !await isPilotConversationAllowed(tx,{workspaceId:source.workspace_id,contactId:source.contact_id,conversationId:source.conversation_id},source.botpress_conversation_id,'followup')) return {claimed:false as const};
     if (!source || !source.route_current || !(deps.consumer === 'meta' ? source.route_owner === 'meta' : ['legacy','botpress'].includes(source.route_owner)) || source.botpress_conversation_id !== botpressConversationId) return { claimed: false as const };
     if (source.route_owner === 'meta' && process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return { claimed: false as const };
-    const reason = await cancellationReason(tx, source);
+    // System-initiated: only 09:00-21:00 contact-local time, never past the reply window.
+    const quiet = quietHoursDecisionV1({
+      phoneE164: source.contact_phone, workspaceTimezone: source.workspace_timezone,
+      now: (deps.now ?? (() => new Date()))(),
+    });
+    const quietWindowClosed = !quiet.allowed && source.reply_window_expires_at !== null
+      && quiet.nextOpenAt >= source.reply_window_expires_at;
+    const reason = await cancellationReason(tx, source) ?? (quietWindowClosed ? 'QUIET_HOURS_WINDOW_CLOSED' : null);
     if (reason) {
       await tx`
         UPDATE course_bonus_followups SET status = 'cancelled', terminal_reason = ${reason},
@@ -673,6 +689,15 @@ export async function claimCommercialFollowupV1(
       if (source.kind === 'promotion_review') await tx`
         UPDATE promotion_offers SET status = 'cancelled', cancel_reason = ${reason}
         WHERE id = ${source.offer_id}::uuid AND status = 'pending_review'
+      `;
+      return { claimed: false as const };
+    }
+    if (!quiet.allowed) {
+      await tx`
+        UPDATE course_bonus_followups SET due_at = ${quiet.nextOpenAt.toISOString()}::timestamptz, status = 'pending',
+          claim_token = NULL, claimed_by = NULL, lease_until = NULL
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND due_at <= now()
+          AND (status = 'pending' OR (status = 'processing' AND lease_until <= now()))
       `;
       return { claimed: false as const };
     }
@@ -961,9 +986,12 @@ export async function deliverCommercialFollowupV1(
     readonly claim_token: string;
     readonly botpress_conversation_id: string;
     readonly narrative: z.infer<typeof CommercialFollowupNarrativeSchema>;
+    /** When composing began; callers that compose the narrative themselves pass the time they started. Defaults to now. */
+    readonly composed_after?: Date;
   },
   deps: { readonly db?: postgres.Sql; readonly sender?: ManagedOutboundSender; readonly consumer?: 'meta' | 'botpress' } = {},
 ) {
+  const composedAfter = input.composed_after ?? new Date();
   const db = deps.db ?? await defaultDatabase();
   const narrative = CommercialFollowupNarrativeSchema.parse(input.narrative);
   const prepared = await db.begin(async (tx) => {
@@ -1020,21 +1048,31 @@ export async function deliverCommercialFollowupV1(
     if (!verifyAuthorizedEgress({ content: outboundMessage, manifest: authorization }).ok) {
       return { outcome: 'invalid_content' as const, reason: 'PROMOTION_EGRESS_INVALID' as const };
     }
+    // Lane on: the send is queued behind Emma's turns instead of leaving from here (see queueOnWhatsAppLane).
+    const laneRoute = courseBonusLaneEnabled() && source.route_owner === 'meta' && deps.consumer === 'meta'
+      ? await (await import('@/features/messaging/adapters/whatsapp-owned-outbound')).resolveOwnedWhatsAppRoute(tx, { workspaceId: source.workspace_id, contactId: source.contact_id,
+          conversationId: source.conversation_id } as Parameters<typeof import('@/features/messaging/adapters/whatsapp-owned-outbound').resolveOwnedWhatsAppRoute>[1])
+      : null;
+    const queue = laneRoute && laneRoute !== 'hold' && laneRoute.owner === 'meta' ? laneRoute : null;
     const locked = await tx<Array<{ id: string }>>`
-      UPDATE course_bonus_followups SET status = 'ambiguous', terminal_reason = 'SEND_IN_PROGRESS',
+      UPDATE course_bonus_followups SET status = 'ambiguous', terminal_reason = ${queue ? COURSE_BONUS_LANE_QUEUED : 'SEND_IN_PROGRESS'},
         whatsapp_narrative = COALESCE(whatsapp_narrative,${tx.json(narrative)})
       WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'processing'
         AND claim_token = ${input.claim_token}::uuid AND lease_until > now()
       RETURNING id
     `;
     if (!locked[0]) return { outcome: 'claim_lost' as const };
+    if (queue) {
+      await queueOnWhatsAppLane(tx, { id, source, route: queue, claimToken: input.claim_token, message: outboundMessage, authorization, composedAfter });
+      return { outcome: 'queued' as const };
+    }
     return { outcome: 'ready' as const, source, authorization, outboundMessage };
   });
   if (prepared.outcome !== 'ready') return prepared;
   const { source, authorization, outboundMessage } = prepared;
 
   const sender = deps.sender ?? (await import('@/features/messaging/adapters/managed-outbound'))
-    .createManagedOutboundSender(db, source.botpress_conversation_id);
+    .createManagedOutboundSender(db, source.botpress_conversation_id, undefined, false, undefined, true);
   let result;
   try {
     result = await sender({
@@ -1158,14 +1196,15 @@ export async function scheduleCommercialFollowupRetryV1(
   if (source?.route_current && source.route_owner === 'meta' && source.due_at.getTime() <= Date.now()) {
     const claim = await claimCommercialFollowupV1(id, source.botpress_conversation_id, `meta:${id}`, {db,consumer:'meta'});
     if (!claim.claimed) return {scheduled:false as const,provider_event_id:null};
+    const composedAfter = new Date();
     try {
       const { composeCommercialFollowupNarrative } = await import('./compose-commercial-followup');
       const { executeCommercialFollowup } = await import('@/shared/conversation/commercial-followup-generation');
       const delivered = await executeCommercialFollowup({claim,
         generate:()=>source.whatsapp_narrative ? Promise.resolve(CommercialFollowupNarrativeSchema.parse(source.whatsapp_narrative)) : composeCommercialFollowupNarrative(claim,deps.fetchImpl),
-        deliver:narrative=>deliverCommercialFollowupV1(id,{claim_token:claim.claim_token,botpress_conversation_id:source.botpress_conversation_id,narrative},{db,consumer:'meta'}),
+        deliver:narrative=>deliverCommercialFollowupV1(id,{claim_token:claim.claim_token,botpress_conversation_id:source.botpress_conversation_id,narrative,composed_after:composedAfter},{db,consumer:'meta'}),
       });
-      return {scheduled:delivered.outcome === 'sent',provider_event_id:null,...(delivered.outcome==='held'?{held:true}:{} )};
+      return {scheduled:delivered.outcome === 'sent' || delivered.outcome === 'queued',provider_event_id:null,...(delivered.outcome==='held'?{held:true}:{} )};
     } catch {
       await releaseCommercialFollowupV1(id,claim.claim_token,{db});
       return {scheduled:false as const,provider_event_id:null};
@@ -1355,4 +1394,140 @@ export async function dispatchDueCommercialFollowupsV1(
     if (terminal) result.ambiguous += 1;
   }
   return result;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Per-chat WhatsApp lane (STUDYX_LANE_COURSE_BONUS). With the flag on and a Meta-owned route, deliver composes and
+// claims as always but queues the send as a 'course_bonus' system job; the lane drain performs it behind Emma's
+// turns. The ledger row stays 'ambiguous' (the same lock the direct send takes) until the settler closes it.
+// ---------------------------------------------------------------------------------------------------------------
+const COURSE_BONUS_LANE_QUEUED = 'COURSE_BONUS_LANE_QUEUED';
+export const courseBonusLaneEnabled = (env: Readonly<Record<string, string | undefined>> = process.env): boolean =>
+  laneOn('COURSE_BONUS', env);
+
+type CourseBonusLanePayload = {
+  followupId: string; claimToken: string; kind: FollowupKind; offerId: string; workspaceId: string; contactId: string;
+  conversationId: string; pinnedDestination: string; message: string; authorization: ReturnType<typeof buildAuthorizedEgress>;
+};
+
+async function queueOnWhatsAppLane(tx: postgres.TransactionSql, input: {
+  id: string; source: FollowupSource; route: OwnedWhatsAppRoute; claimToken: string; message: string;
+  authorization: ReturnType<typeof buildAuthorizedEgress>; composedAfter: Date;
+}) {
+  const { id, source, route } = input;
+  const payload: CourseBonusLanePayload = {
+    followupId: id, claimToken: input.claimToken, kind: source.kind, offerId: source.offer_id, workspaceId: source.workspace_id,
+    contactId: source.contact_id, conversationId: source.conversation_id, pinnedDestination: source.botpress_conversation_id,
+    message: input.message, authorization: input.authorization,
+  };
+  await tx`SELECT studyx_private.whatsapp_system_enqueue(${source.workspace_id}::uuid,${route.scope.wabaId},${route.scope.phoneNumberId},
+    ${source.contact_id}::uuid,'course_bonus',${id}::uuid,${'course-bonus-followup:' + id},${tx.json(payload as never)},
+    ${tx.json({ owner: route.owner, revision: route.revision })},${input.composedAfter.toISOString()}::timestamptz,'contact_hours',
+    ${route.windowExpiresAt}::timestamptz,${source.expires_at ? source.expires_at.toISOString() : null}::timestamptz)`;
+}
+
+/** Closes the ledger row (and the pending_review offer) for a follow-up that will not be sent. Guarded on the queued lock. */
+async function cancelQueuedFollowup(db: DbClient, payload: CourseBonusLanePayload, reason: string) {
+  await db`UPDATE course_bonus_followups SET status = 'cancelled', terminal_reason = ${reason},
+    claim_token = NULL, claimed_by = NULL, lease_until = NULL
+    WHERE pilot_quarantined_at IS NULL AND id = ${payload.followupId}::uuid AND status = 'ambiguous'
+      AND claim_token = ${payload.claimToken}::uuid`;
+  if (payload.kind === 'promotion_review') await db`
+    UPDATE promotion_offers SET status = 'cancelled', cancel_reason = ${reason}
+    WHERE id = ${payload.offerId}::uuid AND status = 'pending_review'
+    AND EXISTS (SELECT 1 FROM course_bonus_followups WHERE id = ${payload.followupId}::uuid AND status = 'cancelled' AND terminal_reason = ${reason})`;
+}
+
+/** Lane handler: re-checks the follow-up against what changed while it queued, then sends once on its existing key. */
+export async function sendQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob,
+  deps: { readonly db?: postgres.Sql; readonly sender?: ManagedOutboundSender } = {}): Promise<SystemSendResult> {
+  const db = deps.db ?? await defaultDatabase();
+  const payload = job.payload as CourseBonusLanePayload;
+  const [ledger] = await db<Array<{ status: string; claim_token: string | null; quarantined: boolean }>>`
+    SELECT status, claim_token, pilot_quarantined_at IS NOT NULL AS quarantined FROM course_bonus_followups WHERE id = ${payload.followupId}::uuid`;
+  if (ledger?.quarantined) return { outcome: 'rejected_by_policy', reason: 'PILOT_SCOPE_DENIED' };
+  if (ledger?.status === 'sent') return { outcome: 'sent', reason: null };
+  if (ledger?.status !== 'ambiguous' || ledger.claim_token !== payload.claimToken) {
+    return { outcome: 'rejected_by_policy', reason: 'COURSE_BONUS_LEDGER_CLOSED' };
+  }
+  // A retry follows an attempt of our own, which registered an outbound message: it is not newer conversation activity.
+  await db`UPDATE course_bonus_followups SET expected_conversation_seq = greatest(expected_conversation_seq,
+      (SELECT m.conversation_seq FROM outbound_deliveries d JOIN messages m ON m.id = d.message_id
+        WHERE d.contact_id = ${payload.contactId}::uuid AND d.idempotency_key = ${job.idempotencyKey}))
+    WHERE id = ${payload.followupId}::uuid AND expected_conversation_seq IS NOT NULL`;
+  const source = await followupSource(db, payload.followupId);
+  if (!source) return { outcome: 'rejected_by_policy', reason: 'FOLLOWUP_CONTEXT_MISSING' };
+  if (source.route_owner === 'meta' && !await isPilotConversationAllowed(db, { workspaceId: source.workspace_id,
+    contactId: source.contact_id, conversationId: source.conversation_id }, source.botpress_conversation_id, 'followup')) {
+    return { outcome: 'rejected_by_policy', reason: 'PILOT_SCOPE_DENIED' };
+  }
+  const cancelled = await cancellationReason(db, source);
+  if (cancelled) {
+    await cancelQueuedFollowup(db, payload, cancelled);
+    return { outcome: 'rejected_by_policy', reason: cancelled };
+  }
+  if (!verifyAuthorizedEgress({ content: payload.message, manifest: payload.authorization }).ok) {
+    return { outcome: 'rejected_by_policy', reason: 'PROMOTION_EGRESS_INVALID' };
+  }
+  const sender = deps.sender ?? (await import('@/features/messaging/adapters/managed-outbound'))
+    .createManagedOutboundSender(db, payload.pinnedDestination, undefined, false, undefined, true);
+  try {
+    const result = await sender({
+      workspaceId: payload.workspaceId, contactId: payload.contactId, conversationId: payload.conversationId,
+      text: payload.message, authorizedEgress: payload.authorization, idempotencyKey: job.idempotencyKey,
+      preferredChannel: 'whatsapp', purpose: 'conversational', leaseGuard: job.leaseOwned,
+    });
+    return { outcome: result.outcome, reason: result.reason };
+  } catch {
+    return { outcome: 'retryable', reason: 'LOGICAL_SEND_UNCERTAIN' };
+  }
+}
+
+/** Lane settler: the post-send ledger branches (sent / terminal / superseded / expired). Idempotent via the status guards. */
+export async function settleQueuedCourseBonusFollowupV1(job: WhatsAppSystemJob, settlement: WhatsAppSystemSettlement,
+  deps: { readonly db?: postgres.Sql } = {}): Promise<void> {
+  const db = deps.db ?? await defaultDatabase();
+  const payload = job.payload as CourseBonusLanePayload;
+  const { state, classification, reason } = settlement;
+  // A retry/reschedule leaves the row exactly as queued (the job carries the reason): the queued marker must survive.
+  if (state === 'pending') return;
+  if (classification === 'superseded') {
+    await cancelQueuedFollowup(db, payload, 'NEWER_CONVERSATION_ACTIVITY');
+  } else if (classification === 'expired') {
+    await cancelQueuedFollowup(db, payload, reason);
+  } else if (state === 'dead') {
+    await db`UPDATE course_bonus_followups SET status = 'dead_letter', terminal_reason = ${reason}, lease_until = NULL
+      WHERE pilot_quarantined_at IS NULL AND id = ${payload.followupId}::uuid AND status = 'ambiguous'
+        AND claim_token = ${payload.claimToken}::uuid`;
+  } else if (state === 'completed') {
+    const [delivery] = await db<Array<{ message_id: string }>>`
+      SELECT message_id FROM outbound_deliveries WHERE contact_id = ${payload.contactId}::uuid
+        AND idempotency_key = ${job.idempotencyKey} AND state IN ('submitted','delivered') LIMIT 1`;
+    let deliveredMessageId = delivery?.message_id ?? null;
+    if (!deliveredMessageId) {
+      // A re-run (settler retry or sweep) after registerMessage already succeeded must not record the message twice.
+      const [existing] = await db<Array<{ id: string }>>`
+        SELECT id FROM messages WHERE conversation_id = ${payload.conversationId}::uuid AND direction = 'outbound'
+          AND metadata->>'commercial_followup_id' = ${payload.followupId} LIMIT 1`;
+      deliveredMessageId = existing?.id ?? null;
+    }
+    if (!deliveredMessageId) {
+      // A failure propagates: the drain retries the settler and, if it keeps failing, flags the job (settler_pending)
+      // so a later drain runs it again. The ledger stays 'ambiguous' until one of those attempts records the message.
+      const { registerMessage } = await import('@/lib/services/message.service');
+      const created = await registerMessage({ conversation_id: payload.conversationId, direction: 'outbound', content: payload.message,
+        metadata: { commercial_followup_id: payload.followupId } }, { db, embedding: 'skip' });
+      deliveredMessageId = created.message.id;
+    }
+    await db.begin(async (tx) => {
+      const sent = await tx<Array<{ id: string }>>`
+        UPDATE course_bonus_followups SET status = 'sent', delivered_message_id = ${deliveredMessageId}::uuid,
+          sent_at = now(), lease_until = NULL, terminal_reason = NULL
+        WHERE pilot_quarantined_at IS NULL AND id = ${payload.followupId}::uuid AND status = 'ambiguous'
+          AND claim_token = ${payload.claimToken}::uuid RETURNING id`;
+      if (sent[0] && payload.kind === 'promotion_review') await tx`
+        UPDATE promotion_offers SET status = 'offered', offered_at = now(), offered_outbound_message_id = ${deliveredMessageId}::uuid
+        WHERE id = ${payload.offerId}::uuid AND status = 'pending_review'`;
+    });
+  }
 }

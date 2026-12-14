@@ -26,6 +26,13 @@ import type { TerminalCallForFollowup } from '@/features/calls/ports/post-call-f
 import { commitCommercialActionV1, claimCommercialFollowupV1, scheduleCommercialFollowupRetryV1, dispatchDueCommercialFollowupsV1 } from '@/features/promotions/application/commercial-followup-service';
 import { APPOINTMENT_TEMPLATE_TEXT } from '@/features/calls/domain/call-appointments';
 
+// Quiet hours depend on the wall clock; these flows are not about them (covered in unit and followup suites).
+const quiet = vi.hoisted(() => ({ real: false }));
+vi.mock('@/shared/conversation/contact-quiet-hours', async (original) => {
+  const actual = await original<typeof import('@/shared/conversation/contact-quiet-hours')>();
+  return { ...actual, quietHoursDecisionV1: (input: Parameters<typeof actual.quietHoursDecisionV1>[0]) =>
+    quiet.real ? actual.quietHoursDecisionV1(input) : { allowed: true as const } };
+});
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 run('owned direct WhatsApp scheduled followups',()=>{
   let db:ReturnType<typeof openLocalTestDatabase>;
@@ -34,8 +41,10 @@ run('owned direct WhatsApp scheduled followups',()=>{
   beforeAll(async()=>{db=openLocalTestDatabase();vi.stubEnv('BUSINESS_WORKSPACE_SLUG',slug);
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');vi.stubEnv('BOTPRESS_API_TOKEN','');vi.stubEnv('BOTPRESS_BOT_ID','');
     const [w]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Studyx') RETURNING id`;workspaceId=w.id;});
-  afterEach(async()=>{await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE workspace_id=${workspaceId}::uuid AND state='scheduled'`;});
+  afterEach(async()=>{quiet.real=false;await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE workspace_id=${workspaceId}::uuid AND state='scheduled'`;});
   afterAll(async()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();await db?.end();await sql.end();});
+  /** Emma has answered: the contact's batches are terminal, so system writers may send again. */
+  const completeTurn=(contactId:string)=>db`UPDATE inbound_batches SET state='completed',completed_at=now(),updated_at=now() WHERE contact_id=${contactId}::uuid AND state IN ('waiting','claimed')`;
   async function fixture(){
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
     const scope={workspaceId,wabaId:String(randomInt(1e6,1e7)),phoneNumberId:String(randomInt(1e6,1e7))};
@@ -47,6 +56,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
     const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;
     const turn=await ingestDirectWhatsAppCapture(capture.id,scope,1);
     const [c]=await db`SELECT contact_id,channel_thread_id FROM conversations WHERE id=${turn.conversationId}::uuid`;
+    await completeTurn(c.contact_id);
     const [job]=await db`INSERT INTO agent_a_chat_followups(workspace_id,contact_id,conversation_id,thread_id,state,scheduled_at,topic,accepted_at)
       VALUES(${workspaceId}::uuid,${c.contact_id}::uuid,${turn.conversationId}::uuid,${c.channel_thread_id}::uuid,'scheduled',now()-interval '1 second','Retomar el curso',now()) RETURNING id`;
     vi.stubEnv('WHATSAPP_CLOUD_ACCESS_TOKEN','fixture');vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID',scope.phoneNumberId);
@@ -293,6 +303,24 @@ run('owned direct WhatsApp scheduled followups',()=>{
     expect(await findLiveCallAppointment(sql, input)).toBeNull();
     await expect(sql.begin(tx => consumeCallAppointment(tx, appointment!))).rejects.toThrow('CALL_APPOINTMENT_CONFIRMATION_STALE');
   });
+  it('defers a chat followup outside contact-local hours to the next opening, or closes it when the window ends first',async()=>{
+    const fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:`wamid.${randomUUID()}`}]}));vi.stubGlobal('fetch',fetcher);
+    // 01:23 in New York (the +1512 contact), 04:23 in Buenos Aires. The route's reply window is ~24 h from now.
+    const night=(days:number)=>{const d=new Date();d.setUTCDate(d.getUTCDate()+days);d.setUTCHours(6,23,0,0);return d;};
+    const run=(now:Date)=>sendChatFollowups({store:new PostgresChatFollowups(db),compose:vi.fn(async()=>'Retomamos por aquí?'),
+      sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true),now:()=>now});
+    quiet.real=true;
+    const open=await fixture();
+    expect(await run(night(0))).toEqual({sent:0,blocked:0,retryable:1});
+    const expected=night(0);expected.setUTCHours(19,0,0,0); // every US zone is back inside 09:00-21:00
+    const [deferred]=await db`SELECT state,scheduled_at,lease_token FROM agent_a_chat_followups WHERE id=${open.job.id}::uuid`;
+    expect(deferred).toMatchObject({state:'scheduled',lease_token:null});expect(new Date(deferred.scheduled_at)).toEqual(expected);
+    await db`UPDATE agent_a_chat_followups SET state='cancelled' WHERE id=${open.job.id}::uuid`;
+    const closed=await fixture();
+    expect(await run(night(2))).toEqual({sent:0,blocked:1,retryable:0});
+    expect(await db`SELECT state,result_reason FROM agent_a_chat_followups WHERE id=${closed.job.id}::uuid`).toEqual([{state:'blocked',result_reason:'QUIET_HOURS_WINDOW_CLOSED'}]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
   it('sends Emma chat followup once without Botpress credentials, accepted is not delivered',async()=>{
     const f=await fixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:`wamid.${randomUUID()}`}]}));vi.stubGlobal('fetch',fetcher);
     const deps={store:new PostgresChatFollowups(db),compose:vi.fn(async()=>'Retomamos por aquí?'),sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true)};
@@ -325,6 +353,72 @@ run('owned direct WhatsApp scheduled followups',()=>{
     // An explicit operator reassignment is permitted only after the no-attempt proof above.
     await db`UPDATE agent_a_chat_followups SET whatsapp_route=studyx_private.followup_route_snapshot(conversation_id),lease_until=NULL WHERE id=${f.job.id}::uuid`;
     expect(await sendChatFollowups(deps)).toMatchObject({sent:1});expect(fetcher).toHaveBeenCalledTimes(1);expect(compose).toHaveBeenCalledTimes(1);
+  });
+  /** A signed capture Emma's turn pipeline has not ingested yet: it is in the inbox, not in `messages`. */
+  async function captureUnprocessedInbound(f:Awaited<ReturnType<typeof fixture>>){
+    const id=`wamid.${randomUUID()}`;
+    await captureWhatsAppWebhookBatch(slug,{businessAccountId:f.scope.wabaId,phoneNumberId:f.scope.phoneNumberId},[
+      {kind:'message',message_id:id,status:'',occurred_at:new Date().toISOString(),payload:{message:{id,from:f.sender,type:'text',text:{body:'Una duda antes'}}}}],db);
+    const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${id}`;return capture.id as string;
+  }
+  it('holds a chat followup while the contact has an unprocessed inbound, then sends once Emma has answered',async()=>{
+    const f=await fixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
+    const captureId=await captureUnprocessedInbound(f);
+    const deps={store:new PostgresChatFollowups(db),compose:vi.fn(async()=>'Retomamos por aquí?'),sender:(to:string)=>createManagedOutboundSender(db,to,undefined,true,undefined,true)};
+    expect(await sendChatFollowups(deps)).toMatchObject({retryable:1});expect(fetcher).not.toHaveBeenCalled();
+    const [held]=await db`SELECT state FROM agent_a_chat_followups WHERE id=${f.job.id}::uuid`;expect(held.state).toBe('scheduled');
+    expect(await db`SELECT 1 FROM studyx_private.whatsapp_async_dispatches WHERE contact_id=${f.contactId}::uuid AND idempotency_key=${'agent-a-chat-followup:'+f.job.id}`).toHaveLength(0);
+    // Emma's turn runs and answers the capture.
+    const turn=await ingestDirectWhatsAppCapture(captureId,f.scope,1);await completeTurn(f.contactId);
+    expect(turn.conversationId).toBe(f.turn.conversationId);
+    await db`UPDATE agent_a_chat_followups SET lease_until=now()-interval '1 second' WHERE id=${f.job.id}::uuid`;
+    expect(await sendChatFollowups(deps)).toMatchObject({sent:1});expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it('holds while an ingested inbound batch is still waiting, and a dead capture never blocks',async()=>{
+    const f=await fixture(),captureId=await captureUnprocessedInbound(f);
+    const pending=()=>db`SELECT studyx_private.whatsapp_contact_inbound_pending(${workspaceId}::uuid,${f.contactId}::uuid) AS pending`.then(r=>r[0].pending);
+    expect(await pending()).toBe(true);
+    await db`INSERT INTO studyx_private.whatsapp_inbox_jobs(capture_id,chat_key,state) VALUES(${captureId}::uuid,'k','dead')`;
+    expect(await pending()).toBe(false);
+    await db`UPDATE studyx_private.whatsapp_inbox_jobs SET state='pending' WHERE capture_id=${captureId}::uuid`;
+    expect(await pending()).toBe(true);
+    await db`UPDATE studyx_private.whatsapp_inbox_jobs SET state='completed' WHERE capture_id=${captureId}::uuid`;
+    expect(await pending()).toBe(false);
+    await ingestDirectWhatsAppCapture(captureId,f.scope,1);expect(await pending()).toBe(true);
+    await completeTurn(f.contactId);expect(await pending()).toBe(false);
+  });
+  it('stops blocking on a capture or open batch older than 30 minutes, and blocks on fresh ones',async()=>{
+    const f=await fixture(),captureId=await captureUnprocessedInbound(f);
+    const pending=()=>db`SELECT studyx_private.whatsapp_contact_inbound_pending(${workspaceId}::uuid,${f.contactId}::uuid) AS pending`.then(r=>r[0].pending);
+    expect(await pending()).toBe(true);
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET received_at=now()-interval '31 minutes' WHERE id=${captureId}::uuid`;
+    expect(await pending()).toBe(false);
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET received_at=now()-interval '29 minutes' WHERE id=${captureId}::uuid`;
+    expect(await pending()).toBe(true);
+    // Same bound for an open inbound batch.
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET received_at=now()-interval '2 hours' WHERE id=${captureId}::uuid`;
+    const turn=await ingestDirectWhatsAppCapture(captureId,f.scope,1);
+    const [batch]=await db`SELECT id,state FROM inbound_batches WHERE contact_id=${f.contactId}::uuid AND state IN ('waiting','claimed')`;
+    expect(batch).toBeTruthy();expect(turn.conversationId).toBe(f.turn.conversationId);
+    expect(await pending()).toBe(true);
+    await db`UPDATE inbound_batches SET updated_at=now()-interval '31 minutes' WHERE id=${batch.id}::uuid`;
+    expect(await pending()).toBe(false);
+  });
+  it('answers the inbound-pending guard under orchestrator_role',async()=>{
+    const f=await fixture();await captureUnprocessedInbound(f);
+    const pending=await db.begin(async tx=>{
+      await tx`SET LOCAL ROLE orchestrator_role`;
+      return (await tx`SELECT studyx_private.whatsapp_contact_inbound_pending(${workspaceId}::uuid,${f.contactId}::uuid) AS pending`)[0].pending;
+    });
+    expect(pending).toBe(true);
+  });
+  it('does not block a Retell tool send while the contact has an unprocessed inbound',async()=>{
+    const f=await voiceFixture(),fetcher=vi.fn<typeof fetch>(async()=>Response.json({messages:[{id:'wamid.'+randomUUID()}]}));vi.stubGlobal('fetch',fetcher);
+    await captureUnprocessedInbound(f);
+    await db`INSERT INTO knowledge_sources(workspace_id,source_type,title,content,metadata) VALUES(${workspaceId}::uuid,'process',${f.callId},'Aquí tienes el material que pediste.',${db.json({material_type:'temario',course_code:f.course})})`;
+    const store=new PostgresRetellOrchestrationStore(db,{sendOutbound:createManagedOutboundSender(db),paymentLinkResolver:{resolve:()=> 'https://buy.stripe.com/test-followup'}});
+    expect(await store.sendMaterial({workspaceSlug:slug,callId:f.callId,contactId:f.contactId,conversationId:f.turn.conversationId,course:f.course,type:'temario'})).toMatchObject({sent:true,channel:'whatsapp'});
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
   it('reuses authored chat copy only after a durable confirmed refusal and bounded retry',async()=>{
     const f=await fixture();

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { decidePostCallFollowup } from '@/features/calls/domain/post-call-followup';
 import { runPostCallFollowup } from '@/features/calls/application/post-call-followup';
 import type { PostCallFollowupStore } from '@/features/calls/ports/post-call-followup-store';
@@ -286,6 +286,38 @@ describe('post-call followup delivery boundary', () => {
       call: { status: 'failed', result: null, analysis_status: 'completed' },
       context: { customer: { contact_intake: { nombre: 'Lucas' } }, selected_course: { code: 'python' } },
     });
+  });
+
+  it.each(['CONTACT_INBOUND_PENDING', 'WHATSAPP_ROUTE_STALE_OR_IN_FLIGHT', 'CONFIRMED_RETRY_PENDING'])(
+    'does not spend a retry attempt when the send is held for operational reason %s', async (reason) => {
+      const store = storeFor({ status: 'failed', result: null });
+      const recordFollowupFailure = vi.fn(async () => ({ attempts: 1 }));
+      store.recordFollowupFailure = recordFollowupFailure;
+      const recordFollowupDeferral = vi.fn(async () => undefined);
+      store.recordFollowupDeferral = recordFollowupDeferral;
+      for (let i = 0; i < 3; i++) {
+        const result = await runPostCallFollowup({ trace_id: `trace-hold-${i}` }, {
+          store,
+          composeFollowup: async () => 'Lucas, seguimos por aquí.',
+          sendOutbound: async () => ({ outcome: 'retryable', channel: 'whatsapp', providerMessageId: null, deliveryId: null, reason }),
+        });
+        expect(result.sent).toBe(0);
+      }
+      expect(recordFollowupFailure).not.toHaveBeenCalled();
+      expect(recordFollowupDeferral).toHaveBeenCalledTimes(3);
+      expect(recordFollowupDeferral).toHaveBeenCalledWith({ call_id: expect.any(String), reason });
+    });
+
+  it('still records a failed attempt for a real send failure', async () => {
+    const store = storeFor({ status: 'failed', result: null });
+    const recordFollowupFailure = vi.fn(async () => ({ attempts: 1 }));
+    store.recordFollowupFailure = recordFollowupFailure;
+    await runPostCallFollowup({ trace_id: 'trace-real-failure' }, {
+      store,
+      composeFollowup: async () => 'Lucas, seguimos por aquí.',
+      sendOutbound: async () => ({ outcome: 'permanent', channel: 'whatsapp', providerMessageId: null, deliveryId: null, reason: 'WHATSAPP_131047' }),
+    });
+    expect(recordFollowupFailure).toHaveBeenCalledOnce();
   });
 
   it('reuses the committed narrative after a send/marker crash without invoking an unavailable model', async () => {

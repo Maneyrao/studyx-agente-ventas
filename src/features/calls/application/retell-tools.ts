@@ -308,19 +308,7 @@ const ToolArgsSchemas = {
     curso_seleccionado: CourseTextSchema.optional(),
     plan_code: z.string().trim().min(1).max(64).optional(),
     cursos_promocionales: PromotionalCoursesSchema.optional(),
-  }).strict().refine((value) => value.resumen !== undefined || value.call_summary !== undefined)
-    .superRefine((value, context) => {
-      const hasExtendedField = hasRetellExtendedResultFields(value);
-      if (!hasExtendedField || isPartialCallResult(value)) return;
-      for (const key of [
-        'objecion_principal', 'nivel_interes', 'link_pago_enviado', 'pago_confirmado',
-        'pidio_humano', 'pidio_no_contactar', 'pregunto_si_es_ia',
-      ] as const) {
-        if (!(key in value) || value[key] === null) {
-          context.addIssue({ code: 'custom', message: `COMPLETE_ANALYSIS_FIELD_REQUIRED:${key}`, path: [key] });
-        }
-      }
-    }),
+  }).strict().refine((value) => value.resumen !== undefined || value.call_summary !== undefined),
   enviar_link_pago: z.union([
     z.object({
       curso: CourseTextSchema,
@@ -528,6 +516,10 @@ function normalizedCatalogIdentity(value: string): string {
     .replace(/\s+/gu, ' ');
 }
 
+function normalizedAcademyIdentity(value: string): string {
+  return normalizedCatalogIdentity(value).replace(/^academia(?: de)?(?: |$)/u, '');
+}
+
 function safeCatalogLabel(value: unknown): value is string {
   if (
     typeof value !== 'string'
@@ -583,24 +575,30 @@ function resolveCourseCandidates(
   }
   const courseIdentity = normalizedCatalogIdentity(requestedCourse);
   const academyIdentity = requestedAcademy
-    ? normalizedCatalogIdentity(requestedAcademy)
+    ? normalizedAcademyIdentity(requestedAcademy) || null
     : null;
-  const matches = offerings.filter((offering) => {
+  const courseMatches = offerings.filter((offering) => {
     if (
       !safeCatalogCode(offering.code)
       || !safeCatalogLabel(offering.display_name)
       || (offering.academy !== null && !safeCatalogLabel(offering.academy))
       || (offering.aliases?.some((alias) => !safeCatalogLabel(alias)) ?? false)
     ) return false;
-    if (
-      academyIdentity !== null
-      && (offering.academy === null
-        || normalizedCatalogIdentity(offering.academy) !== academyIdentity)
-    ) return false;
     const canonicalIdentities = [offering.code, offering.display_name, ...(offering.aliases ?? [])]
       .map(normalizedCatalogIdentity);
     return canonicalIdentities.includes(courseIdentity);
   });
+  if (academyIdentity === null) {
+    return courseMatches.map(({ code, display_name }) => ({ code, display_name }));
+  }
+  const matches = courseMatches.filter((offering) => (
+    offering.academy !== null && normalizedAcademyIdentity(offering.academy) === academyIdentity
+  ));
+  // A caller-supplied academy that matches nothing must not hide an otherwise
+  // unambiguous course.
+  if (matches.length === 0 && courseMatches.length === 1) {
+    return courseMatches.map(({ code, display_name }) => ({ code, display_name }));
+  }
   return matches.map(({ code, display_name }) => ({ code, display_name }));
 }
 

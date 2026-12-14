@@ -24,18 +24,26 @@ export async function GET(request: Request) {
     const pending = await sql`
       SELECT cs.id FROM call_sessions cs JOIN workspaces w ON w.id = cs.workspace_id
       WHERE w.slug = ${workspaceSlug} AND w.status = 'active' AND cs.pilot_quarantined_at IS NULL
-        AND cs.retell_recovered_at IS NOT NULL AND cs.completed_at > now() - interval '15 minutes'
-        AND (cs.analysis_status = 'completed' OR cs.status IN ('failed','no_answer','timed_out')
-          OR cs.completed_at < now() - interval '120 seconds')
+        AND ((cs.post_call_followup_attempts < 3 AND cs.retell_recovered_at IS NOT NULL AND cs.completed_at > now() - interval '15 minutes'
+          AND (cs.analysis_status = 'completed' OR cs.status IN ('failed','no_answer','timed_out')
+            OR cs.completed_at < now() - interval '120 seconds')
+          AND (cs.post_call_followup_next_at IS NULL OR cs.post_call_followup_next_at <= now())
+          )
+          -- Short retry of a failed (attempts 1..2) or operationally held (attempts 0) follow-up,
+          -- only while the call is under 24 h old so a lasting hold is not retried forever.
+          OR (cs.post_call_followup_attempts BETWEEN 0 AND 2 AND cs.post_call_followup_next_at IS NOT NULL
+            AND cs.post_call_followup_next_at <= now() AND cs.completed_at > now() - interval '24 hours'))
         AND NOT EXISTS (SELECT 1 FROM channel_events ce WHERE ce.event_kind = 'system_call_result'
           AND ce.external_event_id = 'system:call_result:' || cs.id::text)
-      ORDER BY cs.retell_recovered_at DESC LIMIT 3
+        -- Parked on the WhatsApp system job lane: its settler owns the row until it releases it.
+        AND cs.post_call_followup_queued_at IS NULL
+      ORDER BY cs.retell_recovered_at DESC NULLS LAST LIMIT 3
     `;
     for (const call of pending) {
       await runPostCallFollowup({ trace_id: randomUUID(), call_id: call.id, grace_seconds: 0 }, {
         store: new PostgresPostCallFollowupStore(sql),
         composeFollowup: createAgentAPostCallComposer(),
-        sendOutbound: createManagedOutboundSender(sql),
+        sendOutbound: createManagedOutboundSender(sql, undefined, undefined, false, undefined, true),
         log: (event, fields) => logger.info({ event, ...fields }),
       });
     }

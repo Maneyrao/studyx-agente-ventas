@@ -2,8 +2,9 @@ import type { EnrollmentSource } from './contract';
 
 /** CLAUDE.md: at most three attempts, whatever the row says. */
 export const HARD_MAX_ATTEMPTS = 3;
-const BASE_BACKOFF_SECONDS = 30;
-const MAX_BACKOFF_SECONDS = 3600;
+// The cron that retries runs every few minutes (call-appointments), so waits are minutes, not hours.
+// Three attempts means only the waits after attempts 1 and 2 are ever used.
+const BACKOFF_SECONDS = [120, 900];
 
 /** Explicit, expiring permission to provision real access from a verified test payment. */
 export function sandboxLiveBridgeState(input: {
@@ -20,15 +21,12 @@ export function effectiveMaxAttempts(rowMaxAttempts: number): number {
   return Math.min(Math.max(rowMaxAttempts, 1), HARD_MAX_ATTEMPTS);
 }
 
-/** Exponential backoff with +/-25% jitter. `random` is injectable for tests. */
+/** 2 min after attempt 1, 15 min after attempt 2, with +/-25% jitter. `random` is injectable for tests. */
 export function computeBackoffSeconds(
   attemptCount: number,
   random: () => number = Math.random,
 ): number {
-  const base = Math.min(
-    MAX_BACKOFF_SECONDS,
-    BASE_BACKOFF_SECONDS * 2 ** Math.max(0, attemptCount - 1),
-  );
+  const base = BACKOFF_SECONDS[Math.min(Math.max(0, attemptCount - 1), BACKOFF_SECONDS.length - 1)];
   const jitter = 0.75 + random() * 0.5;
   return Math.max(1, Math.round(base * jitter));
 }

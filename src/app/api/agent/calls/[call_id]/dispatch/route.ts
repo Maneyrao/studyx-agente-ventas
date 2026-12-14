@@ -63,7 +63,7 @@ export async function POST(
               {
                 store: new PostgresPostCallFollowupStore(sql),
                 composeFollowup: createAgentAPostCallComposer(),
-                sendOutbound: createManagedOutboundSender(sql),
+                sendOutbound: createManagedOutboundSender(sql, undefined, undefined, false, undefined, true),
                 log: (name, fields) => logger.info({ event: name, ...fields }),
               },
             );

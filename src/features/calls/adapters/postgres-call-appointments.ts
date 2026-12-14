@@ -4,7 +4,8 @@ import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pil
 import { evaluateSendEligibility } from '@/features/messaging/domain/eligibility';
 import type { DbClient } from '@/lib/db/types';
 import { CALL_APPOINTMENT_GRACE_MINUTES, CALL_APPOINTMENT_WHATSAPP_BUFFER_MINUTES, callAppointmentsEnabled } from '../domain/call-appointments';
-import type { CallAppointmentReminderStore, DueCallAppointment } from '../application/send-call-appointment-reminders';
+import { appointmentReminderKey } from '../domain/call-appointments';
+import type { AppointmentReminderLaneJob, CallAppointmentReminderStore, DueCallAppointment } from '../application/send-call-appointment-reminders';
 
 export interface LiveCallAppointment {
   readonly id: string;
@@ -129,14 +130,14 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
     await this.db`
       UPDATE retell_followup_requests SET appointment_state = 'expired', reminder_lease_until = NULL,
         appointment_reason = 'WINDOW_EXPIRED', updated_at = now()
-      WHERE appointment_state IN ('planned', 'reminded')
+      WHERE appointment_state IN ('planned', 'reminded', 'queued')
         AND scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES}) <= now()
     `;
   }
 
   async claimDue(): Promise<DueCallAppointment[]> {
     await quarantinePilotEffectQueue(this.db,'followup');
-    const appointments = await this.db<DueCallAppointment[]>`
+    const appointments = await this.db<Array<Omit<DueCallAppointment, 'lane'> & { scheduled_at: Date | string }>>`
       WITH due AS (
         SELECT f.id, origin.conversation_id, COALESCE((SELECT si.sender_id FROM studyx_private.whatsapp_scoped_identities si JOIN studyx_private.whatsapp_routes r USING(workspace_id,waba_id,phone_number_id) WHERE si.canonical_thread_id=thread.id AND si.contact_id=conv.contact_id AND r.owner='meta'), thread.metadata->>'botpress_conversation_id') AS destination,
                workspace.display_name AS academy_name, contact.name AS contact_name, contact.phone AS user_phone,
@@ -169,16 +170,18 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
       )
       UPDATE retell_followup_requests f SET reminder_lease_until = now() + interval '90 seconds'
       FROM due WHERE f.id = due.id
-      RETURNING f.id, f.appointment_revision AS revision, f.call_id, f.workspace_id,
+      RETURNING f.id, f.appointment_revision AS revision, f.scheduled_at, f.call_id, f.workspace_id,
         f.contact_id, due.conversation_id, due.destination, due.academy_name, due.contact_name, f.reminder_text,
         due.use_template, due.user_phone, due.bot_phone_number_id
     `;
     if (!appointments.length) return [];
     const { resolveOwnedWhatsAppRoute } = await import('@/features/messaging/adapters/whatsapp-owned-outbound');
-    return Promise.all(appointments.map(async appointment=>{
+    return Promise.all(appointments.map(async ({scheduled_at,...appointment})=>{
       const route = await resolveOwnedWhatsAppRoute(this.db,{workspaceId:appointment.workspace_id,contactId:appointment.contact_id,conversationId:appointment.conversation_id} as Parameters<typeof resolveOwnedWhatsAppRoute>[1]);
-      if (route && route !== 'hold' && !appointment.reminder_text) return {...appointment,use_template:!route.windowExpiresAt || new Date(route.windowExpiresAt).getTime()<=Date.now()+60_000};
-      return appointment;
+      const lane = route && route !== 'hold' && route.owner === 'meta' ? { lane: { revision: route.revision, wabaId: route.scope.wabaId,
+        phoneNumberId: route.scope.phoneNumberId, notAfter: new Date(new Date(scheduled_at).getTime() + CALL_APPOINTMENT_GRACE_MINUTES * 60_000) } } : {};
+      if (route && route !== 'hold' && !appointment.reminder_text) return {...appointment,...lane,use_template:!route.windowExpiresAt || new Date(route.windowExpiresAt).getTime()<=Date.now()+60_000};
+      return {...appointment,...lane};
     }));
   }
 
@@ -203,5 +206,63 @@ export class PostgresCallAppointmentReminders implements CallAppointmentReminder
       WHERE pilot_quarantined_at IS NULL AND id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
         AND appointment_state = 'planned'
     `;
+  }
+
+  /**
+   * Hands the prepared reminder to the system lane and takes it off the cron's claim. One statement: the job exists only
+   * if this cron still holds the lease on this revision and the row moved to 'queued'. The job is idempotent on the
+   * reminder's delivery key, so a crash cannot produce a second job or a second message.
+   */
+  async enqueue(appointment: DueCallAppointment, job: AppointmentReminderLaneJob): Promise<boolean> {
+    const queued = await this.db<{ id: string }[]>`
+      WITH moved AS (
+        UPDATE retell_followup_requests SET appointment_state = 'queued', reminder_lease_until = NULL, updated_at = now()
+        WHERE pilot_quarantined_at IS NULL AND id = ${appointment.id}::uuid AND appointment_revision = ${appointment.revision}
+          AND appointment_state = 'planned' AND reminder_lease_until > now()
+        RETURNING id
+      )
+      SELECT moved.id FROM moved, LATERAL studyx_private.whatsapp_system_enqueue(${appointment.workspace_id}::uuid,${job.wabaId},${job.phoneNumberId},
+        ${appointment.contact_id}::uuid,'appointment_reminder',moved.id,${appointmentReminderKey(appointment.id, appointment.revision)},
+        ${jsonbParam(this.db, job.payload)},${jsonbParam(this.db, { owner: 'meta', revision: job.revision })},
+        ${job.composedAfter.toISOString()}::timestamptz,'none',NULL::timestamptz,${job.notAfter.toISOString()}::timestamptz)
+    `;
+    return queued.length === 1;
+  }
+
+  /** The lane handler's last look before sending: same revision still queued, not quarantined, no newer call, inside the pilot scope. */
+  async stillQueued(id: string, revision: number): Promise<boolean> {
+    await quarantinePilotEffectQueue(this.db, 'followup');
+    const rows = await this.db<{ id: string }[]>`
+      SELECT f.id FROM retell_followup_requests f
+      JOIN call_sessions origin ON origin.id = f.call_id AND origin.contact_id = f.contact_id AND origin.workspace_id = f.workspace_id
+      WHERE f.id = ${id}::uuid AND f.appointment_revision = ${revision} AND f.appointment_state = 'queued'
+        AND f.pilot_quarantined_at IS NULL AND origin.pilot_quarantined_at IS NULL
+        AND f.scheduled_at + make_interval(mins => ${CALL_APPOINTMENT_GRACE_MINUTES}) > now()
+        AND NOT EXISTS (SELECT 1 FROM call_sessions newer WHERE newer.workspace_id = f.workspace_id
+          AND newer.contact_id = f.contact_id AND newer.requested_at > origin.requested_at)
+        AND studyx_private.whatsapp_pilot_conversation_allowed(f.workspace_id,f.contact_id,origin.conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')
+    `;
+    return rows.length === 1;
+  }
+
+  /** The lane's final word for a queued reminder. Idempotent: only a 'queued' row of this revision moves. */
+  async settleQueued(id: string, revision: number, outcome: 'sent' | 'blocked' | 'cancelled' | 'expired', reason: string | null): Promise<void> {
+    if (outcome === 'sent') {
+      await this.db`
+        UPDATE retell_followup_requests f SET reminder_lease_until = NULL, updated_at = now(),
+          reminder_delivery_id = d.id, appointment_state = CASE WHEN d.id IS NULL THEN 'blocked' ELSE 'reminded' END,
+          appointment_reason = CASE WHEN d.id IS NULL THEN 'NOT_SENT' ELSE NULL END
+        FROM (SELECT (SELECT x.id FROM outbound_deliveries x WHERE x.contact_id = f2.contact_id AND x.channel = 'whatsapp'
+            AND x.idempotency_key = ${appointmentReminderKey(id, revision)} AND x.state IN ('submitted','delivered')
+            ORDER BY x.created_at DESC LIMIT 1) AS id FROM retell_followup_requests f2 WHERE f2.id = ${id}::uuid) d
+        WHERE f.pilot_quarantined_at IS NULL AND f.id = ${id}::uuid AND f.appointment_revision = ${revision} AND f.appointment_state = 'queued'
+      `;
+    } else {
+      await this.db`
+        UPDATE retell_followup_requests SET appointment_state = ${outcome}, appointment_reason = ${reason},
+          reminder_lease_until = NULL, updated_at = now()
+        WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND appointment_revision = ${revision} AND appointment_state = 'queued'
+      `;
+    }
   }
 }

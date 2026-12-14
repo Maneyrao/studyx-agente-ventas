@@ -8,13 +8,13 @@ import { sendSilenceOffers } from '@/features/conversation/application/silence-c
 import { evaluateVoiceConsent } from '@/features/calls/domain/call-consent';
 import { sql } from '@/lib/db/orchestrator';
 
+const daytime = () => new Date('2026-12-13T18:00:00Z'); // 15:00 in Buenos Aires
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
 afterAll(async () => { await db?.end(); await sql.end(); });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
-async function lead(count = 0, invitation?: string) {
-  const id = randomUUID();
+async function lead(count = 0, invitation?: string, id: string = randomUUID()) {
   const scope = { workspaceSlug: 'studyx', phoneId: 'account-' + id };
   const envelope: InboundEnvelope = { schema_version: 1, source: 'botpress', channel: 'whatsapp',
     integration_id: 'test-' + id, external_message_id: id, external_conversation_id: id,
@@ -44,22 +44,42 @@ async function lead(count = 0, invitation?: string) {
   const send = vi.fn(async () => Response.json({ message: { id: randomUUID(), direction: 'outgoing' } }));
   vi.stubGlobal('fetch', send);
   const compose = vi.fn(async () => 'Te gustaría que sigamos por llamada para resolver tus dudas?');
-  const execute = (connection = db!) => sendSilenceOffers(connection, scope, { compose,
+  const execute = (connection = db!) => sendSilenceOffers(connection, scope, { compose, now: daytime,
     sender: (address, check) => createManagedOutboundSender(connection, address, undefined, true, check) });
   return { cid, send, compose, execute, bubble, f, scope, envelope };
 }
 
 run('Invitation after silence', () => {
-  it('rewrites a near copy of the ignored invitation before sending one reminder', async () => {
-    const previous = 'Te gustaría que sigamos por llamada para resolver tus dudas?';
-    const { compose, execute, send, cid } = await lead(1, previous);
-    const fresh = 'Si te resulta más cómodo hablar que escribir, prefieres continuar por llamada?';
-    compose.mockResolvedValueOnce('¿Te gustaria que sigamos por llamada para resolver tus dudas juntos? 😊')
-      .mockResolvedValueOnce(fresh);
+  it('does not compose or send a second invitation after an unanswered multipart call offer', async () => {
+    const { compose, execute, send, cid, bubble } = await lead(1, 'Te sirve si te llamo?');
+    await bubble(930, 1);
+    expect((await execute()).sent).toBe(0);
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
+  });
+  it('applies quiet hours by the contact phone, not by a Botpress conversation id that looks like +1', async () => {
+    const { compose, execute, send } = await lead(0, undefined, '1' + randomUUID().slice(1));
     expect((await execute()).sent).toBe(1);
-    expect(compose).toHaveBeenNthCalledWith(2, expect.objectContaining({ previousInvitation: previous, rewrite: true }));
+    expect(compose).toHaveBeenCalled();
     expect(send).toHaveBeenCalledTimes(1);
-    expect((await db!`SELECT body FROM agent_a_silence_offers WHERE conversation_id=${cid}`)[0].body).toBe(fresh);
+  });
+  it('skips the offer for an Argentine contact at 03:23 local without composing or sending', async () => {
+    const { compose, scope, send, cid } = await lead();
+    const result = await sendSilenceOffers(db!, scope, { compose, now: () => new Date('2026-12-13T06:23:00Z'),
+      sender: (address, check) => createManagedOutboundSender(db!, address, undefined, true, check) });
+    expect(result).toEqual({ sent: 0, stopped: 0, deferred: 1 });
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(await db!`SELECT 1 FROM conversation_sales_context_states_v1 WHERE conversation_id=${cid} AND silence_offer_reservation IS NOT NULL`).toHaveLength(0);
+  });
+  it('keeps a Botpress-owned route on the direct path even with the lane flag on', async () => {
+    vi.stubEnv('STUDYX_LANE_SILENCE_OFFER', 'true');
+    const { execute, send, cid } = await lead();
+    const result = await execute();
+    expect(result).toEqual({ sent: 1, stopped: 0, deferred: 0 });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await db!`SELECT 1 FROM studyx_private.whatsapp_system_jobs WHERE ledger_id IN (SELECT decision_id FROM agent_a_silence_offers WHERE conversation_id=${cid})`).toHaveLength(0);
   });
   it('rewrites an unconfirmed action before sending the invitation', async () => {
     const { compose, execute, send } = await lead();
@@ -67,12 +87,6 @@ run('Invitation after silence', () => {
     expect((await execute()).sent).toBe(1);
     expect(compose).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledTimes(1);
-  });
-  it('does not send a repeated invitation after a failed rewrite', async () => {
-    const { compose, execute, send } = await lead(1, 'Te gustaría que sigamos por llamada para resolver tus dudas?');
-    expect((await execute()).deferred).toBe(1);
-    expect(compose).toHaveBeenCalledTimes(2);
-    expect(send).not.toHaveBeenCalled();
   });
   it('waits for the last bubble, leases once, records the second invitation and accepts a live reply', async () => {
     const { cid, send, execute, bubble, f } = await lead(1);
@@ -118,7 +132,7 @@ run('Invitation after silence', () => {
   });
   it('rechecks a refusal after the delivery is reserved, before the provider sees it', async () => {
     const { cid, scope, compose, send } = await lead();
-    const result = await sendSilenceOffers(db!, scope, { compose,
+    const result = await sendSilenceOffers(db!, scope, { compose, now: daytime,
       sender: (address, check) => createManagedOutboundSender(db!, address, undefined, true, async () => {
         await db!`UPDATE conversation_sales_context_states_v1 SET call_preference='declined'
           WHERE conversation_id=${cid}`;
@@ -147,6 +161,14 @@ run('Invitation after silence', () => {
     await execute();
     expect(compose).not.toHaveBeenCalled();
     expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
+  });
+  it('stays quiet while a chat follow-up is queued on the system lane, as when it is scheduled', async () => {
+    const { execute, cid, send, compose } = await lead();
+    await db!`INSERT INTO agent_a_chat_followups(workspace_id,contact_id,conversation_id,thread_id,state,scheduled_at,topic,accepted_at)
+      SELECT w.id,c.contact_id,c.id,c.channel_thread_id,'queued',now(),'seguimiento',now() FROM conversations c, workspaces w WHERE w.slug='studyx' AND c.id=${cid}::uuid`;
+    await execute();
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
   it('blocks chat preference, checkout and an exhausted budget', async () => {
     const { execute, cid, send, compose } = await lead(2);
