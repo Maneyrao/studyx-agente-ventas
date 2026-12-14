@@ -16,11 +16,11 @@ function normalize(text: string): string {
     .trim()
 }
 
+// Only the template's own declarative wording: a customer asking «esto es una
+// respuesta automática?» is a person and must get an answer.
 const SELF_DECLARED = [
   /\bthis is an? (?:automated|automatic) (?:message|reply|response)\b/u,
-  /\b(?:automated|automatic) (?:message|reply|response)\b/u,
-  /\bauto-?repl(?:y|ies)\b/u,
-  /\b(?:mensaje|respuesta) automatic[oa]\b/u,
+  /\b(?:este es un mensaje|esta es una respuesta) automatic[oa]\b/u,
 ]
 
 const THANKS = [
@@ -43,7 +43,8 @@ const BUSINESS_CUES = [
 export function isAutomaticReplyV1(text: string): boolean {
   const normalized = normalize(text)
   if (normalized.length === 0) return false
-  if (SELF_DECLARED.some((pattern) => pattern.test(normalized))) return true
+  // A self-declared template states it; a customer asking about it does not.
+  if (!normalized.includes('?') && SELF_DECLARED.some((pattern) => pattern.test(normalized))) return true
   return THANKS.some((pattern) => pattern.test(normalized))
     && BUSINESS_CUES.some((pattern) => pattern.test(normalized))
 }

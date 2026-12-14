@@ -10,7 +10,7 @@ describe('isAutomaticReplyV1', () => {
     'This is an automated message. Please do not reply.',
     'Gracias por contactarnos. En este momento no estamos disponibles, te responderemos a la brevedad.',
     'Gracias por escribirnos! ¿En qué podemos ayudarte?',
-    'Mensaje automático: nuestro horario es de 9 a 18.',
+    'Este es un mensaje automático: nuestro horario es de 9 a 18.',
   ])('detects the business auto-reply %j', (text) => {
     expect(isAutomaticReplyV1(text)).toBe(true);
   });
@@ -27,6 +27,9 @@ describe('isAutomaticReplyV1', () => {
     'Hola, en este momento no puedo hablar, te escribo luego',
     'How can we pay the course?',
     'Thanks for reaching out. I will respond tomorrow',
+    'esto es una respuesta automática?',
+    'Is this an automated message?',
+    'sos un bot? me mandaste un mensaje automático',
   ])('keeps the ordinary customer text %j', (text) => {
     expect(isAutomaticReplyV1(text)).toBe(false);
   });
