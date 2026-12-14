@@ -817,8 +817,8 @@ describe('Agent A Brain prompt', () => {
       .split('<mandatory_repair')[1]!
       .split('</mandatory_repair>')[0]!;
 
-    expect(repair).toContain('ask the customer to resend the full international number');
-    expect(repair).toContain('do not infer a country code');
+    expect(repair).toContain('ask the customer to resend the full number');
+    expect(repair).toContain('ask for the country code only if the number is from another country');
     expect(repair).toContain('mode:"collect"');
     expect(repair).not.toContain('write the complete number you understood');
   });

@@ -82,6 +82,9 @@ describe('Agent A canonical prompt v132 (Nov 30 and Dec 1 voice with current cal
     expect(authority).toContain('haz la pregunta directamente en `response.messages` y deja `response.call_offer` en null');
     expect(authority).toContain('«llámame ahora» como respuesta a esa pregunta, autoriza `request_call_now`');
     expect(authority).toContain('El teléfono es por defecto el número de WhatsApp desde el que escribe: nunca se lo pidas.');
+    expect(authority).toContain('entre nombre, apellido y correo (los tres que se piden)');
+    expect(authority).toContain('Un número en formato local se entiende con el país del número de WhatsApp desde el que escribe; si es de otro país, pídelo con el código de país.');
+    expect(authority).not.toContain('no asumas país');
   });
 
   it('keeps advice focused while preserving requested details and next steps', () => {
