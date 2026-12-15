@@ -1,4 +1,5 @@
 import type {DbClient} from '@/lib/db/types';
+import {REQUIRED_SCHEMA_FUNCTIONS,REQUIRED_SCHEMA_TABLES} from '../domain/required-schema';
 import {inspectWhatsAppDirectEnvironment,type WhatsAppCapabilityCheck} from '../domain/whatsapp-direct-readiness';
 async function bounded<T>(query:PromiseLike<T>&{cancel?:()=>unknown}):Promise<T>{
  let timer:ReturnType<typeof setTimeout>|undefined;
@@ -9,6 +10,8 @@ async function bounded<T>(query:PromiseLike<T>&{cancel?:()=>unknown}):Promise<T>
 export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Record<string,string|undefined>>=process.env) {
  const configuration=inspectWhatsAppDirectEnvironment(env),checks=[...configuration.checks];
  let owner:string|null=null,revision:number|null=null,stuckClaimedBatches:number|null=null;
+ let obligations:{kind:string;open_count:number;oldest_age_seconds:number|null}[]|null=null;
+ let missingSchema:string[]|null=null;
  let systemJobs:{pending:number;held:number;dead:number;oldest_pending_age_seconds:number|null}|null=null;
  const add=(name:string,ready:boolean,reason:string)=>checks.push({name,required:true,ready,configured:ready,reason:ready?null:reason} satisfies WhatsAppCapabilityCheck);
  try {
@@ -59,6 +62,22 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
   add('direct_schema',proof?.schema_ready===true,'DIRECT_MIGRATIONS_MISSING');
   add('direct_database_permissions',proof?.role_ready===true,'DIRECT_DATABASE_PERMISSIONS_MISSING');
   checks.push({name:'application_database_role',required:false,ready:proof?.application_role===true,configured:true,reason:proof?.application_role?null:'DATABASE_ROLE_NOT_APPLICATION'});
+  try{
+   const missing=await bounded(db<{name:string}[]>`SELECT s AS name FROM unnest(${[...REQUIRED_SCHEMA_FUNCTIONS]}::text[]) s WHERE to_regprocedure(s) IS NULL
+     UNION ALL SELECT t FROM unnest(${[...REQUIRED_SCHEMA_TABLES]}::text[]) t WHERE to_regclass(t) IS NULL`);
+   missingSchema=missing.map(row=>row.name);
+  }catch{missingSchema=null;}
+  add('schema_objects',missingSchema!==null&&missingSchema.length===0,missingSchema===null?'SCHEMA_OBJECTS_UNKNOWN':'SCHEMA_OBJECTS_MISSING');
+  try{
+   const [beat]=await bounded(db<{age_seconds:number|null}[]>`SELECT ceil(extract(epoch FROM clock_timestamp()-last_started_at))::int AS age_seconds
+     FROM studyx_private.cron_runs WHERE name='whatsapp-recovery'`);
+   add('cron_whatsapp_recovery',beat?.age_seconds!=null&&beat.age_seconds<=300,beat?'CRON_WHATSAPP_RECOVERY_STALE':'CRON_WHATSAPP_RECOVERY_NEVER_RAN');
+  }catch{add('cron_whatsapp_recovery',false,'CRON_HEARTBEAT_UNKNOWN');}
+  try{obligations=await bounded(db<{kind:string;open_count:number;oldest_age_seconds:number|null}[]>`SELECT * FROM studyx_private.ops_obligations()`);}
+  catch{obligations=null;}
+  const open=obligations?.filter(o=>o.open_count>0)??[];
+  checks.push({name:'ops_obligations',required:false,ready:obligations!==null&&open.length===0,configured:obligations!==null,
+   reason:obligations===null?'OPS_OBLIGATIONS_UNKNOWN':open.length>0?'OPS_OBLIGATIONS_OPEN':null});
   const scope=configuration.scope;
   if(scope){
    const [route]=await bounded(db<{owner:string;revision:number|string}[]>`SELECT owner,revision FROM studyx_private.whatsapp_routes
@@ -97,5 +116,5 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
    sj('system_jobs_dead',(systemJobs?.dead??0)>0,'SYSTEM_JOBS_DEAD');
   }else add('direct_route',false,'CHANNEL_SCOPE_MISMATCH');
  }catch{add('direct_database',false,'DIRECT_DATABASE_UNAVAILABLE');}
- return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stuck_claimed_batches:stuckClaimedBatches,system_jobs:systemJobs,stabilization_mode:configuration.stabilizationMode,stabilization_blocks:configuration.stabilizationBlocks};
+ return {ready:checks.filter(c=>c.required).every(c=>c.ready),checks,owner,revision,stuck_claimed_batches:stuckClaimedBatches,missing_schema_objects:missingSchema,obligations,degraded:(obligations?.some(o=>o.open_count>0)??false),system_jobs:systemJobs,stabilization_mode:configuration.stabilizationMode,stabilization_blocks:configuration.stabilizationBlocks};
 }

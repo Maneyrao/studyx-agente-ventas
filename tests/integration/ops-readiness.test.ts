@@ -1,0 +1,63 @@
+import { afterAll, describe, expect, it } from 'vitest';
+import { openIndependentLocalTestDatabases } from '../helpers/db';
+import { inspectWhatsAppDirectReadiness } from '@/features/observability/adapters/whatsapp-direct-readiness';
+import { recordCronHeartbeat } from '@/features/observability/application/cron-heartbeat';
+const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
+const clients = process.env.TEST_DATABASE_URL ? openIndependentLocalTestDatabases(1) : [];
+afterAll(async () => { await Promise.all(clients.map(db => db.end())); });
+
+run('readiness gate: schema objects, cron heartbeat and obligations (C-04, C-34)', () => {
+  it('reports objects, heartbeat age and obligation counts from the real schema', async () => {
+    const db = clients[0];
+    await db`DELETE FROM studyx_private.cron_runs WHERE name='whatsapp-recovery'`;
+    let report = await inspectWhatsAppDirectReadiness(db, {});
+    const check = (name: string) => report.checks.find(c => c.name === name);
+    expect(report.missing_schema_objects).toEqual([]);
+    expect(check('schema_objects')).toMatchObject({ required: true, ready: true });
+    expect(check('cron_whatsapp_recovery')).toMatchObject({ required: true, ready: false, reason: 'CRON_WHATSAPP_RECOVERY_NEVER_RAN' });
+    expect(report.ready).toBe(false);
+    expect(report.obligations?.map(o => o.kind)).toContain('turn_jobs_stale');
+
+    await recordCronHeartbeat('whatsapp-recovery', db);
+    report = await inspectWhatsAppDirectReadiness(db, {});
+    expect(check('cron_whatsapp_recovery')).toMatchObject({ ready: true, reason: null });
+
+    await db`UPDATE studyx_private.cron_runs SET last_started_at=now()-interval '6 minutes' WHERE name='whatsapp-recovery'`;
+    report = await inspectWhatsAppDirectReadiness(db, {});
+    expect(check('cron_whatsapp_recovery')).toMatchObject({ ready: false, reason: 'CRON_WHATSAPP_RECOVERY_STALE' });
+    await db`DELETE FROM studyx_private.cron_runs WHERE name='whatsapp-recovery'`;
+  });
+
+  it('reports a missing schema object by name and flips obligations to degraded', async () => {
+    const db = clients[0];
+    const rollback = new Error('rollback');
+    try {
+      await db.begin(async tx => {
+        await tx`DROP FUNCTION studyx_private.ops_obligations(integer)`;
+        const report = await inspectWhatsAppDirectReadiness(tx, {});
+        expect(report.missing_schema_objects).toEqual(['studyx_private.ops_obligations(integer)']);
+        expect(report.checks.find(c => c.name === 'schema_objects')).toMatchObject({ ready: false, reason: 'SCHEMA_OBJECTS_MISSING' });
+        expect(report.checks.find(c => c.name === 'ops_obligations')).toMatchObject({ required: false, reason: 'OPS_OBLIGATIONS_UNKNOWN' });
+        throw rollback;
+      });
+    } catch (e) { if (e !== rollback) throw e; }
+  });
+
+  it('counts a stuck payment checkout as an open obligation', async () => {
+    const db = clients[0];
+    const rollback = new Error('rollback');
+    try {
+      await db.begin(async tx => {
+        const [before] = await tx`SELECT open_count FROM studyx_private.ops_obligations() WHERE kind='payments_checkout_stuck'`;
+        const [ref] = await tx`SELECT w.id AS workspace_id,c.id AS contact_id,o.id AS offering_id FROM workspaces w,contacts c,offerings o LIMIT 1`;
+        await tx`ALTER TABLE payments DISABLE TRIGGER payments_set_updated_at`;
+        await tx`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,environment,checkout_mode,idempotency_key,provider_session_id,updated_at)
+          VALUES(${ref.workspace_id}::uuid,${ref.contact_id}::uuid,${ref.offering_id}::uuid,10,'USD','creating_checkout','stripe','test','payment',${'obligation:' + Math.random()},'cs_obligation_test',now()-interval '10 minutes')`;
+        const [after] = await tx`SELECT open_count,oldest_age_seconds FROM studyx_private.ops_obligations() WHERE kind='payments_checkout_stuck'`;
+        expect(after.open_count).toBe(before.open_count + 1);
+        expect(after.oldest_age_seconds).toBeGreaterThanOrEqual(600);
+        throw rollback;
+      });
+    } catch (e) { if (e !== rollback) throw e; }
+  });
+});
