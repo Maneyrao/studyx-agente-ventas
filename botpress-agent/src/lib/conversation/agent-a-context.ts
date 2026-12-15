@@ -760,6 +760,7 @@ export function buildAgentAContextV1(
       ...(mayRequestCallNow ? ['request_call_now'] : interpretAvailability ? ['request_call_now_requires_availability_evidence'] : []),
       ...(claimed.policy.may_respond && paymentOptions.length > 0 ? ['present_payment_options'] : []),
       ...(hasReadableCurrentInput && maySendPaymentLink ? ['send_payment_link'] : []),
+      ...(hasReadableCurrentInput && maySendPaymentLink && claimed.zelle_payment_enabled === true ? ['send_zelle_instructions'] : []),
       // Only a current backend permission can reopen an unpaid checkout; it remains a capability, not an order.
       ...(bonusCapability?.may_offer_bonus && !isBonusCheckoutStateV1({ stage: effectiveStage,
         awaiting_reply: effectiveAwaitingReply,
@@ -957,6 +958,7 @@ export function buildAgentAContextV1(
       may_present_payment_options: !claimed.support_hold && claimed.policy.may_respond
         && (claimed.business_context?.workspace.payment_options.length ?? 0) > 0,
       may_send_payment_link: hasReadableCurrentInput && maySendPaymentLink,
+      may_send_zelle_instructions: hasReadableCurrentInput && maySendPaymentLink && claimed.zelle_payment_enabled === true,
       ...(!startsFreshInterestCycle && claimed.course_bonus_capability
         ? { course_bonus: claimed.course_bonus_capability.sales_flow === undefined
           ? claimed.course_bonus_capability

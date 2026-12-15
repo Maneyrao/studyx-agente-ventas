@@ -37,6 +37,7 @@ export function zelleConfirmBaseUrl(env: Env = process.env): string | null {
  */
 export function isZelleEnabled(env: Env = process.env): boolean {
   return env.STUDYX_ZELLE_ENABLED === 'true'
+    && (env.PAYMENT_LINK_ENVIRONMENT === 'test' || env.PAYMENT_LINK_ENVIRONMENT === 'live')
     && present(env.ZELLE_CONFIRM_SECRET)
     && zelleEmailChannelConfigured(env)
     && zelleConfirmBaseUrl(env) !== null;
@@ -52,6 +53,7 @@ export function zelleInstructionsText(): string {
 }
 
 /** Zelle has no URL to read the environment from: it follows PAYMENT_LINK_ENVIRONMENT. */
-export function zelleEnvironment(env: Env = process.env): 'test' | 'live' {
-  return env.PAYMENT_LINK_ENVIRONMENT === 'live' ? 'live' : 'test';
+export function zelleEnvironment(env: Env = process.env): 'test' | 'live' | null {
+  return env.PAYMENT_LINK_ENVIRONMENT === 'live' || env.PAYMENT_LINK_ENVIRONMENT === 'test'
+    ? env.PAYMENT_LINK_ENVIRONMENT : null;
 }

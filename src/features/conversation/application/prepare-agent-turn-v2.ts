@@ -1,3 +1,4 @@
+import { isZelleEnabled } from '@/features/payments/domain/zelle';
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
 import { isShortAcknowledgementAffirmative, matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
 import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
@@ -61,7 +62,7 @@ export class AgentTurnV2RejectedError extends Error {
 }
 
 export interface AgentActionRejectionV1 {
-  readonly action: 'request_call_now' | 'send_payment_link' | 'send_test_payment_link'
+  readonly action: 'request_call_now' | 'send_zelle_instructions' | 'send_payment_link' | 'send_test_payment_link'
     | 'schedule_price_objection_checkin' | 'request_promotion_review' | 'offer_course_bonus' | 'accept_promotion'
     | 'send_course_program';
   readonly status: 'needs_input' | 'rejected';
@@ -163,6 +164,9 @@ function decisionFromAuthorizedTurn(input: {
         ...(input.selected_offering_code ? { course_of_interest: input.selected_offering_code } : {}),
         ...(input.proposal.call_destination ? { call_destination: input.proposal.call_destination } : {}),
       }
+    : action.type === 'send_zelle_instructions'
+      ? { type: 'send_zelle_instructions', offering_sku: action.offering_code, plan_code: 'one_time',
+          channel_selection: action.channel_selection, ...(action.promotion_code ? { promotion_code: action.promotion_code } : {}) }
     : action.type === 'send_payment_link'
       ? {
           type: 'send_payment_link', offering_sku: action.offering_code, plan_code: action.payment_plan,
@@ -424,6 +428,7 @@ export async function prepareAgentTurnV2(input: {
     contact_intake: paymentGateIntakeV1(contactIntake, callIntakeReadiness.payment_requirements),
     ...(paymentVerification?.status === 'paid' && paymentVerification.paid_at !== null
       ? { paid_purchase: paymentVerification } : {}),
+    zelle_enabled: isZelleEnabled(),
     payment_verified: paymentVerification?.status === 'paid'
       && paymentVerification.paid_at !== null
       && paymentVerification.offering_code === state.selected_offering_code
@@ -526,7 +531,7 @@ export async function prepareAgentTurnV2(input: {
       const rejectedAction = effectiveProposal.proposed_action.type;
       const requiredFields = rejectedAction === 'request_call_now'
         ? callIntakeReadiness.requirements.map(({ field }) => field)
-        : rejectedAction === 'send_payment_link' || rejectedAction === 'send_test_payment_link'
+        : rejectedAction === 'send_zelle_instructions' || rejectedAction === 'send_payment_link' || rejectedAction === 'send_test_payment_link'
           ? (['nombre', 'apellido', 'correo', 'telefono'] as const)
           : [];
       actionRejection = actionRejectionV1({
@@ -662,7 +667,7 @@ export async function prepareAgentTurnV2(input: {
     ...(authority.before_call_invitation ? { before_call_invitation: authority.before_call_invitation } : {}),
     transition,
     authorized_offering_code: authority.transition.selected_offering_code,
-    authorized_payment_plan: authority.action.type === 'send_payment_link'
+    authorized_payment_plan: (authority.action.type === 'send_payment_link' || authority.action.type === 'send_zelle_instructions')
       ? authority.action.payment_plan
       : [effectiveProposal.move.move, ...effectiveProposal.move.secondary_moves].includes('select_payment_plan')
         ? authority.transition.selected_payment_plan

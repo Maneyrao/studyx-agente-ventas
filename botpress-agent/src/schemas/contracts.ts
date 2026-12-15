@@ -213,6 +213,10 @@ export const DecisionBusinessActionSchema = z.discriminatedUnion('type', [
   }).strict(),
   RequestCallNowActionSchema,
   SendPaymentLinkActionSchema,
+  SendPaymentLinkActionSchema.extend({ type: z.literal('send_zelle_instructions'), plan_code: z.literal('one_time'),
+    offering_sku: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
+    channel_selection: z.object({ source_message_id: z.string().uuid(), source_quote: z.string().trim().min(1).max(2048) }).strict(),
+  }).strict(),
   SchedulePriceObjectionCheckinActionSchema,
   RequestPromotionReviewActionSchema,
   AcceptPromotionActionObjectSchema,
@@ -676,6 +680,7 @@ export const ClaimedTurnSchema = z.object({
     correo: z.string().nullable(),
     telefono: z.string().nullable(),
   }).strict().optional(),
+  zelle_payment_enabled: z.boolean().optional(),
   call_intake_readiness: z.object({
     status: z.enum(['ready', 'needs_input', 'unknown']),
     requirements: z.array(z.object({

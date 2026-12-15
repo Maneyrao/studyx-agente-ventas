@@ -1,3 +1,4 @@
+import { selectsZelleV1 } from '@/features/payments/domain/zelle-selection';
 import { validateBonusMotiveV1 } from '@/shared/conversation/bonus-motive';
 import { draftDeclinesPurchaseV1, isBonusCheckoutV1, isCheckoutV1 } from '@/shared/conversation/deterministic-sales-rules';
 import { copyNamesCourseV1, inspectCourseBonusClaimsV1 } from '@/shared/conversation/course-bonus-claim';
@@ -141,6 +142,8 @@ function stateFactId(value: string): value is StateFactIdV1 {
  */
 export function authorizeAgentTurnV2(input: {
   readonly proposal: AgentATurnProposalV1;
+  readonly zelle_enabled?: boolean;
+  readonly zelle_authorization_internal?: true;
   readonly state: ConversationStateV1;
   readonly offerings: readonly PlannerlessOfferingV2[];
   readonly facts: readonly CanonicalFactV1[];
@@ -177,6 +180,25 @@ export function authorizeAgentTurnV2(input: {
     readonly intake_ready?: boolean;
   };
 }): AgentTurnAuthorityResultV2 {
+  // Reuse the exact checkout/bonus/intake authority, then preserve the chosen
+  // payment rail. A rejected Zelle proposal never enters Stripe auto-mapping.
+  if (input.proposal.proposed_action.type === 'send_zelle_instructions') {
+    const requested = input.proposal.proposed_action;
+    if (!input.zelle_enabled || !selectsZelleV1(requested.channel_selection.source_quote)) {
+      return { ok: false, reasons: ['ACTION_NOT_AUTHORIZED'], rejection_subjects: ['zelle_unavailable_or_selection_missing'] };
+    }
+    const authorized = authorizeAgentTurnV2({ ...input, zelle_authorization_internal: true,
+      proposal: { ...input.proposal, proposed_action: { type: 'send_payment_link',
+        offering_code: requested.offering_code, payment_plan: 'one_time',
+        ...(requested.promotion_code ? { promotion_code: requested.promotion_code } : {}) } } });
+    if (!authorized.ok || authorized.action.type !== 'send_payment_link') return authorized;
+    return { ...authorized, action: { ...authorized.action, type: 'send_zelle_instructions',
+      payment_plan: 'one_time', channel_selection: requested.channel_selection } };
+  }
+  if (!input.zelle_authorization_internal && input.proposal.proposed_action.type === 'send_payment_link'
+    && (input.current_customer_messages ?? []).some(selectsZelleV1)) {
+    return { ok: false, reasons: ['ACTION_NOT_AUTHORIZED'], rejection_subjects: ['zelle_selected'] };
+  }
   const { proposal, state } = input;
   const moves = allMoves(proposal);
   const requestedOffering = resolveAgentTurnOfferingReferenceV2(proposal.move.course_reference, input.offerings);
@@ -716,6 +738,7 @@ export function authorizeAgentTurnV2(input: {
     proposal.proposed_action.type === 'none'
     && input.support_hold_active !== true
     && paymentLinkRequested
+    && !(input.current_customer_messages ?? []).some(selectsZelleV1)
     && selectedOffering !== null
     && selectedPlan !== null
     && !proposal.move.vetoes.includes('payment_link')

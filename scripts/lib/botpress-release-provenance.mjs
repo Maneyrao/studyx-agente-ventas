@@ -9,7 +9,7 @@ import ts from 'typescript';
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
 export const BOT_RELEASE_BASE_SHA = '948914e5f3c35a9d461cee519089bdc6ba799fd4';
-export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v228';
+export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v229';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v135';
 
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';

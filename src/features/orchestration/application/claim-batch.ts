@@ -1,4 +1,6 @@
 import type { SupportIssueKindV1 } from '@/shared/conversation/support-hold'
+import { isZelleEnabled } from '@/features/payments/domain/zelle';
+
 import type { ChatFollowupCapability } from '@/shared/conversation/chat-followup';
 import { resolveCatalogFromSnapshot, latestAgentTurnMessages, deriveCourseSelection, activeSessionRecentTurns,
   currentFactualCourseReferencesV1, deriveCourseFamilyOfferingsV1 } from '../domain/course-focus';
@@ -242,6 +244,7 @@ export interface ClaimedTurn {
   readonly turn_id: string;
   readonly policy: TurnPolicy;
   /** Qué falta del intake de cuatro campos. */
+  readonly zelle_payment_enabled?: boolean;
   readonly contact_intake_missing: readonly ContactIntakeFieldV1[];
   /** Valores canónicos necesarios para que el agente confirme los datos sin
    * reconstruirlos desde texto viejo ni volver a pedirlos. */
@@ -1312,6 +1315,7 @@ export async function claimBatch(
     },
     turn_id: facts.representative_turn_id,
     policy,
+    zelle_payment_enabled: !supportHold && isZelleEnabled(),
     contact_intake_missing: contactIntakeMissing,
     contact_intake: contactIntake,
     call_intake_readiness: {
