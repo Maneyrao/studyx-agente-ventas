@@ -1,0 +1,54 @@
+import type postgres from 'postgres';
+import { logger } from '@/lib/observability/structured-log';
+
+/** Only recent sales are swept; older ones need a human, not a retry loop. */
+const WINDOW_HOURS = 48;
+const DEFAULT_LIMIT = 20;
+
+export interface PaymentProjectionSweepResult {
+  candidates: number;
+  projected: number;
+  skipped: number;
+}
+
+export interface PaymentProjectionSweepDeps {
+  db: postgres.Sql;
+  /** upsertVerifiedPaymentProjection; injected so the sweep stays testable without Sheets config. */
+  project: (input: { paymentId: string; traceId: string }) => Promise<'created_or_updated' | 'skipped'>;
+  limit?: number;
+  hasBudget?: () => boolean;
+}
+
+/**
+ * C-22: the webhook projects a verified sale to the operator sheet only inside `after()`. If that
+ * work dies, nothing else retries it. This sweep finds recent `paid` payments whose lead row is
+ * missing or not yet marked `pago = 'Sí'` and runs the same idempotent upsert. Payments that need
+ * reconciliation (superseded intents) are excluded, exactly as the webhook excludes them
+ * (`verifiedPaymentId` is withheld when `reconciliation_required`).
+ */
+export async function sweepPaymentProjections(deps: PaymentProjectionSweepDeps): Promise<PaymentProjectionSweepResult> {
+  const rows = await deps.db<Array<{ id: string }>>`
+    SELECT p.id
+    FROM payments p
+    LEFT JOIN sheet_projection_rows r
+      ON r.projection_key = 'lead:' || p.workspace_id::text || ':' || p.contact_id::text
+    WHERE p.status = 'paid'
+      AND p.paid_at > now() - make_interval(hours => ${WINDOW_HOURS})
+      AND p.pilot_quarantined_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id = p.id)
+      AND NOT EXISTS (SELECT 1 FROM payment_reconciliation_cases c WHERE c.payment_id = p.id)
+      AND (r.id IS NULL OR (r.pilot_quarantined_at IS NULL AND COALESCE(r.payload->>'pago', '') <> 'Sí'))
+    ORDER BY p.paid_at
+    LIMIT ${deps.limit ?? DEFAULT_LIMIT}
+  `;
+  const result: PaymentProjectionSweepResult = { candidates: rows.length, projected: 0, skipped: 0 };
+  for (const row of rows) {
+    if (deps.hasBudget && !deps.hasBudget()) break;
+    const outcome = await deps.project({ paymentId: row.id, traceId: crypto.randomUUID() });
+    if (outcome === 'created_or_updated') result.projected += 1; else result.skipped += 1;
+  }
+  if (result.candidates > 0) {
+    logger.warn({ event: 'payments.projection_sweep.recovered', ...result });
+  }
+  return result;
+}

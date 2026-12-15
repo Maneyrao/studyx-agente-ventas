@@ -20,6 +20,20 @@ describe('call-appointments background jobs', () => {
     expect(sandboxReconciler).toHaveBeenCalledOnce();
   });
 
+  it('runs the payment projection sweep on the 5-minute tick and isolates its failure (C-22)', async () => {
+    const error = vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    const swept = { candidates: 1, projected: 1, skipped: 0 };
+    const paymentProjectionSweep = vi.fn(async () => swept);
+    const base = { enrollment: async () => result, sandboxReconciler: async () => null, postSaleDispatch: async () => null };
+    expect(await runBackgroundJobs({ now: onTheFive, ...base, paymentProjectionSweep })).toMatchObject({ payment_projection_sweep: swept });
+    await runBackgroundJobs({ now: offTheFive, ...base, paymentProjectionSweep });
+    expect(paymentProjectionSweep).toHaveBeenCalledOnce();
+    const failing = vi.fn(async () => { throw new Error('DB_DOWN'); });
+    await expect(runBackgroundJobs({ now: onTheFive, ...base, paymentProjectionSweep: failing })).resolves.toBeDefined();
+    expect(error).toHaveBeenCalledWith(expect.objectContaining({ event: 'cron.call_appointments.payment_projection_sweep_failed' }));
+    error.mockRestore();
+  });
+
   it('dispatches pending post-sale notifications on the 5-minute tick after enrollment', async () => {
     const order: string[] = [];
     const enrollment = vi.fn(async () => { order.push('enrollment'); return result; });
