@@ -8,6 +8,7 @@ import {
   zelleEmailChannelConfigured,
   zelleTelegramChannelConfigured,
   zelleConfirmBaseUrl,
+  zelleEnvironment,
 } from '../domain/zelle';
 import { sendZelleEmail, sendZelleTelegram } from '../adapters/zelle-notify-channels';
 
@@ -30,13 +31,24 @@ export function hashZelleToken(token: string): string {
  * the operator: payments.status is never touched. Idempotent: only the first
  * report of an awaiting claim moves it, so repeated reports change nothing.
  */
-export async function markZelleReportedForContact(db: DbClient, contactId: string): Promise<string[]> {
+export async function markZelleReportedForContact(db: DbClient, contactId: string, evidence?: { conversationId: string; sourceMessageId: string }): Promise<string[]> {
+  if (!evidence) return [];
   const rows = await db<Array<{ payment_id: string }>>`
     UPDATE zelle_payment_claims c
     SET status = 'customer_reported', reported_at = COALESCE(c.reported_at, now()), updated_at = now(),
-        audit = c.audit || jsonb_build_array(jsonb_build_object('at', now(), 'event', 'customer_reported'))
-    FROM payments p
-    WHERE p.id = c.payment_id AND p.contact_id = ${contactId}::uuid AND p.provider = 'zelle'
+        audit = c.audit || jsonb_build_array(jsonb_build_object('at', now(), 'event', 'customer_reported',
+          'source_message_id', source.id, 'provider_message_id', source.metadata->>'provider_message_id',
+          'receipt_media_id', COALESCE(source.metadata->>'provider_media_id', source.metadata#>>'{media_reference,id}')))
+    FROM payments p, messages source, offerings offering, conversation_sales_context_states_v1 state
+    WHERE source.id=${evidence.sourceMessageId}::uuid AND source.contact_id=${contactId}::uuid
+      AND source.conversation_id=${evidence.conversationId}::uuid AND source.direction='inbound'
+      AND state.workspace_id=p.workspace_id AND state.contact_id=p.contact_id
+      AND state.conversation_id=source.conversation_id AND offering.id=p.offering_id
+      AND offering.workspace_id=p.workspace_id AND offering.code=state.selected_offering_code
+      AND sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
+        IS NOT DISTINCT FROM sale_family_root_v1(p.workspace_id,p.contact_id,source.conversation_id)
+      AND p.id = c.payment_id AND p.contact_id = ${contactId}::uuid AND p.provider = 'zelle'
+      AND p.environment = ${zelleEnvironment()}
       AND p.status IN ('reserved', 'creating_checkout', 'pending')
       AND c.status = 'awaiting_transfer'
       AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id = p.id)

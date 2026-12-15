@@ -1,3 +1,8 @@
+import { withDeliveredReconfirmationV1 } from '../helpers/contact-profile-reconfirmation';
+import { applyContactProfileUpdatesV1, loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { processInboundMessage, type InboundEnvelope } from '@/lib/services/ingestion.service';
+import { withSerializableTransactionOn } from '@/lib/db/transaction';
+import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -24,6 +29,8 @@ const ENV = {
 beforeEach(async () => {
   // The cron picks every pending claim of the (disposable) database: start each test clean.
   await db?.unsafe(`UPDATE zelle_payment_claims SET notified_at = now() WHERE notified_at IS NULL`);
+  for (const [key, value] of Object.entries(ENV)) vi.stubEnv(key, value);
+  vi.stubEnv('PAYMENT_LINK_ENVIRONMENT', 'test');
   vi.stubEnv('COURSE_BONUS_FLOW_MODE', 'direct');
   vi.stubEnv('COURSE_BONUS_MAX_COURSES', '3');
   vi.stubEnv('CENTRAL_CARGA_BONUS_ENABLED', 'true');
@@ -43,7 +50,7 @@ const tokenFrom = (calls: Array<{ body: string }>) => /\/api\/zelle\/confirm\?t=
 
 async function fixture(options: { gifts?: number; email?: boolean } = {}) {
   const gifts = options.gifts ?? 0;
-  const [w] = await db!`INSERT INTO workspaces(slug,display_name) VALUES (${randomUUID()},'Zelle') RETURNING id`;
+  const [w] = await db!`INSERT INTO workspaces(slug,display_name) VALUES (${randomUUID()},'Zelle') RETURNING id,slug`;
   const [c] = await db!`INSERT INTO contacts(phone,email,name,channel_origin,status) VALUES
     (${'+' + String(Math.floor(100000000000 + Math.random() * 800000000000))},${options.email === false ? null : 'alumno@example.com'},'Alumno Prueba','whatsapp','prospecto') RETURNING id,phone`;
   await db!`INSERT INTO workspace_contacts(workspace_id,contact_id,source_channel) VALUES (${w.id},${c.id},'whatsapp')`;
@@ -51,6 +58,8 @@ async function fixture(options: { gifts?: number; email?: boolean } = {}) {
   const courses = await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
     SELECT ${w.id},(ARRAY['introduccion_ecommerce','fotografia_celulares_tiendas_online','publicidad_redes_sociales','instagram_emprendedores','ingles_1'])[n+1],
       'Curso ' || n,'course','active','Curso de prueba','fixed',360,'USD','annual' FROM generate_series(0,4) n RETURNING id,code`;
+  vi.stubEnv('BUSINESS_WORKSPACE_SLUG', w.slug as string);
+  if (options.email !== false) await seedWrittenCallIntakeV1({ phone: c.phone as string, nombre: 'Alumno', apellido: 'Prueba', correo: 'alumno@example.com' }, db!);
   const identity = { workspace_id: w.id as string, contact_id: c.id as string, conversation_id: v.id as string,
     paid_offering_code: courses[0].code as string };
   await db!`INSERT INTO conversation_sales_context_states_v1(workspace_id,contact_id,conversation_id,selected_offering_code,selected_payment_plan)
@@ -106,6 +115,70 @@ const confirmInput = (token: string, extra: Record<string, unknown> = {}) => ({
   confirmer: 'Gabriel', expected_secret: SECRET, ...extra });
 
 run('Zelle: pago único validado a mano', () => {
+  it('revalidates disabled capability, written email proof and environment on reuse', async () => {
+    const f = await fixture();
+    const input = await f.zelleInput();
+    vi.stubEnv('STUDYX_ZELLE_ENABLED','false');
+    await expect(reserveZellePayment(db!,input)).rejects.toMatchObject({code:'ZELLE_UNAVAILABLE'});
+    vi.stubEnv('STUDYX_ZELLE_ENABLED','true');
+    const reserved = await reserveZellePayment(db!,input);
+    vi.stubEnv('PAYMENT_LINK_ENVIRONMENT','live');
+    await expect(reserveZellePayment(db!,await f.zelleInput())).rejects.toMatchObject({code:'ZELLE_ENVIRONMENT_MISMATCH'});
+    vi.stubEnv('PAYMENT_LINK_ENVIRONMENT','test');
+    const [proof] = await db!`SELECT contact_profile_v1 FROM contacts WHERE id=${f.identity.contact_id}::uuid`;
+    const profile = proof.contact_profile_v1;
+    await db!`UPDATE messages SET metadata=metadata-'provider_message_id' WHERE id=${profile.fields.correo.source_message_id}::uuid`;
+    await expect(reserveZellePayment(db!,await f.zelleInput())).rejects.toMatchObject({code:'ZELLE_PAYMENT_CONTACT_REQUIRED'});
+    expect((await paymentRow(reserved.payment_id)).status).toBe('reserved');
+  });
+
+  it('creates the replacement claim after a written, reconfirmed registration-email correction', async () => {
+    const f = await fixture();
+    const old = await reserveZellePayment(db!,await f.zelleInput());
+    const profile = (await loadContactProfileV1(f.identity.contact_id,db!))!;
+    const [source] = await db!<Array<{payload:InboundEnvelope}>>`SELECT e.payload FROM messages m JOIN channel_events e ON e.id=m.source_event_id
+      WHERE m.id=${profile.fields.correo.source_message_id}::uuid`;
+    const email = 'corrected@example.test';
+    const incoming = await processInboundMessage({...source.payload,identity_owner:'agent_a_v1',external_message_id:randomUUID(),provider_message_id:randomUUID(),trace_id:randomUUID(),
+      message:{...source.payload.message,text:email,occurred_at:new Date().toISOString()}});
+    const token = randomUUID();
+    await db!`UPDATE inbound_batches SET state='claimed',claim_token=${token}::uuid,claimed_by='email-revision',claimed_at=now(),lease_until=now()+interval '5 minutes'
+      WHERE id=${incoming.batch.id}::uuid`;
+    const request = {turn_id:incoming.turn_id,batch_id:incoming.batch.id,claim_token:token,expected_version:profile.version,
+      updates:[{field:'correo' as const,value:email,operation:'correct' as const,source_message_id:incoming.turn_id,source_quote:email}]};
+    expect((await withSerializableTransactionOn(db!,tx=>applyContactProfileUpdatesV1(tx,request))).rejections)
+      .toEqual([{field:'correo',code:'RECONFIRMATION_REQUIRED'}]);
+    const confirmed = await withDeliveredReconfirmationV1(db!,request);
+    expect((await withSerializableTransactionOn(db!,tx=>applyContactProfileUpdatesV1(tx,confirmed))).accepted_fields).toEqual(['correo']);
+    const revised = await reserveZellePayment(db!,await f.zelleInput());
+    expect(revised.payment_id).not.toBe(old.payment_id);
+    expect((await db!`SELECT status FROM zelle_payment_claims WHERE payment_id=${revised.payment_id}::uuid`)[0].status).toBe('awaiting_transfer');
+    expect(await markZelleReportedForContact(db!,f.identity.contact_id,{conversationId:f.identity.conversation_id,sourceMessageId:await f.inbound('Ya envié por Zelle')}))
+      .toEqual([revised.payment_id]);
+    expect(await notifyZelleClaim(db!,revised.payment_id,{env:ENV,fetchImpl:fakeFetch().impl})).toBe('sent');
+    expect((await db!`SELECT status FROM zelle_payment_claims WHERE payment_id=${old.payment_id}::uuid`)[0].status).toBe('awaiting_transfer');
+  });
+
+  it('does not reuse a payment placed in pilot quarantine', async () => {
+    const f = await fixture();
+    const reserved = await reserveZellePayment(db!,await f.zelleInput());
+    await db!`UPDATE payments SET pilot_quarantined_at=now(),pilot_quarantine_reason='LOCAL_FIXTURE' WHERE id=${reserved.payment_id}::uuid`;
+    await expect(reserveZellePayment(db!,await f.zelleInput())).rejects.toMatchObject({code:'ZELLE_PILOT_SCOPE_DENIED'});
+  });
+
+  it('does not mark another conversation or an unreferenced contact report as transferred', async () => {
+    const f = await fixture();
+    const reserved = await reserveZellePayment(db!,await f.zelleInput());
+    expect(await markZelleReportedForContact(db!,f.identity.contact_id)).toEqual([]);
+    vi.stubEnv('PAYMENT_LINK_ENVIRONMENT','live');
+    expect(await markZelleReportedForContact(db!,f.identity.contact_id,{conversationId:f.identity.conversation_id,sourceMessageId:await f.inbound('Ya envié por Zelle')})).toEqual([]);
+    vi.stubEnv('PAYMENT_LINK_ENVIRONMENT','test');
+    const foreign = await fixture();
+    expect(await markZelleReportedForContact(db!,f.identity.contact_id,{conversationId:foreign.identity.conversation_id,
+      sourceMessageId:await foreign.inbound('Ya envié por Zelle')})).toEqual([]);
+    expect((await db!`SELECT status FROM zelle_payment_claims WHERE payment_id=${reserved.payment_id}::uuid`)[0].status).toBe('awaiting_transfer');
+  });
+
   it('circuito completo: instrucciones, aviso x3 con una sola notificación, GET no muta, POST sin secreto falla, POST ok paga con bonificados', async () => {
     const f = await fixture({ gifts: 1 });
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
@@ -119,9 +192,9 @@ run('Zelle: pago único validado a mano', () => {
 
     // "ya lo mandé" three times: one claim transition, one notification, status untouched.
     const net = fakeFetch();
-    expect(await markZelleReportedForContact(db!, f.identity.contact_id)).toEqual([reserved.payment_id]);
-    expect(await markZelleReportedForContact(db!, f.identity.contact_id)).toEqual([]);
-    expect(await markZelleReportedForContact(db!, f.identity.contact_id)).toEqual([]);
+    expect(await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') })).toEqual([reserved.payment_id]);
+    expect(await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') })).toEqual([]);
+    expect(await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') })).toEqual([]);
     for (let i = 0; i < 3; i += 1) await runPendingZelleNotifications(db!, { env: ENV, fetchImpl: net.impl });
     expect(net.calls.filter(call => call.url.startsWith('https://api.resend.com'))).toHaveLength(1);
     expect(net.calls[0]!.body).not.toContain('alumno@example.com');
@@ -166,7 +239,7 @@ run('Zelle: pago único validado a mano', () => {
   it('el comprobante del cliente nunca habilita el alta', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     expect((await paymentRow(reserved.payment_id)).status).toBe('reserved');
     expect(await jobs(reserved.payment_id)).toBe(0);
     const verification = await loadLatestPaymentVerificationV1({ workspace_slug: (await db!`SELECT slug FROM workspaces WHERE id=${f.identity.workspace_id}::uuid`)[0]!.slug,
@@ -177,7 +250,7 @@ run('Zelle: pago único validado a mano', () => {
   it('rechazo: el pago queda failed y Emma lo ve por payment_verification; el token no se reusa', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     await runPendingZelleNotifications(db!, { env: ENV, fetchImpl: net.impl });
     const token = tokenFrom(net.calls);
@@ -198,7 +271,7 @@ run('Zelle: pago único validado a mano', () => {
   it('token vencido, bloqueo por secretos incorrectos y referencia bancaria repetida', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     await runPendingZelleNotifications(db!, { env: ENV, fetchImpl: net.impl });
     const token = tokenFrom(net.calls);
@@ -221,7 +294,7 @@ run('Zelle: pago único validado a mano', () => {
     const pays = [] as Array<{ id: string; token: string }>;
     for (const f of [a, b]) {
       const r = await reserveZellePayment(db!, await f.zelleInput());
-      await markZelleReportedForContact(db!, f.identity.contact_id);
+      await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
       const net = fakeFetch();
       await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl });
       pays.push({ id: r.payment_id, token: tokenFrom(net.calls) });
@@ -236,7 +309,7 @@ run('Zelle: pago único validado a mano', () => {
     for (let index = 0; index < 2; index++) {
       const f = await fixture();
       const r = await reserveZellePayment(db!, await f.zelleInput());
-      await markZelleReportedForContact(db!, f.identity.contact_id);
+      await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
       const net = fakeFetch();
       await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl });
       pays.push({ id: r.payment_id, token: tokenFrom(net.calls) });
@@ -254,7 +327,7 @@ run('Zelle: pago único validado a mano', () => {
   it('confirmar y rechazar concurrentemente consumen el token y resuelven el pago una sola vez', async () => {
     const f = await fixture();
     const r = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl });
     const token = tokenFrom(net.calls);
@@ -272,7 +345,7 @@ run('Zelle: pago único validado a mano', () => {
   it('fallo de envío: queda pendiente con reintento y no duplica', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const bad = fakeFetch(500);
     expect(await notifyZelleClaim(db!, reserved.payment_id, { env: ENV, fetchImpl: bad.impl })).toBe('failed');
     const [pending] = await db!`SELECT notified_at,notify_attempts,last_notify_error FROM zelle_payment_claims WHERE payment_id=${reserved.payment_id}::uuid`;
@@ -290,7 +363,7 @@ run('Zelle: pago único validado a mano', () => {
   it('reintenta exactamente el mismo correo, destinatario y token aunque cambien contacto o configuración', async () => {
     const f = await fixture();
     const r = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const first = fakeFetch(500);
     await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: first.impl });
     await db!`UPDATE contacts SET name='Nombre corregido' WHERE id=${f.identity.contact_id}::uuid`;
@@ -308,7 +381,7 @@ run('Zelle: pago único validado a mano', () => {
   it('un envío incierto no se reintenta fuera de la ventana de idempotencia del proveedor', async () => {
     const f = await fixture();
     const r = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: fakeFetch(500).impl });
     await db!`UPDATE zelle_payment_claims SET notify_lease_until=NULL,
       first_notify_attempt_at=now()-interval '23 hours' WHERE payment_id=${r.payment_id}::uuid`;
@@ -321,7 +394,7 @@ run('Zelle: pago único validado a mano', () => {
   it('una copia Telegram interrumpida queda incierta y nunca se interpreta como enviada', async () => {
     const f = await fixture();
     const r = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     await db!`UPDATE zelle_payment_claims SET telegram_state='submitting',telegram_started_at=now()-interval '3 minutes'
       WHERE payment_id=${r.payment_id}::uuid`;
     const net = fakeFetch();
@@ -334,7 +407,7 @@ run('Zelle: pago único validado a mano', () => {
   it('un fallo después del evento paid revierte evento, alta, referencia y consumo del token', async () => {
     const f = await fixture();
     const r = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl });
     const initialEvents = await db!`SELECT id FROM payment_events WHERE payment_id=${r.payment_id}::uuid ORDER BY id`;
@@ -361,7 +434,7 @@ run('Zelle: pago único validado a mano', () => {
   it('Telegram solo no habilita pagos ni reemplaza el correo idempotente obligatorio', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     const env = { OPS_ALERT_TELEGRAM_BOT_TOKEN: 'tg', OPS_ALERT_TELEGRAM_CHAT_ID: '1' };
     expect(await notifyZelleClaim(db!, reserved.payment_id, { env, fetchImpl: net.impl })).toBe('unconfigured');
@@ -371,7 +444,7 @@ run('Zelle: pago único validado a mano', () => {
   it('sin canal configurado no se notifica', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     expect(await notifyZelleClaim(db!, reserved.payment_id, { env: {}, fetchImpl: net.impl })).toBe('unconfigured');
     expect(net.calls).toHaveLength(0);
@@ -395,7 +468,7 @@ run('Zelle: pago único validado a mano', () => {
     const [{ n }] = await db!`SELECT count(*)::integer n FROM payment_bonus_offerings WHERE payment_id=${zelle.payment_id}::uuid`;
     expect(n).toBe(1);
 
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     await notifyZelleClaim(db!, zelle.payment_id, { env: ENV, fetchImpl: net.impl });
     expect(await confirmZellePayment(db!, confirmInput(tokenFrom(net.calls)))).toMatchObject({ ok: true, reconciliation_required: false });
@@ -436,7 +509,7 @@ run('Zelle: pago único validado a mano', () => {
   it('confirmar un pago que ya no está abierto abre conciliación en lugar de ignorarlo', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
-    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await markZelleReportedForContact(db!, f.identity.contact_id, { conversationId: f.identity.conversation_id, sourceMessageId: await f.inbound('Ya envié por Zelle') });
     const net = fakeFetch();
     await notifyZelleClaim(db!, reserved.payment_id, { env: ENV, fetchImpl: net.impl });
     for (const type of ['checkout_creation_started', 'checkout_created', 'checkout_expired'] as const) {
