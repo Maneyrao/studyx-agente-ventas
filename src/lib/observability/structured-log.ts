@@ -37,8 +37,9 @@ function log(level: LogLevel, fields: LogFields): void {
     timestamp: new Date().toISOString(),
     ...fields,
   };
-  // JSON lines to stdout — collected by Vercel log drains
-  console.log(JSON.stringify(entry));
+  // JSON lines collected by Vercel log drains; error/warn go to their own stream so the level filter sees them.
+  const write = level === 'error' ? console.error : level === 'warn' ? console.warn : console.log;
+  write(JSON.stringify(entry));
 }
 
 export const logger = {

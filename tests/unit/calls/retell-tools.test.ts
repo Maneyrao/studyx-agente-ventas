@@ -11,6 +11,16 @@ import {
   type RetellToolDependencies,
 } from '@/features/calls/application/retell-tools';
 
+/** logger routes warn/error to console.warn/error; collect every level into one call list. */
+function captureLogs() {
+  const spies = (['log', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+  return {
+    get mock() { return { calls: spies.flatMap(spy => spy.mock.calls) }; },
+    mockRestore: () => spies.forEach(spy => spy.mockRestore()),
+  };
+}
+
+
 const apiKey = 'retell-tool-api-key';
 const toolsSecret = 'retell-tool-shared-secret';
 const nowMs = 1_788_966_000_000;
@@ -349,7 +359,7 @@ describe('Retell P0 tool boundary', () => {
   });
 
   it('logs only safe schema diagnostics when Xendra sends an invalid tool request', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const log = captureLogs();
     const body = envelope('consultar_curso', {
       curso: 'PII_SENTINEL',
       secret_note: 'SECRET_SENTINEL',
@@ -438,7 +448,7 @@ describe('Retell P0 tool boundary', () => {
   });
 
   it('logs the bounded lookup branch for COURSE_UNAVAILABLE without persisting transcript data', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const log = captureLogs();
 
     const result = await invoke('consultar_curso', envelope('consultar_curso', {
       curso: 'Fotografía Profesional',

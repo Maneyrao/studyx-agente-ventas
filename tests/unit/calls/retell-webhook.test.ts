@@ -13,6 +13,16 @@ import type { CallStore } from '@/features/calls/ports/call-store';
 import type { RetellCallCorrelationStore } from '@/features/calls/ports/retell-call-correlation-store';
 import { constantTimeSecretEqual } from '@/lib/security/shared-secret';
 
+/** logger routes warn/error to console.warn/error; collect every level into one call list. */
+function captureLogs() {
+  const spies = (['log', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+  return {
+    get mock() { return { calls: spies.flatMap(spy => spy.mock.calls) }; },
+    mockRestore: () => spies.forEach(spy => spy.mockRestore()),
+  };
+}
+
+
 const apiKey = 'retell-webhook-test-key';
 const nowMs = 1_788_966_000_000;
 const internalCallId = randomUUID();
@@ -573,7 +583,7 @@ describe('Xendra-relayed Retell webhook boundary', () => {
   });
 
   it('logs a rejected correlation using only the code and identifier presence', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const log = captureLogs();
     const deps = dependencies({
       resolveRetellCall: vi.fn(async () => {
         throw new RetellCallCorrelationError('CALL_CORRELATION_MISMATCH', {
@@ -646,7 +656,7 @@ describe('Xendra-relayed Retell webhook boundary', () => {
   });
 
   it('logs only safe schema diagnostics for an invalid relayed lifecycle payload', async () => {
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    const log = captureLogs();
     const deps = dependencies();
     const payload = relayed('call_started') as unknown as {
       event: 'call_started';
