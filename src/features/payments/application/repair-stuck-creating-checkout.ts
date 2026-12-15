@@ -1,6 +1,8 @@
 import type postgres from 'postgres';
 import { logger } from '@/lib/observability/structured-log';
-import { recordPaymentEvent } from './record-payment-event';
+import type { DbClient } from '@/lib/db/types';
+import { lockPaymentSaleV1, paymentSaleScopeV1 } from './negotiation-payment-state';
+import { recordPaymentEventInTransaction } from './record-payment-event';
 
 /**
  * X-01 repair for payments that are ALREADY stuck in `creating_checkout`.
@@ -36,7 +38,7 @@ export interface StuckRepairResult extends StuckRepairCandidate {
 }
 
 export async function findStuckRepairCandidates(
-  db: postgres.Sql,
+  db: DbClient,
   options: { minutes?: number; paymentId?: string } = {},
 ): Promise<StuckRepairCandidate[]> {
   const minutes = options.minutes ?? 5;
@@ -91,23 +93,33 @@ export async function repairStuckCreatingCheckout(
       results.push({ ...c, applied: false });
       continue;
     }
-    const audit = {
-      repair: 'X-01', source_event_id: c.source_event_id, source_event_type: c.source_event_type,
-      operator: options.operator ?? 'unspecified', repaired_at: new Date().toISOString(),
-    };
-    await recordPaymentEvent(db, {
-      payment_id: c.payment_id, provider: 'internal',
-      provider_event_id: `repair:${c.source_event_id}:attach`,
-      event: { type: 'checkout_created' },
-      payload: { ...audit, session_id: c.provider_session_id },
+    const result = await db.begin(async tx => {
+      const scope = await paymentSaleScopeV1(tx, c.payment_id);
+      if (!scope) return { ...c, applied: false };
+      await tx`SELECT id FROM contacts WHERE id=${scope.contact_id}::uuid FOR UPDATE`;
+      await lockPaymentSaleV1(tx, scope);
+      // The initial candidate list can be stale while waiting for this sale.
+      const [fresh] = await findStuckRepairCandidates(tx, { ...options, minutes: 0, paymentId: c.payment_id });
+      if (!fresh || fresh.action === 'skip') return { ...(fresh ?? c), applied: false };
+      const audit = {
+        repair: 'X-01', source_event_id: fresh.source_event_id, source_event_type: fresh.source_event_type,
+        operator: options.operator ?? 'unspecified', repaired_at: new Date().toISOString(),
+      };
+      await recordPaymentEventInTransaction(tx, {
+        payment_id: fresh.payment_id, provider: 'internal',
+        provider_event_id: `repair:${fresh.source_event_id}:attach`,
+        event: { type: 'checkout_created' }, payload: { ...audit, session_id: fresh.provider_session_id },
+      });
+      const paid = await recordPaymentEventInTransaction(tx, {
+        payment_id: fresh.payment_id, provider: 'stripe', provider_event_id: `repair:${fresh.source_event_id}`,
+        event: { type: fresh.source_event_type === 'async_payment_succeeded' ? 'async_payment_succeeded' : 'checkout_completed_paid' },
+        payload: { ...audit, session_id: fresh.provider_session_id, payment_status: 'paid' },
+      });
+      return { ...fresh, applied: paid.outcome === 'applied', outcome: paid.outcome, final_status: paid.status };
     });
-    const paid = await recordPaymentEvent(db, {
-      payment_id: c.payment_id, provider: 'stripe', provider_event_id: `repair:${c.source_event_id}`,
-      event: { type: c.source_event_type === 'async_payment_succeeded' ? 'async_payment_succeeded' : 'checkout_completed_paid' },
-      payload: { ...audit, session_id: c.provider_session_id, payment_status: 'paid' },
-    });
-    logger.warn({ event: 'payments.repair.applied', payment_id: c.payment_id, source_event_id: c.source_event_id, outcome: paid.outcome });
-    results.push({ ...c, applied: paid.outcome === 'applied', outcome: paid.outcome, final_status: paid.status });
+    if (result.applied) logger.warn({ event: 'payments.repair.applied', payment_id: c.payment_id,
+      source_event_id: c.source_event_id, outcome: result.outcome });
+    results.push(result);
   }
   return results;
 }

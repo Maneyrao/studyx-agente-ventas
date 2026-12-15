@@ -8,6 +8,7 @@ import { reservePaymentLink } from '@/features/payments/application/reserve-paym
 import { recordPaymentEvent } from '@/features/payments/application/record-payment-event';
 import { processStripeWebhook } from '@/features/payments/application/process-stripe-webhook';
 import { repairStuckCreatingCheckout } from '@/features/payments/application/repair-stuck-creating-checkout';
+import { lockPaymentSaleV1, paymentSaleScopeV1 } from '@/features/payments/application/negotiation-payment-state';
 
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
@@ -134,5 +135,49 @@ run('X-01 repair of already stuck payments', () => {
     const out = call({ REPAIR_DATABASE_URL: process.env.TEST_DATABASE_URL! }, ['--minutes', '0', '--payment-id', s.paymentId]);
     expect(JSON.parse(out.stdout)).toMatchObject({ mode: 'dry-run', results: [{ payment_id: s.paymentId, applied: false }] });
     expect(await status(s.paymentId)).toBe('creating_checkout');
+  });
+
+  it('rechecks another paid sale after waiting for its transaction instead of repairing a stale candidate', async () => {
+    const s = await stuckPayment();
+    const writer = openLocalTestDatabase();
+    const observer = openLocalTestDatabase();
+    let unlock!: () => void;
+    let locked!: () => void;
+    const release = new Promise<void>(resolve => { unlock = resolve; });
+    const ready = new Promise<void>(resolve => { locked = resolve; });
+    const [{ pid }] = await db!`SELECT pg_backend_pid() AS pid`;
+    const competingPayment = writer.begin(async tx => {
+      const scope = (await paymentSaleScopeV1(tx, s.paymentId))!;
+      await tx`SELECT id FROM contacts WHERE id=${scope.contact_id}::uuid FOR UPDATE`;
+      await lockPaymentSaleV1(tx, scope);
+      await tx`SET LOCAL session_replication_role=replica`;
+      await tx`INSERT INTO payments(workspace_id,contact_id,offering_id,status,paid_at,amount,currency,
+        idempotency_key,environment,provider,checkout_mode)
+        SELECT workspace_id,contact_id,offering_id,'paid',now(),amount,currency,${randomUUID()},environment,provider,checkout_mode
+        FROM payments WHERE id=${s.paymentId}::uuid`;
+      locked();
+      await release;
+    });
+    try {
+      await ready;
+      const repair = repairStuckCreatingCheckout(db!, { apply: true, minutes: 0, paymentId: s.paymentId });
+      let waiting = false;
+      const until = Date.now() + 5000;
+      while (Date.now() < until) {
+        const [activity] = await observer`SELECT wait_event_type FROM pg_stat_activity WHERE pid=${pid}`;
+        if (activity?.wait_event_type === 'Lock') { waiting = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      unlock();
+      await competingPayment;
+      expect(waiting).toBe(true);
+      expect(await repair).toMatchObject([{ action: 'skip', applied: false, skip_reason: 'ALREADY_PAID_ELSEWHERE' }]);
+      expect(await status(s.paymentId)).toBe('creating_checkout');
+      expect(await jobs(s.paymentId)).toBe(0);
+    } finally {
+      unlock();
+      await competingPayment;
+      await Promise.all([writer.end(), observer.end()]);
+    }
   });
 });
