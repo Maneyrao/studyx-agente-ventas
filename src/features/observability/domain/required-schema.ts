@@ -25,6 +25,7 @@ export const REQUIRED_SCHEMA_TABLES = [
   'studyx_private.whatsapp_send_intents',
   'studyx_private.cron_runs',
   'studyx_private.ops_alerts_sent',
+  'studyx_private.payment_projection_sweep_attempts',
 ] as const;
 /** Columns added by migrations whose functions would still "exist" without them (C-04). */
 export const REQUIRED_SCHEMA_COLUMNS = [
