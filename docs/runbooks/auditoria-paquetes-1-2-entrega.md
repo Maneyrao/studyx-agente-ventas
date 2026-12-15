@@ -70,7 +70,7 @@ El código viejo funciona contra el esquema nuevo. El código nuevo **no** contr
 
 ### 4. Después
 - Primer barrido del reconciliador de postventa: va a resolver o pasar a `needs_review` los `ambiguous` viejos. Revisar los `needs_review`.
-- **Rotar `CENTRAL_CARGA_INITIAL_PASSWORD`** (es global y ya viajó al modelo). Debe tener 6+ caracteres (la redacción ignora valores más cortos).
+- **Rotar `CENTRAL_CARGA_INITIAL_PASSWORD`** (es global y ya viajó al modelo). Conviene 6+ caracteres: más cortos se redactan solo como palabra suelta.
 
 ## Cambios de comportamiento a conocer
 - `needs_template` y `held` tras 15 min son terminales: antes las credenciales salían solas al reabrirse la ventana; ahora avisa y hace falta una persona.
