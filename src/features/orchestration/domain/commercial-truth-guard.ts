@@ -27,6 +27,13 @@ export interface CanonicalTruthSetV1 {
   readonly prices: readonly string[];
   /** Duraciones asertables, p. ej. `['38 clases']`. */
   readonly durations: readonly string[];
+  /**
+   * Duraciones de cada oferta del catálogo activo, con sus nombres. Una oración
+   * que nombra un curso sólo puede afirmar las duraciones de ese curso, aunque
+   * otro curso tenga ese número (Cuidador no tiene «9 clases» por más que
+   * Aires Acondicionados sí).
+   */
+  readonly offering_durations?: readonly { readonly names: readonly string[]; readonly durations: readonly string[] }[];
   /** Plazos de cuotas mensuales; nunca duraciones académicas. */
   readonly payment_terms?: readonly { readonly months: number; readonly price: string }[];
   /** Combinaciones explícitas de cantidad de pagos e importe por pago. */
@@ -505,9 +512,18 @@ function sentenceViolations(
 
   violations.push(...paymentPlanViolations(sentence, canonical, customerAmountsOf(scope)));
 
+  const namedOfferings = (canonical.offering_durations ?? []).filter((offering) => (
+    offering.names.some((name) => {
+      const normalizedName = normalize(name);
+      return normalizedName.length >= 4 && normalized.includes(normalizedName);
+    })
+  ));
+  const durationsInScope = namedOfferings.length > 0
+    ? new Set(namedOfferings.flatMap((offering) => offering.durations.flatMap(extractDurations)))
+    : authorizedDurations;
   for (const match of normalized.matchAll(DURATION_PATTERN)) {
     const duration = `${canonicalAmount(match[1]!)} ${match[2]!}`;
-    if (!authorizedDurations.has(duration)
+    if (!durationsInScope.has(duration)
       && !isCanonicalPaymentDuration(normalized, match, canonical.payment_terms)) {
       violations.push({ code: 'DURATION_NOT_CANONICAL', value: duration });
     }
@@ -560,6 +576,17 @@ function positiveInteger(value: unknown): number | null {
   return typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : null;
 }
 
+function offeringDurationsV1(offering: CanonicalOfferingSourceV1): string[] {
+  const durations: string[] = [];
+  const classes = positiveInteger(offering.delivery.classes);
+  if (classes !== null) durations.push(`${classes} ${classes === 1 ? 'clase' : 'clases'}`);
+  const modules = positiveInteger(offering.delivery.modules);
+  if (modules !== null) durations.push(`${modules} ${modules === 1 ? 'módulo' : 'módulos'}`);
+  const hours = positiveInteger(offering.delivery.hours_per_month);
+  if (hours !== null) durations.push(`${hours} horas por mes`);
+  return durations;
+}
+
 /** Un único valor compartido por todo el alcance, o `null` si difieren. */
 function unanimous<T>(values: readonly T[]): T | null {
   if (values.length === 0) return null;
@@ -597,12 +624,7 @@ export function canonicalTruthSetFromOfferingsV1(input: {
     if (offering.price_type === 'fixed' && offering.price_amount && currency.length > 0) {
       prices.push(`${currency} ${canonicalAmount(offering.price_amount)}`);
     }
-    const classes = positiveInteger(offering.delivery.classes);
-    if (classes !== null) durations.push(`${classes} ${classes === 1 ? 'clase' : 'clases'}`);
-    const modules = positiveInteger(offering.delivery.modules);
-    if (modules !== null) durations.push(`${modules} ${modules === 1 ? 'módulo' : 'módulos'}`);
-    const hours = positiveInteger(offering.delivery.hours_per_month);
-    if (hours !== null) durations.push(`${hours} horas por mes`);
+    durations.push(...offeringDurationsV1(offering));
     const logisticsSource = [
       offering.description ?? '',
       ...Object.values(offering.delivery).filter((value): value is string => typeof value === 'string'),
@@ -666,6 +688,17 @@ export function canonicalTruthSetFromOfferingsV1(input: {
     course_logistics: [...courseLogistics],
     prices: [...new Set(prices)],
     durations: [...new Set(durations)],
+    offering_durations: input.offerings.map((offering) => ({
+      names: [
+        ...(offering.display_name ? [offering.display_name] : []),
+        ...(Array.isArray(offering.metadata?.aliases)
+          ? offering.metadata.aliases.filter((alias): alias is string => (
+              typeof alias === 'string' && alias.trim().length > 0
+            ))
+          : []),
+      ],
+      durations: offeringDurationsV1(offering),
+    })),
     payment_terms: paymentTerms,
     payment_plans: paymentPlans,
     // Con modalidades distintas en el alcance no hay una sola verdad que

@@ -8,6 +8,7 @@ import {
   hasGenericCatalogGuidanceIntent,
   normalizeCatalogGuidanceText,
 } from './catalog-guidance'
+import { isAutomaticReplyV1 } from '../../../src/shared/conversation/automatic-reply'
 import { suppress } from './decision-policy'
 import {
   GREETING_FAST_PATH_MODEL,
@@ -37,6 +38,7 @@ export type SuppressedCommercialRouteOrigin =
   | 'contact_blocked'
   | 'opt_out'
   | 'turn_policy'
+  | 'inbound_auto_reply'
   | CatalogCommercialRouteOrigin
 
 export type DeterministicCommercialRouteOrigin =
@@ -689,6 +691,18 @@ export function routeCommercialTurn(input: CommercialRouterInput): CommercialRou
       'turn_policy',
       claimed.policy.reason ?? 'POLICY_SUPPRESSED',
       'policy:suppressed',
+    )
+  }
+
+  // The customer's own business account answered Emma with its away/greeting
+  // template. Replying would treat a bot as a person; a mixed batch (any human
+  // message) is not suppressed.
+  const batchMessages = claimed.context.batch_messages
+  if (batchMessages.length > 0 && batchMessages.every((message) => isAutomaticReplyV1(message.content))) {
+    return suppressedRoute(
+      'inbound_auto_reply',
+      'INBOUND_AUTO_REPLY',
+      'policy:inbound-auto-reply',
     )
   }
 

@@ -674,6 +674,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
       || owned.features?.agent_a_repair_enabled === true
     const conversationalBaseEligible = configuration.automationEnabled
       && owned.policy.may_respond
+      && commercialRoute.origin !== 'inbound_auto_reply'
       && (owned.policy.allowed_response_types.includes('commercial_reply')
         || (brainAuthoritative && owned.policy.allowed_response_types.includes('social_reply')))
     const legacyPipelineEligible = isLegacyConversationPipelineEligibleV1({
