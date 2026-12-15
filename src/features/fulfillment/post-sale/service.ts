@@ -28,7 +28,7 @@ import { loadDeploymentLine } from '@/features/messaging/domain/deployment-line'
 export type NotificationKind = 'payment_received' | 'access_ready' | 'access_delayed';
 interface Source {
   id: string; payment_id: string; kind: NotificationKind; status: string; claim_token: string | null;
-  dispatch_attempts: number; lease_until: Date | null; workspace_id: string; contact_id: string;
+  dispatch_attempts: number; lease_until: Date | null; created_at: Date; workspace_id: string; contact_id: string;
   conversation_id: string; botpress_conversation_id: string | null; claimed_owner: 'meta' | 'botpress' | null; claimed_route_revision: number | null; prepared_narrative: z.infer<typeof NarrativeSchema> | null; academy_name: string;
   offering_name: string; registration_email: string; registration_name: string;
   enrollment_status: string | null; student_was_created: boolean | null;
@@ -381,6 +381,8 @@ export function assemblePostSaleMessage(
   if (authored.suggestion) throw new PostSaleContentError('POST_SALE_UNEXPECTED_SUGGESTION');
   return authored.intro;
 }
+const WINDOW_CLOSED_REASON = 'WHATSAPP_SCOPED_SEND_NOT_ALLOWED';
+const ACCESS_WINDOW_WAIT_MS = 24 * 3600 * 1000;
 export async function deliverNotification(id: string, input: { claim_token: string; botpress_conversation_id?: string; narrative?: z.infer<typeof NarrativeSchema>;
   /** Driven by the system job lane: a retry stays 'queued' (the lane owns it) instead of returning to 'pending'. */
   lane?: boolean;
@@ -464,17 +466,25 @@ export async function deliverNotification(id: string, input: { claim_token: stri
       AND confirmed_refusal=true AND request_count>0 AND request_count<3
       AND retry_available_at IS NOT NULL AND result IS NULL` : [];
   const held = result.outcome === 'rejected_by_policy';
+  // A closed 24 h window does not reopen by retrying: back off, and after a day hand it to a human (needs a template).
+  const windowClosed = held && result.reason === WINDOW_CLOSED_REASON;
+  const windowExpired = windowClosed && Date.now() - new Date(source.created_at).getTime() > ACCESS_WINDOW_WAIT_MS;
   const retryStatus = input.lane ? 'queued' : 'pending';
   const status = result.outcome === 'sent' ? 'sent' : confirmedRetry ? retryStatus
-    : result.outcome === 'retryable' ? 'ambiguous' : held ? retryStatus : 'dead_letter';
-  await db`UPDATE post_sale_notifications SET status = ${status}, provider_message_id = ${result.providerMessageId},
+    : result.outcome === 'retryable' ? 'ambiguous' : windowExpired ? 'needs_template' : held ? retryStatus : 'dead_letter';
+  const retryHeld = held && !windowExpired;
+  const [settled] = await db<Array<{ id: string }>>`UPDATE post_sale_notifications SET status = ${status}, provider_message_id = ${result.providerMessageId},
     sent_at = CASE WHEN ${status} = 'sent' THEN now() ELSE NULL END, last_error_code = ${result.reason}, lease_until = NULL,
-    dispatch_attempts = CASE WHEN ${held} THEN greatest(dispatch_attempts-1,0) ELSE dispatch_attempts END,
+    dispatch_attempts = CASE WHEN ${retryHeld} THEN greatest(dispatch_attempts-1,0) ELSE dispatch_attempts END,
     available_at = CASE WHEN ${!!confirmedRetry} THEN (SELECT retry_available_at FROM studyx_private.whatsapp_async_dispatches
       WHERE workspace_id=${source.workspace_id}::uuid AND contact_id=${source.contact_id}::uuid
         AND idempotency_key=${`post-sale:${source.payment_id}:${source.kind}`})
-      WHEN ${held} THEN now() + interval '30 seconds' ELSE available_at END
-    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid`;
+      WHEN ${retryHeld && windowClosed} THEN now() + interval '10 minutes'
+      WHEN ${retryHeld} THEN now() + interval '30 seconds' ELSE available_at END
+    WHERE pilot_quarantined_at IS NULL AND id = ${id}::uuid AND status = 'ambiguous' AND claim_token = ${input.claim_token}::uuid RETURNING id`;
+  if (settled && status === 'needs_template') {
+    logger.error({ event: 'post_sale.needs_template', notification_id: id, payment_id: source.payment_id, kind: source.kind, reason: result.reason });
+  }
   if (status === 'sent') await dispatchNotifications(source.payment_id, deps);
   return input.lane ? { outcome: status, reason: result.reason } : { outcome: status };
 }
@@ -575,6 +585,7 @@ export async function runPostSaleLaneJob(job: WhatsAppSystemJob, deps: Deps = {}
     case 'queued': return { outcome: 'retryable', reason: delivered.reason ?? 'CONFIRMED_RETRY_PENDING' };
     case 'ambiguous': return { outcome: 'retryable', reason: 'LOGICAL_SEND_UNCERTAIN' };
     case 'dead_letter': return notQueued(delivered.reason ?? 'POST_SALE_DEAD_LETTER');
+    case 'needs_template': return notQueued(delivered.reason ?? 'POST_SALE_NEEDS_TEMPLATE');
     case 'invalid_content':
       // Proven pre-send: back to pending so the direct claim recomposes it (bounded by dispatch_attempts).
       await db`UPDATE post_sale_notifications SET status='pending', claim_token=NULL, lease_until=NULL, prepared_narrative=NULL,
@@ -609,4 +620,20 @@ export async function settlePostSaleLaneJob(job: WhatsAppSystemJob, settlement: 
   if (!reverted) return;
   // Recompose and requeue now; the 5-minute cron picks it up if this fails.
   await dispatchNotifications(reverted.payment_id, deps).catch(() => logger.warn({ event: 'post_sale.lane_requeue_failed' }));
+}
+
+export interface ReconciledNotification { notification_id: string; payment_id: string; kind: NotificationKind; outcome: 'sent' | 'queued' | 'pending' | 'needs_review' }
+
+/**
+ * Resolves post-sale rows stuck in `ambiguous` (see studyx_private.post_sale_reconcile_ambiguous): never re-sends credentials
+ * on its own. `needs_review` is terminal and consultable; each one is logged once because it leaves `ambiguous`.
+ */
+export async function reconcileAmbiguousNotifications(deps: Pick<Deps, 'db'> = {}): Promise<ReconciledNotification[]> {
+  const db = deps.db ?? defaultDb;
+  const rows = await db<ReconciledNotification[]>`SELECT notification_id, payment_id, kind, outcome FROM studyx_private.post_sale_reconcile_ambiguous()`;
+  for (const row of rows) {
+    if (row.outcome === 'needs_review') logger.error({ event: 'post_sale.needs_review', notification_id: row.notification_id, payment_id: row.payment_id, kind: row.kind });
+    else logger.warn({ event: 'post_sale.ambiguous_reconciled', notification_id: row.notification_id, outcome: row.outcome });
+  }
+  return rows;
 }

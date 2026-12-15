@@ -1,3 +1,4 @@
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import { createHash } from 'node:crypto';
 import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
@@ -145,7 +146,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       selected_course: row.selected_offering_code && row.course_name
         ? { code: row.selected_offering_code, name: row.course_name } : null,
       selected_payment_plan: row.selected_payment_plan,
-      history: history.reverse(),
+      history: history.reverse().map(turn => ({ ...turn, text: redactModelSecrets(turn.text) })),
       call_context: { course_interest: row.course_interest, conversation_summary: row.conversation_summary },
       // Keep normal call context, but do not give the ordinary message a raw
       // multi-course recap that it could replay without the voice commitment.
