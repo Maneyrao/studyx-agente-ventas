@@ -88,7 +88,11 @@ export async function POST(request: NextRequest) {
   let events: ReturnType<typeof readWhatsAppWebhookEvents>;
   try {
     const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
-    events = readWhatsAppWebhookEvents(payload, config.account);
+    const invalid = { message: 0, status: 0 };
+    events = readWhatsAppWebhookEvents(payload, config.account, kind => { invalid[kind]++; });
+    // Only counts: nothing from the discarded item (provider ids, recipients, text) reaches the log.
+    if (invalid.message + invalid.status > 0) logger.warn({ event: 'whatsapp.webhook.invalid_item_discarded',
+      invalid_messages: invalid.message, invalid_statuses: invalid.status, captured_events: events.length });
   } catch {
     logger.warn({ event: 'whatsapp.webhook.invalid_payload' });
     return reject('INVALID_WHATSAPP_PAYLOAD', 400);
@@ -96,7 +100,8 @@ export async function POST(request: NextRequest) {
   try {
     if (events.length > 0) {
       await captureWhatsAppWebhookBatch(config.workspaceSlug, config.account, events);
-      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true') {
+      // Receipts alone start no turn; the recovery sweep settles them, so they do not each launch a 45 s drain.
+      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true' && events.some(event => event.kind === 'message')) {
         after(async () => {
           try { await drainWhatsAppInbox({ deadlineMs: 45_000, limit: 8 }); }
           catch { logger.error({ event: 'whatsapp.inbox.wakeup_failed' }); }

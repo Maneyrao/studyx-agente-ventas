@@ -25,8 +25,9 @@ const record = z.record(z.string(), z.unknown());
 const changeScope = z.object({ metadata: z.object({ phone_number_id: z.string().regex(/^[0-9]{1,32}$/u) }) });
 const scopedChange = z.object({
   messaging_product: z.literal('whatsapp'),
-  messages: z.array(message).default([]),
-  statuses: z.array(status).default([]),
+  // Items are validated one by one so a malformed one cannot take its valid siblings down with it.
+  messages: z.array(z.unknown()).default([]),
+  statuses: z.array(z.unknown()).default([]),
   contacts: z.array(record).default([]),
 });
 const envelope = z.object({
@@ -50,7 +51,8 @@ export function matchesWhatsAppVerifyToken(value: string, expected: string): boo
 }
 
 /** Preserve provider fields needed by later consumers, without storing unrelated contacts. */
-export function readWhatsAppWebhookEvents(payload: unknown, account: WhatsAppWebhookAccount): WhatsAppWebhookEvent[] {
+export function readWhatsAppWebhookEvents(payload: unknown, account: WhatsAppWebhookAccount,
+  onInvalidItem?: (kind: 'message' | 'status') => void): WhatsAppWebhookEvent[] {
   const events: WhatsAppWebhookEvent[] = [];
   for (const entry of envelope.parse(payload).entry) {
     if (entry.id !== account.businessAccountId) continue;
@@ -61,7 +63,10 @@ export function readWhatsAppWebhookEvents(payload: unknown, account: WhatsAppWeb
       const contactsByUser = new Map(items.contacts.filter(c => typeof c.user_id === 'string').map(c => [c.user_id, c]));
       const contactsByPhone = new Map(items.contacts.filter(c => typeof c.wa_id === 'string').map(c => [c.wa_id, c]));
 
-      for (const item of items.messages) {
+      for (const raw of items.messages) {
+        const parsed = message.safeParse(raw);
+        if (!parsed.success) { onInvalidItem?.('message'); continue; }
+        const item = parsed.data;
         const byUser = contactsByUser.get(item.from_user_id);
         const byPhone = contactsByPhone.get(item.from);
         const candidate = byUser ?? byPhone;
@@ -75,7 +80,10 @@ export function readWhatsAppWebhookEvents(payload: unknown, account: WhatsAppWeb
           payload: { message: item, ...(contact ? { contact } : {}) },
         });
       }
-      for (const item of items.statuses) {
+      for (const raw of items.statuses) {
+        const parsed = status.safeParse(raw);
+        if (!parsed.success) { onInvalidItem?.('status'); continue; }
+        const item = parsed.data;
         events.push({
           kind: 'status', message_id: item.id, status: item.status, occurred_at: new Date(Number(item.timestamp) * 1000).toISOString(),
           payload: item,

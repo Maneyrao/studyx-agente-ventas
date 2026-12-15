@@ -21,10 +21,10 @@ run('uncertain WhatsApp send timeout',()=>{
     const [w]=await db`INSERT INTO workspaces(slug,display_name) VALUES(${slug},'Uncertain timeout') RETURNING id`;workspaceId=w.id;
   });
   afterAll(async()=>{vi.unstubAllEnvs();await db?.end();await sql.end();});
-  async function prepare(sharedScope?:{workspaceId:string;wabaId:string;phoneNumberId:string}){
+  async function prepare(sharedScope?:{workspaceId:string;wabaId:string;phoneNumberId:string},sameSender?:string){
     const scope=sharedScope??{workspaceId,wabaId:String(randomInt(1e6,1e7)),phoneNumberId:String(randomInt(1e6,1e7))};
     if(!sharedScope) await new PostgresWhatsAppRouteStore(db).create(scope,'meta');
-    const sender=`1512${randomInt(1e8,1e9)}`,incoming=`wamid.${randomUUID()}`;
+    const sender=sameSender??`1512${randomInt(1e8,1e9)}`,incoming=`wamid.${randomUUID()}`;
     stubWhatsAppPilotFixture(scope,'+'+sender,['turn','message','media','projection']);
     await captureWhatsAppWebhookBatch(slug,{businessAccountId:scope.wabaId,phoneNumberId:scope.phoneNumberId},[
       {kind:'message',message_id:incoming,status:'',occurred_at:new Date().toISOString(),payload:{message:{id:incoming,from:sender,type:'text',text:{body:'Hola'}}}}],db);
@@ -89,7 +89,7 @@ run('uncertain WhatsApp send timeout',()=>{
   });
   it('logs the timed-out deliveries from recovery with a structured event',async()=>{
     const f=await prepare();await makeUncertain(f);await age(f,11);
-    const warn=vi.spyOn(logger,'warn').mockImplementation(()=>undefined);
+    const warn=vi.spyOn(logger,'error').mockImplementation(()=>undefined);
     try{
       await recoverDirectWhatsAppEffects({limit:1});
       expect(warn).toHaveBeenCalledWith(expect.objectContaining({event:'whatsapp.send.unconfirmed_timeout',delivery_id:(await probe(f)).delivery.id}));
@@ -140,5 +140,50 @@ run('uncertain WhatsApp send timeout',()=>{
     expect(state.intent.phase).toBe('settled');
     expect(state.delivery).toMatchObject({provider_message_id:f.wamid,last_error_code:null});
     expect(f.sendText).toHaveBeenCalledTimes(1);
+  });
+  it('keeps the contact\'s next turn waiting (not held) while its own earlier send is unconfirmed, then sends it once (C-08a)',async()=>{
+    const first=await prepare();await makeUncertain(first);
+    const next=await prepare(first.input.scope,first.sender);
+    const blocked=await go(next);
+    expect(blocked[0]).toMatchObject({outcome:'held',reason:'WHATSAPP_CONTACT_SEND_UNCERTAIN'});
+    expect(next.sendText).not.toHaveBeenCalled();
+    await age(first,11);
+    expect((await go(next))[0].outcome).not.toBe('held');
+    expect(next.sendText).toHaveBeenCalledTimes(1);
+    expect(first.sendText).toHaveBeenCalledTimes(1);
+  });
+  it('marks the originating job and logs an error when the unconfirmed send times out, without resending (C-08b)',async()=>{
+    const f=await prepare();await makeUncertain(f);
+    const {scope}=f.input;
+    const [decision]=await db`SELECT ad.id FROM agent_decisions ad WHERE ad.trace_id=${f.input.traceId}::uuid`;
+    const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE workspace_id=${scope.workspaceId}::uuid AND payload#>>'{message,from}'=${f.sender}`;
+    await db`INSERT INTO studyx_private.whatsapp_inbox_jobs(capture_id,chat_key,state,decision_id,settlement_kind,last_reason_code,settled_at)
+      VALUES(${capture.id}::uuid,${`${scope.workspaceId}:${scope.wabaId}:${scope.phoneNumberId}:${f.sender}`},'held',${decision.id}::uuid,'held','SEND_HELD',now())`;
+    await age(f,11);
+    const error=vi.spyOn(logger,'error').mockImplementation(()=>undefined);
+    try{
+      await recoverDirectWhatsAppEffects({limit:1});
+      expect(error).toHaveBeenCalledWith(expect.objectContaining({event:'whatsapp.send.unconfirmed_timeout',reason:'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'}));
+    }finally{error.mockRestore();}
+    const [job]=await db`SELECT state,settlement_kind,last_reason_code FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id=${capture.id}::uuid`;
+    expect(job).toEqual({state:'held',settlement_kind:'held',last_reason_code:'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'});
+    expect(f.sendText).toHaveBeenCalledTimes(1);
+  });
+  it('turns a wait on an unconfirmed send into a held job once the capture is older than 15 minutes (C-08a)',async()=>{
+    const f=await prepare();
+    const {scope}=f.input;
+    const [capture]=await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE workspace_id=${scope.workspaceId}::uuid AND payload#>>'{message,from}'=${f.sender}`;
+    const {PostgresWhatsAppInboxJobs}=await import('@/features/messaging/adapters/postgres-whatsapp-inbox-jobs');
+    const jobs=new PostgresWhatsAppInboxJobs(db,scope);
+    const claim=async()=>(await jobs.claim('w',120000))!;
+    const first=await claim();
+    expect(await jobs.retry({...first,resultReason:'WHATSAPP_CONTACT_SEND_UNCERTAIN'},15000,false)).toBe(true);
+    expect((await db`SELECT state,settlement_kind FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id=${capture.id}::uuid`)[0]).toEqual({state:'pending',settlement_kind:'waiting'});
+    await db`UPDATE studyx_private.whatsapp_inbox_jobs SET next_attempt_at=now() WHERE capture_id=${capture.id}::uuid`;
+    await db`UPDATE studyx_private.whatsapp_webhook_inbox SET received_at=now()-interval '16 minutes' WHERE id=${capture.id}::uuid`;
+    const second=await claim();
+    expect(await jobs.retry({...second,resultReason:'WHATSAPP_CONTACT_SEND_UNCERTAIN'},15000,false)).toBe(true);
+    expect((await db`SELECT state,settlement_kind,last_reason_code FROM studyx_private.whatsapp_inbox_jobs WHERE capture_id=${capture.id}::uuid`)[0])
+      .toEqual({state:'held',settlement_kind:'held',last_reason_code:'WHATSAPP_CONTACT_SEND_UNCERTAIN'});
   });
 });
