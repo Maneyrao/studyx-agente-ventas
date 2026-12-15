@@ -106,7 +106,7 @@ describe('direct WhatsApp webhook', () => {
 
   it('rejects invalid signed JSON', async () => {
     expect((await POST(post('this is not JSON'))).status).toBe(400);
-    expect((await POST(post(body({ object: 'other', entry: [] })))).status).toBe(400);
+    expect((await POST(post(JSON.stringify({ object: 'other', entry: [] })))).status).toBe(400);
     expect(capture).not.toHaveBeenCalled();
   });
 
