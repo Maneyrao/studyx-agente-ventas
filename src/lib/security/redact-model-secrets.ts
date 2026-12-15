@@ -9,13 +9,22 @@ const MIN_SECRET_LENGTH = 6;
 
 function modelSecrets(): string[] {
   const password = process.env.CENTRAL_CARGA_INITIAL_PASSWORD;
-  // A very short value would also match prices or phone digits in the model context; the deployment must use a real one.
-  return password && password.length >= MIN_SECRET_LENGTH ? [password] : [];
+  return password ? [password] : [];
 }
 
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
+/**
+ * Fails closed: every configured secret is redacted. A long one anywhere it appears; a short one (which could also be a
+ * slice of a price or a phone number) only as a standalone token, so it is still never handed to a model as a password.
+ */
 export function redactModelSecrets<T extends string | null | undefined>(text: T): T {
   if (typeof text !== 'string') return text;
   let out: string = text;
-  for (const secret of modelSecrets()) out = out.split(secret).join(MODEL_SECRET_PLACEHOLDER);
+  for (const secret of modelSecrets()) {
+    out = secret.length >= MIN_SECRET_LENGTH
+      ? out.split(secret).join(MODEL_SECRET_PLACEHOLDER)
+      : out.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRegExp(secret)}(?![\\p{L}\\p{N}])`, 'gu'), MODEL_SECRET_PLACEHOLDER);
+  }
   return out as T;
 }
