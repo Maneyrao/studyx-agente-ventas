@@ -830,8 +830,12 @@ async function requeueLegacyLeadRows(sql: DbClient, limit: number): Promise<numb
            ) AS hora_inicio
     FROM sheet_projection_rows AS projection
     LEFT JOIN workspace_contacts AS membership
-      ON membership.workspace_id = split_part(projection.projection_key, ':', 2)::uuid
-     AND membership.contact_id = split_part(projection.projection_key, ':', 3)::uuid
+      ON membership.workspace_id = CASE
+       WHEN split_part(projection.projection_key, ':', 2) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       THEN split_part(projection.projection_key, ':', 2)::uuid END
+     AND membership.contact_id = CASE
+       WHEN split_part(projection.projection_key, ':', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       THEN split_part(projection.projection_key, ':', 3)::uuid END
     LEFT JOIN workspaces AS workspace ON workspace.id = membership.workspace_id
     WHERE projection.projection_type = 'lead'
       AND projection.state <> 'leased'
