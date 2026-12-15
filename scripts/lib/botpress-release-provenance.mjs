@@ -8,7 +8,7 @@ import ts from 'typescript';
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = '131c8d9ef4c414349026112c03ab64e3f663d913';
+export const BOT_RELEASE_BASE_SHA = '71850d4cc0b2a82a7852d2207b3d21dcde40f51c';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v227';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v133';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
