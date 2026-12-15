@@ -1,3 +1,4 @@
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import { sql } from '@/lib/db/orchestrator';
 import { logger } from '@/lib/observability/structured-log';
 import { counter } from '@/lib/observability/counters';
@@ -27,7 +28,7 @@ export async function getRecentMessages(params: {
 
   logger.info({ event: 'memory.recent.fetched', conversation_id, count: messages.length });
 
-  return { messages, total: messages.length };
+  return { messages: messages.map(m => ({ ...m, content: redactModelSecrets(m.content) })), total: messages.length };
 }
 
 // ─── US4: Semantic search ────────────────────────────────────────────────────
@@ -70,5 +71,5 @@ export async function semanticSearch(params: {
     duration_ms,
   });
 
-  return { results, total: results.length };
+  return { results: results.map(r => ({ ...r, content: redactModelSecrets(r.content) })), total: results.length };
 }

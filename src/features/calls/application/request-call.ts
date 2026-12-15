@@ -1,3 +1,4 @@
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import type { ContactIntakeV1 } from '@/features/conversation/domain/conversation-planner';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
@@ -543,7 +544,7 @@ export async function reserveCallForDecision(
   const resumenWhatsapp = buildPersistedWhatsappSummary({
     persistedSummary: input.persisted_summary,
     consentMessages: [
-      ...recentLogicalTurns.map((turn, index) => ({ id: `logical:${index}`, content: turn.content })),
+      ...recentLogicalTurns.map((turn, index) => ({ id: `logical:${index}`, content: redactModelSecrets(turn.content) })),
       ...input.consent_messages,
     ],
   });

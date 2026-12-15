@@ -1,3 +1,4 @@
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
@@ -780,7 +781,7 @@ export async function claimCommercialFollowupV1(
       paid_offering_name: source.paid_offering_name,
       bonus_offerings: bonuses,
       customer_goal: memories[0]?.text ?? null,
-      history: history.reverse(),
+      history: history.reverse().map(turn => ({ ...turn, content: redactModelSecrets(turn.content) })),
     };
   });
 }
