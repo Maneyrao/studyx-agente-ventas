@@ -3,7 +3,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 const script = path.resolve('scripts/diagnose-whatsapp-contact.mts');
 const run = (args: string[], env: Record<string, string>) => spawnSync(process.execPath, ['--import', 'tsx', script, ...args],
-  { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...env }, timeout: 15_000 });
+  { encoding: 'utf8', env: { PATH: process.env.PATH ?? '', ...env } as unknown as NodeJS.ProcessEnv, timeout: 15_000 });
 describe('diagnose-whatsapp-contact', () => {
   it('never falls back to DATABASE_URL', () => {
     const result = run(['--phone', '15555550123'], { DATABASE_URL: 'postgresql://postgres@127.0.0.1:1/never' });

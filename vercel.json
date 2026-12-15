@@ -51,6 +51,10 @@
     {
       "path": "/api/cron/whatsapp-commercial-followups",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/ops-alerts",
+      "schedule": "*/2 * * * *"
     }
   ]
 }
