@@ -2,6 +2,7 @@ import { isPilotFinancialReservationAllowed } from '@/features/messaging/adapter
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
+import { loadOpenSupportHoldV1, lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { jsonbParam } from '@/lib/db/json';
 import {
   PAYMENT_PLAN_PRESENTATIONS,
@@ -121,6 +122,8 @@ export async function reservePaymentLink(
   if (!isPaymentPlanCode(input.plan_code)) {
     throw new PaymentLinkReservationError('PLAN_INVALID');
   }
+  // No checkout is reserved for a student with an open support problem (owner rule 2026-12-15).
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
   const environment = stripePaymentLinkEnvironment(input.payment_link_url);
   if (!environment) throw new PaymentLinkReservationError('PAYMENT_LINK_INVALID');
   const assertPilotAllowed = async (): Promise<void> => {
@@ -159,6 +162,9 @@ export async function reservePaymentLink(
   if (typeof begin === 'function') {
     return (await begin.call(db, (transaction) => reservePaymentLink(transaction, input))) as ReservedPaymentLink;
   }
+
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
 
   // The replay read must happen after the shared promotion lock. Otherwise a
   // concurrent identical request can observe no payment, wait for the first
@@ -489,6 +495,10 @@ export async function reserveStripeVerificationLink(
   db: DbClient,
   input: ReserveStripeVerificationLinkInput,
 ): Promise<ReservedPaymentLink> {
+  const begin = (db as DbClient & { begin?: <T>(work: (tx: DbClient) => Promise<T>) => Promise<T> }).begin;
+  if (typeof begin === 'function') return await begin.call(db, tx => reserveStripeVerificationLink(tx, input)) as ReservedPaymentLink;
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
   if (!input.idempotency_key.trim()) {
     throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_REQUIRED');
   }

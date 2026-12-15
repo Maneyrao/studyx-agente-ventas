@@ -1,3 +1,4 @@
+import { loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { readPendingDirectAcceptanceProof } from './pending-direct-bonus-acceptance';
 import { readNegotiationPaymentStateV1 } from '@/features/payments/application/negotiation-payment-state';
 import { readCourseBonusLadderV1 } from './read-course-bonus-ladder';
@@ -749,6 +750,7 @@ export async function readCourseBonusCapabilityV1(input: {
     }
     const flow = loadCourseBonusFlowConfig();
     if (flow.mode === 'review' && input.channel === 'text' && (input.selected_offering_code || input.source_turn_id)) {
+    if (await loadOpenSupportHoldV1(deps.db, input.contact_id)) return hidden('unavailable', { enabled: false, may_offer_bonus: false, may_reopen_negotiation: false });
       const obligation=await readDirectCapability(input,deps.db,flow.maxBonusCourses ?? 3);
       if (['offered','accepted','attached'].includes(obligation.package_status ?? '')
         && obligation.bonus_offerings.length>=1 && obligation.bonus_offerings.length<=3
@@ -763,6 +765,7 @@ export async function readCourseBonusCapabilityV1(input: {
         ? {...hidden('unavailable'),enabled:false,max_bonus_courses:flow.maxBonusCourses}
         : hidden('unavailable');
     }
+    if (await loadOpenSupportHoldV1(deps.db, input.contact_id)) return hidden('unavailable', { enabled: false, may_offer_bonus: false, may_reopen_negotiation: false });
     if (flow.mode === 'direct' && flow.maxBonusCourses !== null) {
       if (input.channel !== 'text') return {...hidden('unavailable'),enabled:false};
       return await readDirectCapability(input,deps.db,flow.maxBonusCourses);

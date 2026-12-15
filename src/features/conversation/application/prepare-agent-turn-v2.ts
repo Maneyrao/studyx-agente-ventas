@@ -40,6 +40,7 @@ import { claimsImmediateCallDispatchV1, claimsImmediatePaymentLinkDelivery, soli
 import type { ConversationStateStoreV1 } from '../ports/conversation-state-store';
 import type { PaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
 import type { CourseBonusCapabilityV1 } from '@/features/promotions/application/read-course-bonus-capability';
+import { evaluateSupportIssueV1, type SupportIssueKindV1 } from '@/shared/conversation/support-hold';
 import { claimsUnverifiedCallProgressV1 } from '@/shared/conversation/call-progress-claim';
 import {
   evaluateCallIntakeReadinessV1,
@@ -260,6 +261,10 @@ export async function prepareAgentTurnV2(input: {
   }) => Promise<PaymentVerificationV1 | null>;
   /** True when the sale of that course has a processing, paid, reconciling or uncertain payment. */
   readonly checkout_locked?: (input: { contact_id: string; conversation_id: string; offering_code: string }) => Promise<boolean>;
+  /** True while the contact has an open support hold (a student with an unresolved problem). */
+  readonly support_hold?: (contactId: string) => Promise<boolean>;
+  /** Deterministic student: a payment verified by the signed provider webhook. */
+  readonly is_student?: (contactId: string) => Promise<boolean>;
   readonly now?: () => number;
 }): Promise<{
   readonly decision: DecisionV4;
@@ -282,8 +287,30 @@ export async function prepareAgentTurnV2(input: {
   readonly abandons_course_bonus_offer: boolean;
   /** The authorized offer_course_bonus motive and declared moves, for the transactional recheck. */
   readonly bonus_motive: { readonly motive: BonusMotiveV1; readonly declared_moves: readonly string[] } | null;
+  /** A validated support problem to open or close with this commit; null when none was proposed or the evidence failed. */
+  readonly support_issue: {
+    readonly action: 'open' | 'resolve'; readonly kind: SupportIssueKindV1;
+    readonly source_message_id: string; readonly source_quote: string;
+  } | null;
+  /** The sales effects of this turn were withdrawn because the support problem is (or just became) open. */
+  readonly support_hold_active: boolean;
 }> {
   const nowMs = deps.now?.() ?? Date.now();
+  const holdOpenBefore = await deps.support_hold?.(input.turn.contact_id) ?? false;
+  // The model proposes; the backend decides. The quote must be in the current batch, the contact must be a
+  // verified student (or declare being one with a problem) and a payment failure before buying never opens it.
+  const proposedIssue = input.proposal.support_issue ?? null;
+  const supportEvaluation = proposedIssue === null ? null : evaluateSupportIssueV1({
+    issue: proposedIssue,
+    batch: (input.current_customer_ids ?? []).map((id, i) => ({ id, text: input.current_customer_messages?.[i] ?? '' })),
+    is_student: holdOpenBefore || await deps.is_student?.(input.turn.contact_id) === true,
+  });
+  const supportIssue = proposedIssue !== null && supportEvaluation?.accepted === true
+    && (proposedIssue.status === 'open' || holdOpenBefore)
+    ? { action: proposedIssue.status === 'open' ? 'open' as const : 'resolve' as const, kind: supportEvaluation.kind,
+        source_message_id: proposedIssue.source_message_id, source_quote: proposedIssue.source_quote.trim() } : null;
+  // Resolving never frees the very turn that resolves it: sales effects resume on the next one.
+  const supportHoldActive = holdOpenBefore || supportIssue?.action === 'open';
   const [loaded, callFacts, contactIntake, strictCallIntakeReadiness] = await Promise.all([
     deps.state_store.load(input.workspace_slug, input.turn.conversation_id, input.turn.contact_id),
     deps.call_facts?.loadClaimedCallFacts({
@@ -411,11 +438,12 @@ export async function prepareAgentTurnV2(input: {
     semantic_rejections: semanticRejections,
     action_rejections: 'structured',
     effects_allowed: effectsAllowed,
+    support_hold_active: supportHoldActive,
     call_policy: {
       // A refusal closes the invitation in that turn, not the whole sales
       // conversation. The per-turn authority below still blocks an immediate
       // repeat; the durable counter keeps the lifetime ceiling at two.
-      may_offer_call: noActiveCall,
+      may_offer_call: noActiveCall && !supportHoldActive,
       unpaid_link_for_call: paymentVerification?.unpaid_link_for_call === true
         && paymentVerification.status === 'reserved' && paymentVerification.paid_at === null
         && paymentVerification.offering_code === state.selected_offering_code
@@ -424,6 +452,7 @@ export async function prepareAgentTurnV2(input: {
       // only prepares the call; a later reply to the availability question is
       // the separate authority to dispatch.
       may_request_call_now: noActiveCall
+        && !supportHoldActive
         && availabilityConfirmed
         && callIntakeReadiness.status === 'ready',
       intake_ready: callIntakeReadiness.status === 'ready',
@@ -624,7 +653,7 @@ export async function prepareAgentTurnV2(input: {
   const abandonsCourseBonusOffer = authority.action.type !== 'accept_promotion'
     && explicitlySelectsAnotherCourse;
   const chatFollowup = effectiveProposal.chat_followup ?? null;
-  if (chatFollowup && (input.conversation_only || actionRejection
+  if (chatFollowup && (input.conversation_only || supportHoldActive || actionRejection
     || authority.action.type !== 'none' || effectiveProposal.proposed_action.type !== 'none'
     || effectiveProposal.response.call_offer)) {
     throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['chat_followup_not_confirmed']);
@@ -661,5 +690,7 @@ export async function prepareAgentTurnV2(input: {
       ? { motive: authority.action.motive,
           declared_moves: [effectiveProposal.move.move, ...effectiveProposal.move.secondary_moves] }
       : null,
+    support_issue: supportIssue,
+    support_hold_active: supportHoldActive,
   };
 }

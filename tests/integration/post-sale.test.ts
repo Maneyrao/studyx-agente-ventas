@@ -78,10 +78,12 @@ run('post-sale payment / central / Agent A pipeline', () => {
     return scope;
   }
   it.each([{created:true,partial:false},{created:false,partial:false},{created:false,partial:true}])(
-    'delivers direct verified paid+bonus access without Botpress ID ($created / $partial)', async ({created,partial}) => {
+    'delivers direct verified paid+bonus access with support open and without Botpress ID ($created / $partial)', async ({created,partial}) => {
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
     try {
       const f=await fixture('test',{bonus:true,rawStripe:true});await own(f);
+      await db!`INSERT INTO contact_support_holds(workspace_id,contact_id,conversation_id,kind)
+        VALUES (${f.workspaceId},${f.contactId},${f.conversationId},'access')`;
       await db!`UPDATE channel_threads SET metadata='{}'::jsonb WHERE id=${f.threadId}`;
       if(partial) await db!`UPDATE fulfillment_jobs SET max_attempts=1 WHERE payment_id=${f.paymentId}`;
       let centralRequests=0;

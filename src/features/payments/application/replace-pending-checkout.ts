@@ -1,3 +1,4 @@
+import { loadOpenSupportHoldV1, lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
@@ -83,7 +84,10 @@ export async function replacePendingCheckoutV1(
     return await begin.call(db, (tx) => replacePendingCheckoutV1(tx, input)) as ReplacePendingCheckoutResultV1;
   }
 
-  // Same lock order as reservePaymentLink: conversation, redemption, payment.
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) reject('SUPPORT_HOLD_OPEN');
+
+  // Same lock order as reservePaymentLink: contact, conversation, redemption, payment.
   await db`SELECT conversation_id FROM conversation_sales_context_states_v1
     WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid
       AND conversation_id=${input.conversation_id}::uuid FOR UPDATE`;

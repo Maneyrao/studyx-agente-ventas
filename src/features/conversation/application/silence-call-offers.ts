@@ -34,6 +34,7 @@ export async function claimSilenceOffers(db: DbClient, scope: Scope) {
       LEFT JOIN agent_a_silence_offers f USING (decision_id)
       WHERE NOT EXISTS (SELECT 1 FROM conversation_sales_context_states_v1 s
         WHERE s.conversation_id=v.conversation_id AND s.silence_offer_reservation IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM contact_support_holds h WHERE h.contact_id=v.contact_id AND h.status='open')
         AND v.slug=${scope.workspaceSlug} AND v.bot_phone_number_id=${scope.phoneId}
         AND ((v.waba_id IS NULL AND NOT ${restricted})
           OR (v.workspace_id=${pilot?.workspaceId ?? null}::uuid AND v.waba_id=${pilot?.wabaId ?? null}
@@ -77,6 +78,7 @@ export async function stillSilent(db: DbClient, scope: Scope, row: Offer): Promi
       AND v.slug=${scope.workspaceSlug} AND v.bot_phone_number_id=${scope.phoneId}
       AND v.workspace_id=f.workspace_id AND v.contact_id=f.contact_id AND v.conversation_id=f.conversation_id
       AND v.call_offer_count=${row.call_offer_count}
+      AND NOT EXISTS (SELECT 1 FROM contact_support_holds h WHERE h.contact_id=f.contact_id AND h.status='open')
   `;
   return rows.length === 1;
 }

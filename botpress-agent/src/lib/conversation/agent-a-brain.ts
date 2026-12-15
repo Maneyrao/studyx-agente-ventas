@@ -3,6 +3,7 @@ import { COURSE_MENTION_ROLES_V1 } from '../../../../src/shared/conversation/cou
 import { messagesWithoutExactCallOfferV1 } from '../../../../src/shared/conversation/call-offer-format';
 import { interpretsCall, canInterpretAvailability, matchesCurrentAvailabilityEvidence } from '../../../../src/shared/conversation/call-availability';
 import { claimsImmediateCallDispatchV1 } from '../../../../src/shared/conversation/call-dispatch-claim';
+import { SUPPORT_ISSUE_KINDS_V1 } from '../../../../src/shared/conversation/support-hold';
 import type { ModelObservation } from '../observability/turn-evidence';
 import { courseLogisticsInV1 } from '../../../../src/shared/conversation/course-logistics';
 import { copyNamesCourseV1, inspectCourseBonusClaimsV1 } from '../../../../src/shared/conversation/course-bonus-claim';
@@ -128,6 +129,7 @@ const DEEPSEEK_PROPOSAL_ROOT_FIELDS = new Set([
   'confirmed_phone',
   'profile_updates',
   'profile_requests',
+  'support_issue',
   'used_fact_ids',
   'used_memory_ids',
   'memory_candidates',
@@ -887,6 +889,18 @@ function proposalJsonSchema(context: AgentAContextV1, conversationOnly = false):
       description: 'For each question collecting or clarifying contact data, identify the response.messages bubble and the fields it requests. Return an empty array when no data is requested.',
       items: profileRequestAlternatives.length ? { anyOf: profileRequestAlternatives }
         : profileRequest('clarify', CONTACT_PROFILE_FIELDS_V1),
+    },
+    support_issue: {
+      anyOf: [
+        closedObject({
+          status: { type: 'string', enum: ['open', 'resolved'] },
+          kind: { type: 'string', enum: [...SUPPORT_ISSUE_KINDS_V1] },
+          source_message_id: { type: 'string', format: 'uuid', description: 'Exact current inbound message id that states the problem or its resolution.' },
+          source_quote: { type: 'string', minLength: 1, maxLength: 4_096, description: 'Verbatim excerpt of that customer message.' },
+        }),
+        { type: 'null' },
+      ],
+      description: 'Null unless THIS message is a student reporting an open problem (access, campus, certificate, charge, course change, complaint) or saying it is resolved. A failed payment before buying is not a student problem. It never authorizes any action.',
     },
     // Structured observations come before the internal reasoning so they are not crowded out by it.
     memory_candidates: {

@@ -1,3 +1,4 @@
+import { loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { jsonbParam } from '@/lib/db/json';
 import { quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
@@ -107,7 +108,7 @@ async function findChatFollowupReply(db: DbClient, scope: InboundScope, window: 
 }
 
 export async function loadChatFollowupCapability(db: DbClient, scope: InboundScope): Promise<ChatFollowupCapability | null> {
-  if (!chatFollowupsEnabled()) return null;
+  if (!chatFollowupsEnabled() || await loadOpenSupportHoldV1(db, scope.contact_id)) return null;
   const window = await loadWindow(db, scope);
   if (!window) return null;
   const now = window.now.toISOString();
@@ -136,7 +137,7 @@ export async function recordChatFollowup(
   db: DbClient, scope: InboundScope, proposal: ChatFollowupProposal,
   finalMessage: { id: string; content: string },
 ): Promise<boolean> {
-  if (!chatFollowupsEnabled()) return false;
+  if (!chatFollowupsEnabled() || await loadOpenSupportHoldV1(db, scope.contact_id)) return false;
   const window = await loadWindow(db, scope);
   if (!window) return false;
   const now = window.now.toISOString();
@@ -229,6 +230,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
           AND state = 'scheduled' AND scheduled_at <= now()
           AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
           AND (lease_until IS NULL OR lease_until <= now())
+          AND NOT EXISTS (SELECT 1 FROM contact_support_holds h WHERE h.contact_id=agent_a_chat_followups.contact_id AND h.status='open')
         ORDER BY scheduled_at, id LIMIT 5 FOR UPDATE SKIP LOCKED
       )
       UPDATE agent_a_chat_followups f SET lease_until = now() + interval '90 seconds', lease_token = gen_random_uuid()
@@ -249,6 +251,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
       WHERE pilot_quarantined_at IS NULL AND studyx_private.followup_route_current(conversation_id,whatsapp_route) AND id = ${row.id}::uuid AND state = 'scheduled' AND lease_token = ${row.lease_token}::uuid
         AND lease_until > now()
         AND scheduled_at + make_interval(mins => ${CHAT_FOLLOWUP_GRACE_MINUTES}) > now()
+        AND NOT EXISTS (SELECT 1 FROM contact_support_holds h WHERE h.contact_id=agent_a_chat_followups.contact_id AND h.status='open')
     `;
     if (!active) return null;
     const window = await loadWindow(this.db, row);
@@ -315,6 +318,7 @@ export class PostgresChatFollowups implements ChatFollowupStore {
     const rows = await this.db<{ id: string }[]>`
       SELECT id FROM agent_a_chat_followups
       WHERE id = ${id}::uuid AND state = 'queued' AND pilot_quarantined_at IS NULL
+        AND NOT EXISTS (SELECT 1 FROM contact_support_holds h WHERE h.contact_id=agent_a_chat_followups.contact_id AND h.status='open')
         AND studyx_private.whatsapp_pilot_conversation_allowed(workspace_id,contact_id,conversation_id,${jsonbParam(this.db,loadWhatsAppPilotScope())},'followup')
     `;
     return rows.length === 1;

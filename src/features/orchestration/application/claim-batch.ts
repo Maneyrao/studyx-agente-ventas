@@ -1,3 +1,4 @@
+import type { SupportIssueKindV1 } from '@/shared/conversation/support-hold'
 import type { ChatFollowupCapability } from '@/shared/conversation/chat-followup';
 import { resolveCatalogFromSnapshot, latestAgentTurnMessages, deriveCourseSelection, activeSessionRecentTurns,
   currentFactualCourseReferencesV1, deriveCourseFamilyOfferingsV1 } from '../domain/course-focus';
@@ -126,6 +127,8 @@ export interface ClaimBatchDependencies {
   /** Inyectable para test; por defecto lee `contacts` con el cliente compartido. */
   readonly contactProfileContext?: (input: { contactId: string; conversationId: string; batchId: string }) => Promise<ContactProfileContextV1 | null>;
   readonly contactIntake?: (contactId: string) => Promise<ContactIntakeV1>;
+  /** The contact's open support hold (student with an unresolved problem), or null. */
+  readonly supportHold?: (contactId: string) => Promise<{ readonly kind: SupportIssueKindV1; readonly opened_at: string } | null>;
   /** Canonical call gate. Unknown never means ready. */
   readonly callIntakeReadiness?: (
     contactId: string,
@@ -245,6 +248,8 @@ export interface ClaimedTurn {
   readonly contact_intake: ContactIntakeV1;
   readonly call_intake_readiness: Pick<CallIntakeReadinessV1, 'status' | 'requirements'>;
   readonly contact_profile?: ContactProfileContextV1 | null;
+  /** Open support problem of a student. While present no sale, link, promotion or call is authorized. */
+  readonly support_hold?: { readonly status: 'open'; readonly kind: SupportIssueKindV1; readonly opened_at: string } | null;
   readonly payment_verification: PaymentVerificationV1 | null;
   /** Additive and informational (no URL): never selects a course or plan nor authorizes anything. */
   readonly open_purchases?: readonly OpenPurchaseV1[];
@@ -1226,6 +1231,8 @@ export async function claimBatch(
   }) ?? Promise.resolve(null);
   const courseProgramsTask = deps.courseProgramsCapability?.({ conversation_id: claim.conversation_id! })
     .catch(() => null) ?? Promise.resolve(null);
+  // A failed lookup must not break the claim: the backend gates re-check the hold on every effect.
+  const supportHold = await deps.supportHold?.(facts.contact.id).catch(() => null) ?? null;
   const [callIntakeReadiness, paymentVerification, contactProfile, courseBonusCapability, negotiationFacts, salesProfile, courseProgramsCapability, priorAlreadySaid, openPurchases] = await Promise.all([
     readCallIntakeReadiness(facts.contact.id, claim.conversation_id!),
     readPaymentVerification(facts.contact.id, {
@@ -1312,6 +1319,7 @@ export async function claimBatch(
       requirements: callIntakeReadiness.requirements,
     },
     ...(contactProfile ? { contact_profile: contactProfile } : {}),
+    ...(supportHold ? { support_hold: { status: 'open' as const, kind: supportHold.kind, opened_at: supportHold.opened_at } } : {}),
     payment_verification: paymentVerification,
     ...(openPurchases.length > 0 ? { open_purchases: openPurchases } : {}),
     course_bonus_capability: courseBonusCapability,
