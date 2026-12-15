@@ -732,13 +732,13 @@ export async function readCourseBonusCapabilityV1(input: {
         JOIN conversation_sales_context_states_v1 s ON s.workspace_id=w.id AND s.contact_id=p.contact_id
           AND s.conversation_id=p.source_conversation_id AND s.selected_offering_code=o.code AND s.selected_payment_plan=p.plan_code
         WHERE p.contact_id=${input.contact_id}::uuid AND p.source_conversation_id=${input.conversation_id}::uuid
-          AND p.provider='stripe' AND p.environment=${environment} AND p.status='paid' AND p.paid_at IS NOT NULL
+          AND p.provider IN ('stripe','zelle') AND p.environment=${environment} AND p.status='paid' AND p.paid_at IS NOT NULL
           AND p.bonus_snapshot_sealed_at IS NOT NULL AND p.pilot_quarantined_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions r WHERE r.payment_id=p.id)
           AND NOT EXISTS (SELECT 1 FROM payment_reconciliation_cases r WHERE r.payment_id=p.id AND r.status='open')
           AND NOT EXISTS (SELECT 1 FROM payments newer WHERE newer.workspace_id=p.workspace_id
             AND newer.contact_id=p.contact_id AND newer.offering_id=p.offering_id AND newer.environment=p.environment
-            AND newer.provider='stripe' AND newer.plan_code=p.plan_code AND newer.status='paid' AND newer.paid_at IS NOT NULL
+            AND newer.provider IN ('stripe','zelle') AND newer.plan_code=p.plan_code AND newer.status='paid' AND newer.paid_at IS NOT NULL
             AND (newer.created_at,newer.id)>(p.created_at,p.id))
         LIMIT 1`;
       if (snapshot && Array.isArray(snapshot.courses)) return hidden('accepted', {

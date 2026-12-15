@@ -93,6 +93,9 @@ const UNAUTHENTICATED_PATHS = new Set([
   // Operator-only Stripe smoke route authenticates with its own ephemeral
   // bearer secret and is never reachable from either conversational agent.
   '/api/diagnostics/stripe-verification',
+  // The operator opens this from an e-mail/Telegram link and has no orchestrator
+  // key. The handler requires a single-use token AND ZELLE_CONFIRM_SECRET.
+  '/api/zelle/confirm',
 ]);
 
 export async function proxy(request: NextRequest) {

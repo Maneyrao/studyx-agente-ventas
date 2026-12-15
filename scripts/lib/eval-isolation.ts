@@ -26,7 +26,7 @@ export class EvaluationIsolationError extends Error {
  * 5432 y 54322 quedan fuera a propósito: son el PostgreSQL del sistema y el
  * de Supabase local, y los dos pueden tener datos que a alguien le importan.
  */
-const DISPOSABLE_PORTS_V1 = new Set([55432, 55433, 55434, 55435, 55445, 55446]);
+const DISPOSABLE_PORTS_V1 = new Set([55432, 55433, 55434, 55435]);
 
 const LOOPBACK_HOSTS_V1 = new Set(['127.0.0.1', 'localhost', '::1']);
 

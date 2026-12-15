@@ -188,7 +188,8 @@ async function loadSource(sql: postgres.Sql, paymentId: string): Promise<SourceR
   const rows = await sql<SourceRow[]>`
     SELECT
       p.id AS payment_id, p.workspace_id, p.contact_id, p.source_conversation_id, p.environment, p.provider,
-      p.provider_session_id, p.paid_at, p.amount::text AS amount, p.currency,
+      -- Zelle has no provider session: its claim id is the stable external reference.
+      CASE WHEN p.provider = 'zelle' THEN zc.id::text ELSE p.provider_session_id END AS provider_session_id, p.paid_at, p.amount::text AS amount, p.currency,
       p.plan_code, p.status AS payment_status,
       EXISTS(SELECT 1 FROM payment_intent_supersessions s WHERE s.workspace_id=p.workspace_id
         AND s.contact_id=p.contact_id AND sale_family_root_v1(s.workspace_id,s.contact_id,s.conversation_id) IS NOT DISTINCT FROM sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
@@ -224,6 +225,7 @@ async function loadSource(sql: postgres.Sql, paymentId: string): Promise<SourceR
     JOIN contacts c ON c.id = p.contact_id
     LEFT JOIN offerings o ON o.id = p.offering_id
     LEFT JOIN central_enrollments e ON e.payment_id=p.id
+    LEFT JOIN zelle_payment_claims zc ON zc.payment_id=p.id
     WHERE p.id = ${paymentId}::uuid
   `;
   return rows[0] ?? null;

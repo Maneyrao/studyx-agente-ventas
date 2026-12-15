@@ -85,7 +85,7 @@ async function sources(db: postgres.Sql, config: PostSaleConfig, id?: string, pa
     JOIN channel_threads t ON t.id = v.channel_thread_id AND t.contact_id = p.contact_id
     LEFT JOIN central_enrollments e ON e.payment_id = p.id
     WHERE n.pilot_quarantined_at IS NULL AND studyx_private.whatsapp_line_owns(p.workspace_id,p.contact_id,v.id,${line.phoneNumberId}::text,${line.ownsLegacyRoutes}::boolean) AND p.status = 'paid' AND p.paid_at >= ${config.paidAfter} AND p.environment = ${config.environment}
-      AND p.provider = 'stripe' AND p.plan_code IS NOT NULL AND c.deleted_at IS NULL
+      AND p.provider IN ('stripe','zelle') AND p.plan_code IS NOT NULL AND c.deleted_at IS NULL
       AND (n.status IN ('pending', 'dispatched', 'processing') OR (${includeQueued} AND n.status = 'queued'))
       AND (${id ?? null}::uuid IS NOT NULL OR (n.available_at <= now() AND (n.lease_until IS NULL OR n.lease_until <= now())))
       AND (n.kind <> 'access_delayed' OR e.payment_id IS NULL OR e.enrollment_status='processing' OR EXISTS (

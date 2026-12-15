@@ -27,9 +27,9 @@ PORT="${1:-55433}"
 SEED="${2:-}"
 
 case "${PORT}" in
-  55432|55433|55434|55435|55445|55446) ;;
+  55432|55433|55434|55435) ;;
   *)
-    echo "Refusing port ${PORT}: only 55432-55435 and 55445-55446 are approved disposable ports (tests/helpers/db.ts)." >&2
+    echo "Refusing port ${PORT}: only 55432-55435 are approved disposable ports (tests/helpers/db.ts)." >&2
     exit 1
     ;;
 esac

@@ -83,7 +83,7 @@ export async function readOpenPurchasesV1(input: {
       ORDER BY notification.created_at DESC, notification.id DESC LIMIT 1
     ) AS access_notification ON true
     WHERE payment.contact_id = ${input.contact_id}::uuid
-      AND payment.provider = 'stripe'
+      AND payment.provider IN ('stripe','zelle')
       AND payment.status = ANY(${[...OPEN_PURCHASE_STATUSES]}::text[])
       AND payment.pilot_quarantined_at IS NULL
       AND NOT (payment.plan_code IS NULL AND payment.amount = 0.5)
