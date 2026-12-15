@@ -3,7 +3,8 @@
   "git": {
     "deploymentEnabled": {
       "codex/studyx-bonus-staged-release": false,
-      "codex/meta-integracion-4375": false
+      "codex/meta-integracion-4375": false,
+      "claude/consolidacion-emma-auditoria": false
     }
   },
   "regions": ["iad1"],
