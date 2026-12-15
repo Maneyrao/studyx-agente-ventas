@@ -105,7 +105,7 @@ export async function loadLatestPaymentVerificationV1(input: {
       LIMIT 1
     ) AS access_notification ON true
     WHERE payment.contact_id = ${input.contact_id}::uuid
-      AND payment.provider = 'stripe'
+      AND payment.provider IN ('stripe','zelle')
       AND (${environment}::text IS NULL OR payment.environment = ${environment})
       AND (${input.offering_code ?? null}::text IS NULL OR offering.code = ${input.offering_code ?? null})
       AND (${input.plan_code ?? null}::text IS NULL OR payment.plan_code = ${input.plan_code ?? null})

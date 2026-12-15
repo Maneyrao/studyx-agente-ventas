@@ -80,6 +80,8 @@ import {
   reserveStripeVerificationLink,
 } from '@/features/payments/application/reserve-payment-link';
 import { replacePendingCheckoutV1 } from '@/features/payments/application/replace-pending-checkout';
+import { markZelleReportedForContact, runPendingZelleNotifications } from '@/features/payments/application/zelle-claims';
+import { isZelleEnabled } from '@/features/payments/domain/zelle';
 import {
   PAYMENT_PLAN_PRESENTATIONS,
   isStripePaymentLinkUrl,
@@ -1274,7 +1276,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         SELECT p.id FROM payments p
         JOIN offerings o ON o.id = p.offering_id AND o.workspace_id = p.workspace_id
         WHERE p.workspace_id = ${canonicalWorkspaceId}::uuid
-          AND p.contact_id = ${turn.contact_id}::uuid AND p.provider = 'stripe'
+          AND p.contact_id = ${turn.contact_id}::uuid AND p.provider IN ('stripe','zelle')
           AND o.code = ${action.offering_sku} AND p.plan_code = ${action.plan_code}
           AND p.environment = ${stripePaymentLinkEnvironment(materialized.block.url)}
           AND p.status = 'paid' AND p.paid_at IS NOT NULL
@@ -1318,14 +1320,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         const [pendingCheckout] = await db<Array<{ id: string; offering_id: string; has_package: boolean; stale: boolean }>>`
           SELECT p.id, p.offering_id,
             EXISTS (SELECT 1 FROM payment_bonus_offerings s WHERE s.payment_id=p.id) AS has_package,
-            (p.plan_code<>${action.plan_code} OR p.registration_email IS DISTINCT FROM (
+            (p.plan_code<>${action.plan_code} OR p.provider<>'stripe' OR p.registration_email IS DISTINCT FROM (
               SELECT lower(trim(email)) FROM contacts WHERE id=${turn.contact_id}::uuid)) AS stale
           FROM payments p
           JOIN offerings o ON o.id=p.offering_id AND o.workspace_id=p.workspace_id AND o.code=${action.offering_sku}
           WHERE p.workspace_id=${canonicalWorkspaceId}::uuid AND p.contact_id=${turn.contact_id}::uuid
             AND sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
               IS NOT DISTINCT FROM sale_family_root_v1(${canonicalWorkspaceId}::uuid,${turn.contact_id}::uuid,${turn.conversation_id}::uuid)
-            AND p.provider='stripe'
+            AND p.provider IN ('stripe','zelle')
             AND p.plan_code IS NOT NULL AND p.status='reserved' AND p.provider_session_id IS NULL
             AND p.environment=${stripePaymentLinkEnvironment(materialized.block.url) ?? 'live'}
             AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id=p.id)
@@ -2539,6 +2541,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       await new PostgresConversationStateStoreV1(db).transition(preparedPipeline.transition);
       if (preparedPipeline.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
+        // Zelle: the customer's "ya lo mandé" is only a signal for the operator; it never moves payments.status.
+        await markZelleReportedForContact(db, turn.contact_id);
       }
     }
     // Un veto PARCIAL sobre CUALQUIERA de las dos autoridades ya cayó por
@@ -2572,6 +2576,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       }
       if (preparedAgentTurn.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
+        // Zelle: the customer's "ya lo mandé" is only a signal for the operator; it never moves payments.status.
+        await markZelleReportedForContact(db, turn.contact_id);
       }
     }
 
@@ -2672,6 +2678,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
   // A reported payment is durable the moment it commits; unlike a link, it
   // needs no physical delivery of our own reply to become true. Best-effort:
   // the scheduled reconciler converges the row if this attempt fails.
+  if (result.status === 'committed' && reportedPaymentContactId !== null && isZelleEnabled()) {
+    // One notification per Zelle payment (lease + notified_at); a failure stays pending for the cron.
+    try {
+      await runPendingZelleNotifications(sql);
+    } catch (error) {
+      logger.error({ event: 'orchestration.zelle_notify.failed', trace_id: validatedInput.trace_id, error: String(error) });
+    }
+  }
   if (result.status === 'committed' && reportedPaymentContactId !== null) {
     try {
       await projectPendingPaymentsForContact(reportedPaymentContactId);

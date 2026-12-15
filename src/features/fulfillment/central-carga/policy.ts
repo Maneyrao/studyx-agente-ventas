@@ -51,7 +51,7 @@ export function preflight(input: {
   const { source } = input;
   if (input.paymentStatus !== 'paid') return { action: 'skip', code: 'payment_not_paid' };
   if (input.sandboxContact) return { action: 'skip', code: 'sandbox_contact' };
-  if (source.provider !== 'stripe') return { action: 'skip', code: 'unsupported_provider' };
+  if (source.provider !== 'stripe' && source.provider !== 'zelle') return { action: 'skip', code: 'unsupported_provider' };
   if (source.environment !== input.environment) {
     return { action: 'skip', code: 'environment_mismatch' };
   }

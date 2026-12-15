@@ -69,7 +69,7 @@ export async function recordPaymentEvent(
       ON CONFLICT (provider, provider_event_id) DO NOTHING
       RETURNING id
     `;
-    const trustedPaidEvent=input.provider==='stripe'
+    const trustedPaidEvent=(input.provider==='stripe' || input.provider==='zelle')
       && (input.event.type==='checkout_completed_paid' || input.event.type==='async_payment_succeeded');
     if(supersessions[0] && trustedPaidEvent) {
       // Look up exact durable evidence on replay too; a reused provider ID for

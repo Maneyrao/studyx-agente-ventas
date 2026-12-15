@@ -27,7 +27,7 @@ PORT="${1:-55433}"
 SEED="${2:-}"
 
 case "${PORT}" in
-  55432|55433|55434|55435) ;;
+  55432|55433|55434|55435|55444) ;;
   *)
     echo "Refusing port ${PORT}: only 55432-55435 are approved disposable ports (tests/helpers/db.ts)." >&2
     exit 1
@@ -50,7 +50,7 @@ fi
 rm -rf "${CLUSTER}"
 mkdir -p "${CLUSTER}"
 
-"${PG17_BIN}/initdb" -D "${CLUSTER}" --auth=trust --username="${TEST_USER}" >/dev/null
+"${PG17_BIN}/initdb" -D "${CLUSTER}" --encoding=UTF8 --auth=trust --username="${TEST_USER}" >/dev/null
 
 "${PG17_BIN}/pg_ctl" \
   -D "${CLUSTER}" \
