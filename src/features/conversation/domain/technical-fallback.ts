@@ -18,7 +18,7 @@
  */
 export const TECHNICAL_FALLBACK_TEXT_V1 =
   'Recibí tu mensaje, pero tuve una demora para procesarlo. '
-  + 'Probá nuevamente en unos segundos.';
+  + 'Prueba nuevamente en unos segundos.';
 
 /**
  * Segundo fallo consecutivo. Si la causa del rechazo es determinista,

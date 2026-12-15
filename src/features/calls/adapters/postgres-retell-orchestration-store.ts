@@ -717,7 +717,7 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     const presentation = PAYMENT_PLAN_PRESENTATIONS[planCode];
     const included = voiceBonusOfferings.length===0 ? ''
       : `\n\nEl pack incluye también: ${voiceBonusOfferings.map((bonus)=>bonus.displayName).join(', ')}.`;
-    const text = `Te dejo el link para inscribirte en ${offering.display_name} con la opción de ${presentation.label}: ${url}${included}\n\nCuando completes el pago, avisame por acá.`;
+    const text = `Te dejo el link para inscribirte en ${offering.display_name} con la opción de ${presentation.label}: ${url}${included}\n\nCuando completes el pago, avísame por acá.`;
     const sent = await this.options.sendOutbound({
       workspaceId: workspace.id,
       contactId: input.contactId,

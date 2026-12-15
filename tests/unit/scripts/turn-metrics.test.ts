@@ -32,7 +32,7 @@ describe('métricas por turno', () => {
   it('mide la oferta de llamada en el outbound visible y no en un campo auxiliar del modelo', () => {
     const metrics = [
       'Si querés, podemos coordinar una llamada o seguir por chat.',
-      'Si querés, también podés solicitar una llamada o seguir por chat.',
+      'Si quieres, también puedes solicitar una llamada o seguir por chat.',
       'Si querés, puedo armarte una llamada breve para resolver tus dudas.',
       'Si querés, puedo explicarte todo por una llamada breve.',
     ].map((assistant_text, turn_index) => buildTurnMetricsV1({

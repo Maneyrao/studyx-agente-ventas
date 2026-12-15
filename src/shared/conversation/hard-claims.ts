@@ -132,6 +132,17 @@ const DEADLINE_DATE = new RegExp(
   'u',
 );
 
+// A deadline needs no promo noun to be invented ("tienes hasta el lunes", "solo hasta
+// manana"). The owner only authorizes naming the NEXT START ("arrancas el proximo lunes",
+// "inscribite antes del proximo lunes para empezar con el proximo inicio"); any limit on
+// the price, the offer or the enrolment stays invented. "hasta manana" alone is a goodbye.
+const DEADLINE_DAY = `(?:el\\s+)?(?:proximo\\s+)?(?:${WEEKDAY}|manana|hoy|\\d{1,2}\\s+de\\s+[a-z]+|\\d{1,2}/\\d{1,2}|fin\\s+de\\s+(?:mes|semana|ano)|fin\\s+del\\s+(?:mes|ano))`;
+const DEADLINE_CUE = /\b(?:tienes|tenes|tiene|tenemos|queda|quedan|cuentas|solo|valid[oa]|vigente|disponible|precio|promo|oferta|inscrib\w*|aprovech\w*|puedes|podes|rige|aplica|plazo)\b/u;
+const UNSUBJECTED_DEADLINE = new RegExp(`\\b(?:hasta|antes\\s+d(?:el|e))\\s+${DEADLINE_DAY}`, 'u');
+const EXPIRY_VERB_DEADLINE = new RegExp(`\\b(?:vence|vencen|caduca|expira|cierra|termina)\\s+${DEADLINE_DAY}`, 'u');
+// Authorized: reference to the start, enrolling before the next Monday "para empezar".
+const AUTHORIZED_START_REFERENCE = /\bantes\s+del\s+proximo\s+lunes\b[^.!?\n]{0,40}\bpara\s+(?:empezar|arrancar|comenzar|iniciar|cursar)\b/u;
+
 // Only the manual's real stories may be told (AGENTS.md, Material de Gabi): a generic
 // "tenemos egresadas que..." is an invented testimonial unless the sentence names one of them.
 const GRADUATE = '(?:egresad[oa]s?|alumn[oa]s?|estudiantes|graduad[oa]s?|exalumn[oa]s?)';
@@ -181,7 +192,9 @@ export function hardClaimKindsInSentenceV1(sentence: string, context?: HardClaim
   const [limitedTime, otherTerms] = DEADLINE_TERMS;
   if ((hasAffirmed(text, limitedTime!) && expiry.size === 0)
     || (hasAffirmed(text, otherTerms!) && !datesAuthorized)
-    || (DEADLINE_SUBJECT.test(text) && hasAffirmed(text, DEADLINE_DATE) && !datesAuthorized)) add('invented_deadline');
+    || (DEADLINE_SUBJECT.test(text) && hasAffirmed(text, DEADLINE_DATE) && !datesAuthorized)
+    || (!AUTHORIZED_START_REFERENCE.test(text) && !datesAuthorized
+      && ((DEADLINE_CUE.test(text) && hasAffirmed(text, UNSUBJECTED_DEADLINE)) || hasAffirmed(text, EXPIRY_VERB_DEADLINE)))) add('invented_deadline');
   return kinds;
 }
 

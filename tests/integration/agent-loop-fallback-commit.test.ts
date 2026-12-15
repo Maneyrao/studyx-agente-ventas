@@ -121,7 +121,7 @@ describe('agent loop technical fallback commit', () => {
       deferred_state_patch: null,
     });
     expect(proof?.response).toBe(
-      'Recibí tu mensaje, pero tuve una demora para procesarlo. Probá nuevamente en unos segundos.',
+      'Recibí tu mensaje, pero tuve una demora para procesarlo. Prueba nuevamente en unos segundos.',
     );
     expect(proof?.message_content).toBe(proof?.response);
     expect(proof?.message_metadata.agent_loop_fallback).toEqual({

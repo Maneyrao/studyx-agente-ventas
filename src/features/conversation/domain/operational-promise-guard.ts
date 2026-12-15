@@ -162,12 +162,12 @@ const CALL_SUBJECT = /(?:llamada|llam(?:emos|amos|arte|arnos|o)|telef[oó]nic|po
 
 const SOLICITATION = new RegExp(
   '(?:'
-  + 'quer[eé]s|querr[ií]as|te\\s+gustar[ií]a|prefer[ií]s|preferir[ií]as'
+  + 'quer[eé]s|quieres|querr[ií]as|te\\s+gustar[ií]a|prefer[ií]s|prefieres|preferir[ií]as'
   + '|te\\s+sirve'
-  + '|si\\s+quer[eé]s|pod[eé]s\\s+(?:pedir|solicitar)|podemos\\s+(?:coordinar|agendar|organizar|hablar)'
+  + '|si\\s+(?:quer[eé]s|quieres)|(?:pod[eé]s|puedes)\\s+(?:pedir|solicitar)|podemos\\s+(?:coordinar|agendar|organizar|hablar)'
   + '|(?:puedo|podemos)\\s+llamar(?:te|los?|las?|le|les|nos)?'
   + '|(?:puedo|podemos)\\s+(?:armarte|ofrecerte|explicarte|contarte|asesorarte)'
-  + '|te\\s+parece|avisame\\s+si|dec[ií]me\\s+si'
+  + '|te\\s+parece|avisame\\s+si|av[ií]same\\s+si|dec[ií]me\\s+si|dime\\s+si'
   + ')',
   'iu',
 );
@@ -399,7 +399,7 @@ const AFTER_VERIFICATION = /\b(?:cuando|si\s+est[áa]\s+acreditad|una\s+vez\s+(?
 
 // No scheduler or human notification is materialized by this workflow. A
 // conditional attribution to the team cannot authorize a follow-up promise.
-const FUTURE_NOTIFICATION = /\b(?:te|le)\s+(?:(?:voy|vamos|van|va)\s+a\s+(?:avisar|contactar|escribir|notificar)|avis(?:o|amos|an|ar[ée]|ar[áa]n?)|contact(?:o|amos|an|ar[ée]|ar[áa]n?)|escrib(?:o|imos|en|ir[ée]|ir[áa]n?)|notific(?:o|amos|an|ar[ée]|ar[áa]n?))(?=$|[^\p{L}])/iu;
+const FUTURE_NOTIFICATION = /\b(?:te|le)\s+(?:(?:voy|vamos|van|va)\s+a\s+(?:avisar|contactar|escribir|notificar|llamar)|avis(?:o|amos|an|ar[ée]|ar[áa]n?)|contact(?:o|amos|an|ar[ée]|ar[áa]n?)|escrib(?:o|imos|en|ir[ée]|ir[áa]n?)|notific(?:o|amos|an|ar[ée]|ar[áa]n?))(?=$|[^\p{L}])/iu;
 const FUTURE_PAYMENT_CONDITION = /\b(?:cuando|si|una\s+vez\s+que)\s+(?:(?:el|tu|su)\s+)?pago\s+(?:(?:ya\s+)?(?:est[éeáa]|quede)\s+(?:acreditado|verificado|confirmado)|se\s+(?:acredite|verifique|confirme))\b/iu;
 const DEPENDENT_CONSEQUENCE = /^(?:en\s+ese\s+momento|entonces|reci[eé]n\s+ah[ií])\b/iu;
 
@@ -412,13 +412,25 @@ const FUTURE_CONTACT_RECORD_PURPOSE = new RegExp(
   'giu',
 );
 
+// Owner rule (15-dic): nobody is promised a human contact, a callback or a
+// response time. «Te aviso por este chat cuando se confirme el pago» is the
+// pipeline's own post-sale message and stays; so does a 24/7 availability claim.
+const THIRD_PARTY_CONTACT = /\b(?:te|le|les)\s+(?:contact(?:a|an|ar[aá]n?|e|en)|escrib(?:e|en|ir[aá]n?)|llam(?:a|an|ar[aá]n?)|respond(?:e|en|er[aá]n?)|contest(?:a|an|ar[aá]n?)|avis(?:a|an))(?=$|[^\p{L}])|\bse\s+(?:comunic(?:a|an|ar[aá]n?)|(?:pone|ponen|pondr[aá]n?)\s+en\s+contacto)(?=$|[^\p{L}])|\b(?:van|va)\s+a\s+(?:comunicarse|ponerse\s+en\s+contacto)(?=$|[^\p{L}])|\bse\s+(?:van|va)\s+a\s+comunicar(?=$|[^\p{L}])/iu;
+const SELF_REVIEW_PROMISE = /\b(?:lo|la)\s+(?:reviso|gestiono|resuelvo|miro)\s+yo\b|\byo\s+(?:lo|la)\s+(?:reviso|gestiono|resuelvo|miro)\b/iu;
+const PAYMENT_NOTICE_IN_CHAT = /\bte\s+aviso\s+(?:por\s+(?:este\s+chat|ac[aá]|aqu[ií]|este\s+medio)\s+)?cuando\s+(?:se\s+(?:confirme|acredite|verifique)|est[eé]\s+(?:confirmad|acreditad|verificad)\w*)\s+(?:el|tu)\s+pago\b/iu;
+
 function promisesFutureNotification(sentence: string): boolean {
-  for (const match of sentence.matchAll(new RegExp(FUTURE_NOTIFICATION.source, 'giu'))) {
+  if (SELF_REVIEW_PROMISE.test(sentence)) return true;
+  const scoped = sentence.replace(PAYMENT_NOTICE_IN_CHAT, ' ');
+  for (const match of [
+    ...scoped.matchAll(new RegExp(FUTURE_NOTIFICATION.source, 'giu')),
+    ...scoped.matchAll(new RegExp(THIRD_PARTY_CONTACT.source, 'giu')),
+  ]) {
     // "Te aviso que ..." communicates a fact in the current message. Keep
     // checking: the content it introduces may still promise a later action.
     if (/^(?:te|le)\s+(?:aviso|avisamos|notifico|notificamos)$/iu.test(match[0])
-      && /^\s+que\b/iu.test(sentence.slice(match.index + match[0].length))) continue;
-    const clausePrefix = sentence.slice(0, match.index).split(/[,;.!?]/u).at(-1) ?? '';
+      && /^\s+que\b/iu.test(scoped.slice(match.index + match[0].length))) continue;
+    const clausePrefix = scoped.slice(0, match.index).split(/[,;.!?]/u).at(-1) ?? '';
     if (/(?:\bno|\bnunca|\bjamás)\s*(?:(?:puedo|podemos)\s+(?:prometer|asegurar)\s+que\s+(?:el\s+equipo\s+)?)?$/iu.test(clausePrefix)) continue;
     return true;
   }

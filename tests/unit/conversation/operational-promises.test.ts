@@ -101,7 +101,7 @@ describe('unsupported operational promises', () => {
       'Para inscribirte necesitás completar el pago primero.',
       'Una vez que el equipo confirme el pago, te contactan para la inscripción.',
       'Te comparto el link y cuando puedas lo completás.',
-      '¿Preferís que sigamos por chat o querés solicitar una llamada?',
+      '¿Prefieres que sigamos por chat o quieres solicitar una llamada?',
       'Queda registrada tu elección de plan.',
     ]) {
       expect(assertsCompletedOperationalOutcome(honest)).toBe(false);
