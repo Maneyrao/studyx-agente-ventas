@@ -88,7 +88,11 @@ export async function POST(request: NextRequest) {
   let events: ReturnType<typeof readWhatsAppWebhookEvents>;
   try {
     const payload: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(raw));
-    events = readWhatsAppWebhookEvents(payload, config.account);
+    const invalid = { message: 0, status: 0 };
+    events = readWhatsAppWebhookEvents(payload, config.account, kind => { invalid[kind]++; });
+    // Only counts: nothing from the discarded item (provider ids, recipients, text) reaches the log.
+    if (invalid.message + invalid.status > 0) logger.warn({ event: 'whatsapp.webhook.invalid_item_discarded',
+      invalid_messages: invalid.message, invalid_statuses: invalid.status, captured_events: events.length });
   } catch {
     logger.warn({ event: 'whatsapp.webhook.invalid_payload' });
     return reject('INVALID_WHATSAPP_PAYLOAD', 400);

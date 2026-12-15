@@ -104,9 +104,21 @@ describe('direct WhatsApp webhook', () => {
     expect(capture).not.toHaveBeenCalled();
   });
 
-  it('rejects invalid signed JSON and does not silently accept malformed in-scope events', async () => {
+  it('rejects invalid signed JSON', async () => {
     expect((await POST(post('this is not JSON'))).status).toBe(400);
-    expect((await POST(post(body(entry({ messages: [message, { id: 'wamid.incomplete' }] }))))).status).toBe(400);
+    expect((await POST(post(body({ object: 'other', entry: [] })))).status).toBe(400);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it('captures the valid items of a batch that also holds a malformed one and acknowledges it (C-20)', async () => {
+    const response = await POST(post(body(entry({ messages: [message, { id: 'wamid.incomplete' }], statuses: [status, { id: 'wamid.nostatus', timestamp: 'x' }] }))));
+    expect(response.status).toBe(200);
+    expect(capture).toHaveBeenCalledOnce();
+    expect(capture.mock.calls[0][2].map((e: { message_id: string }) => e.message_id)).toEqual(['wamid.incoming', 'wamid.outgoing']);
+  });
+
+  it('acknowledges a batch whose only item is malformed without capturing', async () => {
+    expect((await POST(post(body(entry({ messages: [{ id: 'wamid.incomplete' }] }))))).status).toBe(200);
     expect(capture).not.toHaveBeenCalled();
   });
 
