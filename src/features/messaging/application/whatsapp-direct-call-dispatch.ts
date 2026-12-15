@@ -106,6 +106,12 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
       return true;
     },
   });
+  // C-14: an ambiguous dispatch with no event after N minutes is closed as failed (never re-dialled);
+  // the claim below then reports `failed`, which releases the chat and runs the usual failed-call follow-up.
+  const ambiguousMinutes = Number(process.env.XENDRA_AMBIGUOUS_EXPIRY_MINUTES);
+  if (await store.expireAmbiguousDispatch(callId, Number.isFinite(ambiguousMinutes) && ambiguousMinutes > 0 ? ambiguousMinutes : 15)) {
+    logger.error({ event: 'calls.dispatch_ambiguous_expired', call_id: callId, reason: 'XENDRA_AMBIGUOUS_EXPIRED', trace_id: traceId });
+  }
   const configured = async () => {
     const [{ buildDispatchVoiceProvider }, { loadVoiceDispatchConfig }] = await Promise.all([
       import('@/app/api/agent/calls/[call_id]/dispatch/route-dependencies'), import('@/lib/config'),

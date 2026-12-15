@@ -7,6 +7,7 @@ import { openLocalTestDatabase } from '../helpers/db';
 import { reservePayment } from '@/features/payments/application/reserve-payment';
 import { createCheckout } from '@/features/payments/application/create-checkout';
 import { FakePaymentProvider } from '@/features/payments/adapters/fake-payment-provider';
+import { recordPaymentEvent } from '@/features/payments/application/record-payment-event';
 import { processStripeWebhook, recoverSandboxCheckout } from '@/features/payments/application/process-stripe-webhook';
 import {
   reservePaymentLink,
@@ -280,6 +281,40 @@ run('stripe payment webhook', () => {
       mode: 'payment',
     });
 
+    const result = await deliver(payload, signed(payload));
+    expect(result).toMatchObject({ status: 200, body: { outcome: 'applied', status: 'paid' } });
+    expect(await paymentStatus(reserved.payment_id)).toBe('paid');
+    expect(await fulfillmentCount(reserved.payment_id)).toBe(1);
+  });
+
+  it('recovers a Payment Link payment whose attachment was cut after the session UPDATE (X-01)', async () => {
+    const fixture = await paymentFixture();
+    const contact = await db!<Array<{ contact_id: string }>>`
+      SELECT contact_id FROM payments WHERE id = ${fixture.paymentId}::uuid
+    `;
+    const reserved = await reservePaymentLink(db!, {
+      workspace_id: fixture.workspaceId,
+      contact_id: contact[0].contact_id,
+      offering_id: fixture.offeringId,
+      plan_code: 'one_time',
+      idempotency_key: `payment-link:${randomUUID()}`,
+      payment_link_url: 'https://buy.stripe.com/test_link',
+    });
+    const sessionId = `cs_cut_${randomUUID().slice(0, 8)}`;
+    // Simulate a crash after `checkout_creation_started` + the session UPDATE, before `checkout_created`.
+    await recordPaymentEvent(db!, {
+      payment_id: reserved.payment_id, provider: 'internal',
+      provider_event_id: `internal:webhook_checkout_started:${sessionId}`,
+      event: { type: 'checkout_creation_started' }, payload: {},
+    });
+    await db!`UPDATE payments SET provider_session_id = ${sessionId} WHERE id = ${reserved.payment_id}::uuid`;
+    expect(await paymentStatus(reserved.payment_id)).toBe('creating_checkout');
+
+    const payload = sessionEvent({
+      type: 'checkout.session.completed', sessionId, paymentId: reserved.payment_id,
+      workspaceId: fixture.workspaceId, offeringId: fixture.offeringId,
+      amountTotalCents: 36_000, currency: 'usd', useClientReference: true, mode: 'payment',
+    });
     const result = await deliver(payload, signed(payload));
     expect(result).toMatchObject({ status: 200, body: { outcome: 'applied', status: 'paid' } });
     expect(await paymentStatus(reserved.payment_id)).toBe('paid');
