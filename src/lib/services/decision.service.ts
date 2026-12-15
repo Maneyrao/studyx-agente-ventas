@@ -81,7 +81,9 @@ import {
 } from '@/features/payments/application/reserve-payment-link';
 import { replacePendingCheckoutV1 } from '@/features/payments/application/replace-pending-checkout';
 import { markZelleReportedForContact, runPendingZelleNotifications } from '@/features/payments/application/zelle-claims';
-import { isZelleEnabled } from '@/features/payments/domain/zelle';
+import { reserveZellePayment } from '@/features/payments/application/reserve-zelle-payment';
+import { requestsZelleInstructionsV1, selectsZelleV1, withdrawsZelleSelectionV1 } from '@/features/payments/domain/zelle-selection';
+import { zelleInstructionsText, isZelleEnabled } from '@/features/payments/domain/zelle';
 import {
   PAYMENT_PLAN_PRESENTATIONS,
   isStripePaymentLinkUrl,
@@ -921,7 +923,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           agentCatalogIndex?.offerings ?? agentBusinessContext?.offerings ?? [],
         );
         const checkoutSelectsCourse=(currentMoves.includes('select_course') || currentMoves.includes('request_call'))
-          && (proposedActionType==='send_payment_link'
+          && ((proposedActionType==='send_payment_link' || proposedActionType==='send_zelle_instructions')
             || (proposedActionType==='none' && currentMoves.includes('request_payment_link')));
         // Checkout owns the canonical selection of this complete turn. Reading
         // only the previous state can hide A's supersession or veto a valid B.
@@ -930,7 +932,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         // catalog course declared `paid` before it authorizes anything. The capability
         // may therefore be read for a course the policy later rejects: the policy
         // stays authoritative and nothing is attached or sent by this read.
-        const recoveredLinkOfferingCode=agentTurnProposal.proposed_action.type==='send_payment_link'
+        const recoveredLinkOfferingCode=(agentTurnProposal.proposed_action.type==='send_payment_link' || agentTurnProposal.proposed_action.type==='send_zelle_instructions')
           ? agentTurnProposal.proposed_action.offering_code : null;
         const checkoutOfferingCode=checkoutSelectsCourse
           ? proposalOfferingCode
@@ -1204,8 +1206,88 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       return canonicalOfferings;
     };
 
+    if (decision.schema_version === 4 && decision.business_action?.type === 'send_zelle_instructions') {
+      const action = decision.business_action;
+      await loadCanonicalOfferings('payment_link');
+      if (!isZelleEnabled()) throw new DecisionPolicyError('ZELLE_UNAVAILABLE');
+      if (preparedAgentTurn?.decision.business_action?.type !== 'send_zelle_instructions'
+        || !canonicalWorkspaceId || effectiveAuthorizedOfferingCode !== action.offering_sku
+        || authorizedPaymentPlan !== 'one_time'
+        || turn.contact_status === 'inactivo' || turn.lifecycle_status === 'blocked'
+        || turn.consent_status === 'revoked') throw new DecisionPolicyError('ZELLE_NOT_AUTHORIZED');
+      const [selection] = await db<Array<{ content: string }>>`
+        SELECT selected.content FROM messages selected JOIN messages current ON current.id=${turn.id}::uuid
+        WHERE selected.id=${action.channel_selection.source_message_id}::uuid
+          AND selected.contact_id=current.contact_id AND selected.conversation_id=current.conversation_id
+          AND selected.direction='inbound' AND selected.conversation_seq <= current.conversation_seq
+          AND NOT EXISTS (SELECT 1 FROM messages changed WHERE changed.contact_id=current.contact_id
+            AND changed.conversation_id=current.conversation_id AND changed.direction='inbound'
+            AND changed.conversation_seq > selected.conversation_seq AND changed.conversation_seq <= current.conversation_seq
+            AND changed.content ~* '(stripe|tarjeta|credit card|debit card)')
+      `;
+      if (!selection?.content.includes(action.channel_selection.source_quote)
+        || !selectsZelleV1(selection.content) || !selectsZelleV1(action.channel_selection.source_quote)) throw new DecisionPolicyError('ZELLE_SELECTION_REQUIRED');
+      const laterMethodMessages = await db<Array<{ content: string }>>`
+        SELECT later.content FROM messages later JOIN messages source ON source.id=${action.channel_selection.source_message_id}::uuid
+        JOIN messages current ON current.id=${turn.id}::uuid
+        WHERE later.contact_id=current.contact_id AND later.conversation_id=current.conversation_id
+          AND later.direction='inbound' AND later.conversation_seq>source.conversation_seq AND later.conversation_seq<=current.conversation_seq`;
+      if (laterMethodMessages.some(message => withdrawsZelleSelectionV1(message.content))) {
+        throw new DecisionPolicyError('ZELLE_SELECTION_REVOKED');
+      }
+      const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
+      if ((await loadPaymentContactRequirementsV1(turn.contact_id, db)).length > 0) throw new DecisionPolicyError('ZELLE_PAYMENT_CONTACT_REQUIRED');
+      const [changed] = await db<Array<{ changed: boolean }>>`
+        SELECT EXISTS (SELECT 1 FROM messages m,
+          jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1','{}'::jsonb)) receipt
+          WHERE m.id=${turn.id}::uuid
+            AND jsonb_array_length(COALESCE(receipt.value#>'{receipt,accepted_fields}','[]'::jsonb))>0) AS changed`;
+      if (changed?.changed) throw new DecisionPolicyError('ZELLE_CONTACT_CONFIRMATION_REQUIRED');
+      const [offering] = await db<Array<{ id: string }>>`SELECT id FROM offerings
+        WHERE workspace_id=${canonicalWorkspaceId}::uuid AND code=${action.offering_sku} AND status='active'`;
+      if (!offering) throw new DecisionPolicyError('ZELLE_COURSE_UNAVAILABLE');
+      if (preparedAgentTurn.auto_accept_promotion && courseBonusCapability?.promotion_code
+        && courseBonusCapability.promotion_cycle_id && courseBonusCapability.package_status === 'offered') {
+        const accepted = await acceptDirectCourseBonusV1(db, { workspace_id: canonicalWorkspaceId,
+          contact_id: turn.contact_id, conversation_id: turn.conversation_id, paid_offering_code: action.offering_sku,
+          source_turn_id: turn.id, expected_offer_version: courseBonusCapability.offer_version ?? 0,
+          promotion_code: courseBonusCapability.promotion_code, promotion_cycle_id: courseBonusCapability.promotion_cycle_id });
+        if (!accepted.ok) throw new DecisionPolicyError('ZELLE_PROMOTION_NOT_AUTHORIZED');
+        courseBonusCapability = { ...courseBonusCapability, package_status: 'accepted', status: 'accepted' };
+      }
+      try {
+        const reserved = await reserveZellePayment(db, { workspace_id: canonicalWorkspaceId, contact_id: turn.contact_id,
+          conversation_id: turn.conversation_id, offering_id: offering.id, source_turn_id: turn.id,
+          ...(action.promotion_code ? { promotion_code: action.promotion_code } : {}),
+          ...(action.promotion_code && courseBonusCapability?.promotion_cycle_id ? {
+            promotion_cycle_id: courseBonusCapability.promotion_cycle_id,
+            accepted_offer_version: courseBonusCapability.offer_version ?? undefined } : {}) });
+        if (reserved.outcome === 'reused' && existingSalesContext?.stage === 'payment_link_sent'
+          && !(await loadBatchMessages()).some(message => requestsZelleInstructionsV1(message.content))) {
+          throw new DecisionPolicyError('ZELLE_RESEND_NOT_REQUESTED');
+        }
+      } catch (error) {
+        if (error instanceof PaymentLinkReservationError) throw new DecisionPolicyError(error.code);
+        throw error;
+      }
+      // Immutable recipient/instructions are owned by the backend, never the model.
+      const prose = proseWithoutUrls(finalResponse ?? '');
+      finalResponse = `${prose.text}\n\n${zelleInstructionsText()}`.trim();
+      paymentLinkStrippedUrls = prose.removed_urls;
+      authorizedProtectedFacts = paymentPlanProtectedFacts('one_time');
+      if (preparedAgentTurn) preparedAgentTurn = { ...preparedAgentTurn, response_messages: [finalResponse] };
+    }
+
     if (decision.schema_version === 4 && decision.business_action?.type === 'send_payment_link') {
       const action = decision.business_action;
+      const [latestRail] = await db<Array<{ content: string }>>`SELECT content FROM messages
+        WHERE contact_id=${turn.contact_id}::uuid AND conversation_id=${turn.conversation_id}::uuid
+          AND direction='inbound' AND created_at <= (SELECT created_at FROM messages WHERE id=${turn.id}::uuid)
+          AND content ~* '(zelle|stripe|tarjeta|credit card|debit card)'
+        ORDER BY conversation_seq DESC,created_at DESC LIMIT 1`;
+      if (latestRail && /\bzelle\b/iu.test(latestRail.content)
+        && !/\b(?:stripe|tarjeta|credit card|debit card)\b/iu.test(latestRail.content)) throw new DecisionPolicyError('ZELLE_SELECTED');
+
       const batchMessages = await loadBatchMessages();
 
       // One extra canonical read, ONLY for payment or a response containing a
@@ -2510,7 +2592,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
     // Persist business identity independently from vector memory. This runs in
     // the same serializable decision transaction, so an outbound/decision can
     // never claim a course or payment transition that failed to become durable.
-    const requestedPayment = committedBusinessAction?.type === 'send_payment_link'
+    const requestedPayment = (committedBusinessAction?.type === 'send_payment_link' || committedBusinessAction?.type === 'send_zelle_instructions')
       ? committedBusinessAction
       : null;
     const selectedOfferingCode = requestedPayment?.offering_sku
@@ -2571,7 +2653,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       if (preparedPipeline.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
         // Zelle: the customer's "ya lo mandé" is only a signal for the operator; it never moves payments.status.
-        await markZelleReportedForContact(db, turn.contact_id);
+        await markZelleReportedForContact(db, turn.contact_id, { conversationId: turn.conversation_id, sourceMessageId: turn.id });
       }
     }
     // Un veto PARCIAL sobre CUALQUIERA de las dos autoridades ya cayó por
@@ -2606,7 +2688,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       if (preparedAgentTurn.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
         // Zelle: the customer's "ya lo mandé" is only a signal for the operator; it never moves payments.status.
-        await markZelleReportedForContact(db, turn.contact_id);
+        await markZelleReportedForContact(db, turn.contact_id, { conversationId: turn.conversation_id, sourceMessageId: turn.id });
       }
     }
 

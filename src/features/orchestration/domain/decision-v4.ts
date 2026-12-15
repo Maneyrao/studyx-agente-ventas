@@ -109,7 +109,9 @@ export type DecisionV4BusinessAction =
   | SchedulePriceObjectionCheckinAction
   | RequestPromotionReviewAction
   | AcceptPromotionAction
-  | SendPaymentLinkAction;
+  | SendPaymentLinkAction
+  | { readonly type: 'send_zelle_instructions'; readonly plan_code: 'one_time'; readonly offering_sku: string;
+      readonly promotion_code?: string; readonly channel_selection: { readonly source_message_id: string; readonly source_quote: string } };
 
 export interface DecisionV4 {
   schema_version: 4;
@@ -265,6 +267,20 @@ function parseV4BusinessAction(value: unknown): DecisionV4BusinessAction | null 
   }
   if (value.type === 'request_call_now') {
     return parseRequestCallNow(value);
+  }
+  if (value.type === 'send_zelle_instructions') {
+    if (Object.keys(value).some(key => !['type','plan_code','offering_sku','promotion_code','channel_selection'].includes(key))
+      || value.plan_code !== 'one_time' || !isRecord(value.channel_selection)
+      || Object.keys(value.channel_selection).some(key => !['source_message_id','source_quote'].includes(key))
+      || typeof value.channel_selection.source_message_id !== 'string'
+      || !/^[0-9a-f]{8}-[0-9a-f-]{27}$/iu.test(value.channel_selection.source_message_id)
+      || typeof value.channel_selection.source_quote !== 'string' || !value.channel_selection.source_quote.trim()
+      || value.channel_selection.source_quote.length > 2048) throw new DecisionValidationError('INVALID_BUSINESS_ACTION');
+    const parsed = parseSendPaymentLinkAction({ type: 'send_payment_link', plan_code: value.plan_code,
+      offering_sku: value.offering_sku, ...(value.promotion_code ? { promotion_code: value.promotion_code } : {}) });
+    if (!parsed.offering_sku) throw new DecisionValidationError('INVALID_BUSINESS_ACTION');
+    return { ...parsed, type: 'send_zelle_instructions', plan_code: 'one_time', offering_sku: parsed.offering_sku,
+      channel_selection: { source_message_id: value.channel_selection.source_message_id, source_quote: value.channel_selection.source_quote } };
   }
   if (value.type === 'send_payment_link') {
     return parseSendPaymentLinkAction(value);

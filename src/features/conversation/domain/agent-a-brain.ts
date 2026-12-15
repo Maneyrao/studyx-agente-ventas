@@ -146,6 +146,7 @@ export interface AgentAContextV1 {
     readonly may_request_call_now: boolean;
     readonly may_present_payment_options: boolean;
     readonly may_send_payment_link: boolean;
+    readonly may_send_zelle_instructions?: boolean;
     readonly authorized_payment_plan: AgentAPaymentPlanV1 | null;
     readonly course_bonus?: {
       readonly enabled?: boolean;
@@ -225,6 +226,13 @@ export type AgentAProposedActionV1 =
   | {
       readonly type: 'send_test_payment_link';
       readonly offering_code: string;
+    }
+  | {
+      readonly type: 'send_zelle_instructions';
+      readonly offering_code: string;
+      readonly payment_plan: 'one_time';
+      readonly promotion_code?: string;
+      readonly channel_selection: { readonly source_message_id: string; readonly source_quote: string };
     }
   | {
       readonly type: 'send_payment_link';

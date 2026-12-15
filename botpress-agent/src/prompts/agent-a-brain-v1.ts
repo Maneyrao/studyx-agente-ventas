@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v227' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v229' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -490,6 +490,7 @@ A payment plan the customer already said (sales_profile.preferences) applies onl
 }
 
 const EXECUTION_CONSISTENCY_CHECK = `<execution_consistency_check>
+Zelle is available only when capabilities.may_send_zelle_instructions=true. Use send_zelle_instructions only after the customer explicitly chose Zelle: payment_plan=one_time, exact offering_code, and channel_selection {source_message_id, source_quote} quoting their real inbound selection from the provided sources. It is a single USD 360 payment; never installments. Follow the same contact summary confirmation and bonus package gates as checkout. The backend appends the fixed recipient and instructions; do not write bank details, amounts to transfer, URLs or a claim that payment was received. If unavailable or rejected, explain the missing step in your own words without automatically sending a Stripe link. If the customer says they transferred or sends a receipt, use report_payment; it is an unverified claim, never paid. Resend instructions only if the customer explicitly requests it. A prior Zelle choice remains evidence only until the customer explicitly chooses another method.
 Before returning AgentATurnProposalV1, make response, move, profile metadata and proposed_action describe the same next step.
 - An accepted or requested call stays primary move=request_call while collecting contact data and while asking availability. provide_contact_details may be secondary, never the primary replacement for that live call intent.
 - For contact_data_purpose=call, when the current batch supplies every remaining call field, ask whether the customer can take the call now. Do not use the checkout contact-summary confirmation. The summary rule below applies only to enrollment checkout.

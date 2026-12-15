@@ -262,6 +262,7 @@ export const AgentAContextV1Schema = z.object({
     may_request_call_now: z.boolean(),
     may_present_payment_options: z.boolean(),
     may_send_payment_link: z.boolean(),
+    may_send_zelle_instructions: z.boolean().optional(),
     authorized_payment_plan: PaymentPlanSchema.nullable(),
     chat_followup: ChatFollowupCapabilitySchema.optional(),
     course_programs: z.object({
@@ -369,6 +370,12 @@ export const AgentAProposedActionSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('send_test_payment_link'),
     offering_code: IdentifierSchema,
+  }).strict(),
+  z.object({
+    type: z.literal('send_zelle_instructions'),
+    offering_code: IdentifierSchema, payment_plan: z.literal('one_time'),
+    promotion_code: IdentifierSchema.optional(),
+    channel_selection: z.object({ source_message_id: z.string().uuid(), source_quote: z.string().trim().min(1).max(2048) }).strict(),
   }).strict(),
   z.object({
     type: z.literal('send_payment_link'),

@@ -293,7 +293,7 @@ function rejectionConcernsPaymentLinkV1(
   proposals: ReadonlyArray<AgentATurnProposalV1>,
 ): boolean {
   if (rejection === null) return false
-  const linkProposal = proposals.some((proposal) => proposal.proposed_action.type === 'send_payment_link'
+  const linkProposal = proposals.some((proposal) => (proposal.proposed_action.type === 'send_payment_link' || proposal.proposed_action.type === 'send_zelle_instructions')
     || proposal.move.move === 'request_payment_link'
     || proposal.move.secondary_moves.includes('request_payment_link'))
   return rejection.rejections.some((reason) => reason.subject === 'send_payment_link'
@@ -316,7 +316,7 @@ function backendCommitTurnRejectionV1(input: {
   const requirements = input.context.capabilities.required_contact_fields
   const callRequest = input.proposal.proposed_action.type === 'request_call_now'
     || input.proposal.move.move === 'request_call'
-  const paymentRequest = input.proposal.proposed_action.type === 'send_payment_link'
+  const paymentRequest = (input.proposal.proposed_action.type === 'send_payment_link' || input.proposal.proposed_action.type === 'send_zelle_instructions')
     || input.proposal.proposed_action.type === 'send_test_payment_link'
     || input.proposal.move.move === 'request_payment_link'
   const relevantMissing = callRequest
@@ -389,6 +389,9 @@ function backendCommitTurnRejectionV1(input: {
     push('ACTION_NOT_AUTHORIZED', 'phone_confirmation_pending')
   } else if (reason === 'CALL_PHONE_INVALID') {
     push('MISSING_INTAKE', 'telefono')
+  } else if (reason.startsWith('ZELLE_')) {
+    push('ACTION_NOT_AUTHORIZED', 'send_zelle_instructions')
+    push('ACTION_NOT_AUTHORIZED', reason.toLowerCase())
   } else if (reason === 'PAYMENT_CONTACT_REQUIRED') {
     // Link without a customer-written email (owner 2026-12-15): ask for it in this chat.
     push('MISSING_INTAKE', missingSubject)
@@ -410,6 +413,10 @@ function backendCommitTurnRejectionV1(input: {
   const promotionAcceptancePending = input.context.capabilities.course_bonus?.may_accept_offer === true
   if (input.context.capabilities.may_send_payment_link && !promotionAcceptancePending) {
     actions.push('send_payment_link')
+  }
+  if (input.context.capabilities.may_send_zelle_instructions && !reason.startsWith('ZELLE_')) actions.push('send_zelle_instructions')
+  if (reason.startsWith('ZELLE_')) {
+    const stripe = actions.indexOf('send_payment_link'); if (stripe >= 0) actions.splice(stripe, 1)
   }
   if ((input.context.catalog.test_payment_options?.length ?? 0) > 0) actions.push('send_test_payment_link')
   if (sendableProgramCodesV1(input.context).length > 0) actions.push('send_course_program')
@@ -1450,7 +1457,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             // Owner D2 (2026-11-18): when the turn was a payment-link request that still lacks level
             // or plan, the question with the canonical options replaces the generic clarification.
             const linkIntent = precommitModelAuthoredCandidates.some(({ proposal }) => (
-              proposal.proposed_action.type === 'send_payment_link'
+              (proposal.proposed_action.type === 'send_payment_link' || proposal.proposed_action.type === 'send_zelle_instructions')
               || proposal.move.move === 'request_payment_link'
               || proposal.move.secondary_moves.includes('request_payment_link')))
             pipelineFailureDecision = (linkIntent ? paymentRequirementsQuestionDecision(owned) : null)
