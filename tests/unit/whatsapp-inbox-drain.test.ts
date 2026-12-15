@@ -22,7 +22,7 @@ describe('direct inbox drain', () => {
     const result = await drainWhatsAppInbox({ enabled: true, jobs, processCapture: vi.fn().mockRejectedValue(new Error('offline')),
       processStatus: vi.fn(), limit: 1, deadlineMs: 1000, workerId: 'test' });
     expect(result.failed).toBe(1);
-    expect(jobs.retry).toHaveBeenCalledWith(expect.objectContaining({...job,resultReason:'WHATSAPP_PROCESSING_FAILED'}));
+    expect(jobs.retry).toHaveBeenCalledWith(expect.objectContaining({...job,resultReason:'WHATSAPP_PROCESSING_FAILED'}), undefined);
     expect(jobs.finish).not.toHaveBeenCalled();
   });
   it('persists a superseded reason and counts rejected settlement without completing stale work', async () => {
