@@ -76,8 +76,8 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
        WHERE NOT EXISTS(SELECT 1 FROM pg_index x WHERE x.indexrelid=to_regclass(i.name) AND x.indisvalid AND x.indisready)
      UNION ALL SELECT m.signature||' (definition predates migration '||m.migration||')'
        FROM jsonb_to_recordset(${jsonbParam(db,[...REQUIRED_FUNCTION_MARKERS])}) AS m(signature text,marker text,migration text)
-       WHERE to_regprocedure(m.signature) IS NULL
-         OR position(m.marker in pg_get_functiondef(to_regprocedure(m.signature)))=0`);
+       WHERE to_regprocedure(m.signature) IS NOT NULL
+         AND position(m.marker in pg_get_functiondef(to_regprocedure(m.signature)))=0`);
    missingSchema=missing.map(row=>row.name);
   }catch{missingSchema=null;}
   add('schema_objects',missingSchema!==null&&missingSchema.length===0,missingSchema===null?'SCHEMA_OBJECTS_UNKNOWN':'SCHEMA_OBJECTS_MISSING');

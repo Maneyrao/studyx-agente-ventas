@@ -11,6 +11,8 @@ export const REQUIRED_SCHEMA_FUNCTIONS = [
   'studyx_private.whatsapp_public_inbox_claim(text,integer,uuid,text,text,boolean,integer)',
   'studyx_private.whatsapp_system_settle(uuid,uuid,text,text,text,timestamp with time zone)',
   'studyx_private.whatsapp_system_job_stats(uuid,text,text)',
+  'studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)',
+  'studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)',
   'studyx_private.whatsapp_uncertain_send_count(uuid,text,text)',
   'studyx_private.whatsapp_timeout_uncertain_sends(uuid,text,text)',
   'studyx_private.whatsapp_release_quarantine(text,timestamp with time zone,timestamp with time zone,boolean,boolean)',
@@ -42,4 +44,6 @@ export const REQUIRED_FUNCTION_MARKERS = [
   { signature: 'studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)', marker: 'WHATSAPP_JOB_DEADLINE', migration: '20261215030002' },
   { signature: 'studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)', marker: "last_reason_code='WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'", migration: '20261215030002' },
   { signature: 'studyx_private.whatsapp_public_quarantine(uuid,text,text)', marker: 'job_enqueued_at', migration: '20261215050002' },
+  { signature: 'studyx_private.whatsapp_release_quarantine(text,timestamp with time zone,timestamp with time zone,boolean,boolean)', marker: 'fulfillment_jobs', migration: '20261216080001' },
+  { signature: 'studyx_private.ops_obligations(integer)', marker: 'effects_quarantined', migration: '20261216080001' },
 ] as const;

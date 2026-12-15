@@ -2,7 +2,7 @@ import { callDestinationQuoteContainsPhoneV1, callDestinationWithinVerifiedCount
 import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
-import { loadWhatsAppPilotScope, isWhatsAppPilotAllowed, type WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
+import { loadWhatsAppPilotScope, inspectWhatsAppPilotScope, isWhatsAppPilotAllowed, type WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
 import { loadDeploymentLine } from '../domain/deployment-line';
 /** Signed, persisted ingress proves the participant; caller-supplied IDs cannot grant permission. */
 export async function isPilotCaptureAllowed(db: DbClient, scope: WhatsAppScope, captureId: string, effect: WhatsAppPilotEffect = 'turn'): Promise<boolean> {
@@ -93,8 +93,21 @@ export async function isPilotEffectAllowed(db: DbClient, input: { workspaceId: s
 
 }
 
+/**
+ * C-01: a configured-but-broken pilot scope means "nobody is known to be allowed", not "everybody is denied".
+ * While it is broken, no paid-sale effect (payment, alta, post-sale notice, projection) may be quarantined: the
+ * quarantine is not reversible without SQL and the person already paid. Callers leave the work pending (it is retried
+ * when the config is fixed). `loadWhatsAppPilotScope` logs `config.invalid` once per reason.
+ */
+export function isPilotScopeConfigInvalid(): boolean {
+  loadWhatsAppPilotScope();
+  return inspectWhatsAppPilotScope().status === 'invalid';
+}
+
 /** Quarantine only proven Meta work before attempts; in-flight/uncertain ledgers stay intact. */
 export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollment' | 'projection' | 'post_sale' | 'followup'): Promise<void> {
+  // Paid-sale effects only: commercial follow-ups/calls keep failing closed (nobody is waiting on them having paid).
+  if (effect !== 'followup' && isPilotScopeConfigInvalid()) return;
   const scope = loadWhatsAppPilotScope();
   const policy = scope;
   const workspaceSlug = process.env.BUSINESS_WORKSPACE_SLUG?.trim()||null;
@@ -205,6 +218,7 @@ export async function isPilotPaymentEffectAllowed(db:DbClient,input:{paymentId:s
    if(await isPilotEffectAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:p.source_conversation_id},effect))return true;
    if(!p.meta_origin && p.financial_source_verified)return true;
  }else if(!p.meta_origin)return true;
+ if(isPilotScopeConfigInvalid())return false;
  await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${input.paymentId}::uuid`;
  if(effect==='enrollment')await db`UPDATE fulfillment_jobs SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE payment_id=${input.paymentId}::uuid`;
  if(effect==='post_sale')await db`UPDATE post_sale_notifications SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE payment_id=${input.paymentId}::uuid`;
@@ -235,6 +249,7 @@ export async function isPilotProjectionEffectAllowed(db:DbClient,input:{projecti
      allowed=origins.length===1 && await isPilotEffectAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:origins[0].conversation_id},'projection');
    }
  }else allowed=!row.meta_origin || await isPilotEffectAllowed(db,{workspaceId:input.workspaceId,contactId:input.contactId,conversationId:null},'projection');
+ if(!allowed&&isPilotScopeConfigInvalid())return false;
  if(!allowed)await db`UPDATE sheet_projection_rows SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${input.projectionRowId}::uuid`;
  return allowed;
 }

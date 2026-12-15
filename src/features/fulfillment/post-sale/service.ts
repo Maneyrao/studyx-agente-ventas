@@ -1,5 +1,5 @@
 import { laneOn, SYSTEM_JOB_LEASE_LOST } from '@/features/messaging/domain/whatsapp-system-lane';
-import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotPaymentEffectAllowed, isPilotScopeConfigInvalid, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
 import { fallbackPostSaleNarrative } from '@/shared/conversation/post-sale-instructions';
 import { generatePostSaleNarrative } from './narrative';
@@ -266,6 +266,8 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   const db = deps.db ?? defaultDb;
   const managed = loadBotpressManagedMessagingConfig();
   const fetchImpl = deps.fetchImpl ?? fetch;
+  // C-01: broken pilot scope config -> notices stay pending (nothing is quarantined, claimed or sent).
+  if (isPilotScopeConfigInvalid()) return { dispatched: 0 };
   await quarantinePilotEffectQueue(db,'post_sale');
   await supersedePostSalePredecessors(db, { paymentId });
   // Regardless of the writer flag: rows queued before the flag went off must still be reclaimed.
@@ -562,6 +564,7 @@ export async function runPostSaleLaneJob(job: WhatsAppSystemJob, deps: Deps = {}
   if (!row || row.quarantined || row.claim_token !== token || !['queued', 'processing'].includes(row.status)) return notQueued('POST_SALE_LEDGER_NOT_QUEUED');
   const [source] = await sources(db, config, id, undefined, true);
   if (!source) return notQueued('POST_SALE_SOURCE_UNAVAILABLE');
+  if (isPilotScopeConfigInvalid()) return { outcome: 'retryable', reason: 'PILOT_CONFIG_INVALID' };
   if (!await isPilotPaymentEffectAllowed(db, { paymentId: source.payment_id, workspaceId: source.workspace_id, contactId: source.contact_id }, 'post_sale')) {
     return notQueued('PILOT_SCOPE_DENIED');
   }
