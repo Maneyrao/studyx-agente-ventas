@@ -33,10 +33,12 @@ describe('post-commit inbox wakeup', () => {
     capture.mockRejectedValueOnce(new Error('db unavailable'));
     expect((await POST(request())).status).toBe(503); expect(after).not.toHaveBeenCalled();
   });
-  it('captures a statuses-only webhook without waking a drain', async () => {
+  it('wakes only a short drain for a statuses-only webhook (a call or bonus may wait on the receipt)', async () => {
     capture.mockResolvedValueOnce(undefined);
     expect((await POST(request({ statuses: [deliveredStatus] }))).status).toBe(200);
-    expect(capture).toHaveBeenCalledOnce(); expect(after).not.toHaveBeenCalled();
+    expect(capture).toHaveBeenCalledOnce(); expect(after).toHaveBeenCalledOnce();
+    await after.mock.calls[0][0]();
+    expect(drain).toHaveBeenCalledWith({ deadlineMs: 10_000, limit: 4 });
   });
   it('still wakes a drain when a webhook mixes statuses with a message', async () => {
     capture.mockResolvedValueOnce(undefined);

@@ -100,10 +100,12 @@ export async function POST(request: NextRequest) {
   try {
     if (events.length > 0) {
       await captureWhatsAppWebhookBatch(config.workspaceSlug, config.account, events);
-      // Receipts alone start no turn; the recovery sweep settles them, so they do not each launch a 45 s drain.
-      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true' && events.some(event => event.kind === 'message')) {
+      // A message gets the full drain. Receipts get a short one: a call, a course bonus or material can be waiting on
+      // delivery, so they must not wait for the minute cron, but they do not each launch a 45 s drain either.
+      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true') {
+        const hasMessage = events.some(event => event.kind === 'message');
         after(async () => {
-          try { await drainWhatsAppInbox({ deadlineMs: 45_000, limit: 8 }); }
+          try { await drainWhatsAppInbox(hasMessage ? { deadlineMs: 45_000, limit: 8 } : { deadlineMs: 10_000, limit: 4 }); }
           catch { logger.error({ event: 'whatsapp.inbox.wakeup_failed' }); }
         });
       }
