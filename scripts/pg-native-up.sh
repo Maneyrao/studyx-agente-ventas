@@ -50,7 +50,7 @@ fi
 rm -rf "${CLUSTER}"
 mkdir -p "${CLUSTER}"
 
-"${PG17_BIN}/initdb" -D "${CLUSTER}" --auth=trust --username="${TEST_USER}" >/dev/null
+"${PG17_BIN}/initdb" -D "${CLUSTER}" --auth=trust --encoding=UTF8 --username="${TEST_USER}" >/dev/null
 
 "${PG17_BIN}/pg_ctl" \
   -D "${CLUSTER}" \

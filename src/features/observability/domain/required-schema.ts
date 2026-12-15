@@ -33,6 +33,7 @@ export const REQUIRED_SCHEMA_COLUMNS = [
 ] as const;
 /** Indexes the claim depends on for its cost; an INVALID index (failed CONCURRENTLY build) counts as missing. */
 export const REQUIRED_SCHEMA_INDEXES = [
+  { name: 'studyx_private.whatsapp_inbox_direct_batch_id', migration: '20261216080004' },
   { name: 'studyx_private.whatsapp_inbox_unjobbed', migration: '20261215030001' },
   { name: 'studyx_private.whatsapp_inbox_unjobbed_public', migration: '20261215050002' },
 ] as const;
@@ -41,6 +42,7 @@ export const REQUIRED_SCHEMA_INDEXES = [
  * definition must contain a token only the new version has.
  */
 export const REQUIRED_FUNCTION_MARKERS = [
+  { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: 'job_enqueued_at', migration: '20261216080003' },
   { signature: 'studyx_private.whatsapp_inbox_claim(text,integer,uuid,text,text,text,integer)', marker: 'job_enqueued_at', migration: '20261215030001' },
   { signature: 'studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)', marker: 'WHATSAPP_JOB_DEADLINE', migration: '20261215030002' },
   { signature: 'studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)', marker: "last_reason_code='WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'", migration: '20261215030002' },
