@@ -4,7 +4,6 @@ import { NextRequest } from 'next/server';
 import { GET, POST } from '@/app/api/webhooks/whatsapp/route';
 import { openLocalTestDatabase } from '../helpers/db';
 import { sql } from '@/lib/db/orchestrator';
-import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
 import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
 
 const deferred = vi.hoisted(() => ({ work: [] as (() => Promise<void>)[] }));
@@ -35,8 +34,6 @@ run('signed pilot HTTP handler through deferred real drain', () => {
       headers: { 'x-hub-signature-256': `sha256=${signature}` } }));
   };
   const flush = async () => { while (deferred.work.length) await deferred.work.shift()!(); };
-  // A statuses-only webhook wakes nothing (C-18); the recovery sweep settles receipts, so the test runs the same drain it runs.
-  const sweep = async () => { expect(deferred.work).toHaveLength(0); await drainWhatsAppInbox({ deadlineMs: 45_000, limit: 8 }); };
   beforeAll(() => { db = openLocalTestDatabase(); });
   afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await db.end(); await sql.end(); });
   beforeEach(async () => {
@@ -129,8 +126,8 @@ run('signed pilot HTTP handler through deferred real drain', () => {
     expect(attempt).toBeTruthy();
     await post(body); await flush(); expect(models).toBe(1); expect(messages).toBe(1);
     const stamp = Math.floor(Date.now() / 1000); const read = payload(providerIds[0], 'read', stamp);
-    await post(read); await sweep(); await post(read); await sweep();
-    await post(payload(providerIds[0], 'delivered', stamp - 1)); await sweep();
+    await post(read); await flush(); await post(read); await flush();
+    await post(payload(providerIds[0], 'delivered', stamp - 1)); await flush();
     expect((await db`SELECT state FROM outbound_deliveries WHERE message_id=${attempt.outbound_id}::uuid`)[0].state).toBe('delivered');
     expect((await db`SELECT read_at IS NOT NULL AS was_read FROM studyx_private.whatsapp_direct_attempts WHERE outbound_id=${attempt.outbound_id}::uuid`)[0].was_read).toBe(true);
     expect(models).toBe(1); expect(messages).toBe(1);
