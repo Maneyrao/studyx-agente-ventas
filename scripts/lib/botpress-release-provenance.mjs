@@ -10,7 +10,7 @@ import ts from 'typescript';
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
 export const BOT_RELEASE_BASE_SHA = '948914e5f3c35a9d461cee519089bdc6ba799fd4';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v227';
-export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v134';
+export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v135';
 export const BOT_RELEASE_INSTRUMENTATION_VERSION = 'studyx-release-provenance-v1';
 export const BOT_RELEASE_SOURCE_PATHS = Object.freeze([
   'botpress-agent/src/lib/observability/persist-turn-evidence.ts',
