@@ -16,7 +16,7 @@ const completeIntake = {
 };
 
 function writtenWhatsappEmail(): CallIntakeEvidenceV1 {
-  return { direction: 'inbound', message_type: 'text', channel: 'whatsapp' };
+  return { direction: 'inbound', message_type: 'text', channel: 'whatsapp', ingested: true };
 }
 
 describe('evaluateCallIntakeReadinessV1 (owner 2026-12-15: a call needs only the first name)', () => {
@@ -83,10 +83,27 @@ describe('evaluatePaymentContactRequirementsV1 (A4: the link needs an email writ
       .toEqual([{ field: 'correo', reason: 'written_whatsapp_email_required' }]);
   });
 
+  it('rejects absent or failed provider ingestion proof', () => {
+    for (const ingested of [undefined, false]) {
+      expect(evaluatePaymentContactRequirementsV1({ intake: completeIntake,
+        email_evidence: { direction: 'inbound', message_type: 'text', channel: 'whatsapp', ingested },
+      })).toEqual([{ field: 'correo', reason: 'written_whatsapp_email_required' }]);
+    }
+  });
+
+  it('blocks every pending correction while preserving call readiness', () => {
+    const result = evaluateCallIntakeReadinessV1({ intake: completeIntake,
+      email_evidence: writtenWhatsappEmail(), pending_fields: ['nombre', 'apellido', 'correo', 'telefono'] });
+    expect(result.status).toBe('ready');
+    expect(result.payment_requirements).toHaveLength(4);
+    expect(paymentGateIntakeV1(completeIntake, result.payment_requirements))
+      .toEqual({ nombre: null, apellido: null, correo: null, telefono: null });
+  });
+
   it('treats a message without message_type metadata as text', () => {
     expect(evaluatePaymentContactRequirementsV1({
       intake: completeIntake,
-      email_evidence: { direction: 'inbound', message_type: null, channel: 'whatsapp' },
+      email_evidence: { direction: 'inbound', message_type: null, channel: 'whatsapp', ingested: true },
     })).toEqual([]);
   });
 

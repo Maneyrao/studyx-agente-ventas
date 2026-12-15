@@ -43,12 +43,24 @@ export interface StoredContactProfileFieldV1 {
   };
 }
 
+/**
+ * A replacement of an already confirmed value the customer has not yet
+ * reconfirmed (owner 2026-12-15). It lives only for the one customer batch that
+ * answers the reconfirmation question: see `livePendingCorrectionFieldsV1`.
+ */
+export interface PendingCorrectionV1 {
+  value: string;
+  source_message_id: string;
+  proposed_batch_id: string;
+}
+
 export interface StoredContactProfileV1 {
   schema_version: 1;
   owner: 'agent_a_v1';
   version: number;
   fields: Record<ContactProfileFieldV1, StoredContactProfileFieldV1>;
   external_receipts_v1?: Record<string, ContactProfileReceiptV1>;
+  pending_corrections?: Partial<Record<ContactProfileFieldV1, PendingCorrectionV1>>;
 }
 
 interface ContactProfileRowV1 {
@@ -151,6 +163,7 @@ function normalizeFieldValue(field: ContactProfileFieldV1, value: string): strin
 
 interface AuthorizedSourceV1 {
   id: string;
+  batch_id: string | null;
   content: string;
   conversation_seq: number | string;
   message_type: string | null;
@@ -168,14 +181,110 @@ async function isWrittenWhatsappSourceV1(
       message.direction = 'inbound'
       AND COALESCE(message.metadata->>'message_type', 'text') = 'text'
       AND conversation.channel = 'whatsapp'
+      AND event.id IS NOT NULL
+      AND NULLIF(btrim(event.external_message_id), '') IS NOT NULL
+        AND NULLIF(btrim(event.payload->>'provider_message_id'), '') IS NOT NULL
+        AND message.metadata->>'provider_message_id' = event.payload->>'provider_message_id'
+      AND COALESCE(message.metadata->>'origin', '') <> 'synthetic'
+      AND NOT (COALESCE(message.metadata, '{}'::jsonb) ? 'system')
     ) AS authorized
     FROM messages AS message
     JOIN conversations AS conversation ON conversation.id = message.conversation_id
+    LEFT JOIN channel_events AS event ON event.id = message.source_event_id
+      AND event.event_kind = 'inbound_message' AND event.direction IS DISTINCT FROM 'outbound'
     WHERE message.id = ${sourceMessageId}::uuid
       AND message.contact_id = ${contactId}::uuid
     LIMIT 1
   `;
   return source?.authorized === true;
+}
+
+function dropPendingCorrection(profile: StoredContactProfileV1, field: ContactProfileFieldV1): void {
+  if (!profile.pending_corrections?.[field]) return;
+  delete profile.pending_corrections[field];
+  if (Object.keys(profile.pending_corrections).length === 0) delete profile.pending_corrections;
+}
+
+/**
+ * Pending corrections that still block the payment link. A pending lives for
+ * exactly one answer: once any later inbound batch has completed (the customer
+ * replied and the turn ended) it is dead, so a customer is never trapped.
+ */
+export async function livePendingCorrectionsV1(
+  db: DbClient,
+  contactId: string,
+  profile: StoredContactProfileV1,
+): Promise<Array<{ field: ContactProfileFieldV1; value: string; source_message_id: string }>> {
+  const live: Array<{ field: ContactProfileFieldV1; value: string; source_message_id: string }> = [];
+  for (const field of FIELDS) {
+    const pending = profile.pending_corrections?.[field];
+    if (!pending) continue;
+    const [answered] = await db<Array<{ answered: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1 FROM inbound_batches later, inbound_batches proposing
+        WHERE proposing.id = ${pending.proposed_batch_id}::uuid
+          AND later.contact_id = ${contactId}::uuid
+          AND later.id <> proposing.id
+          AND later.state = 'completed'
+          AND later.created_at > proposing.created_at
+      ) AS answered
+    `;
+    if (answered?.answered !== true) {
+      live.push({ field, value: pending.value, source_message_id: pending.source_message_id });
+    }
+  }
+  return live;
+}
+
+function deliveredValueMentionV1(field: ContactProfileFieldV1, content: string, value: string): boolean {
+  if (field === 'telefono') return extractDeclaredPhones(content).some(phone => normalizeFieldValue('telefono', phone) === value);
+  return foldedText(content).includes(foldedText(value));
+}
+
+/**
+ * Proof that the customer reconfirmed a replacement. The cited message carries
+ * the new value; then a DELIVERED assistant reply repeated that value back; and
+ * the current batch is the customer's first answer to it (no other inbound in
+ * between). Same shape as the phone confirmation proof.
+ */
+async function hasDeliveredReconfirmationV1(db: DbClient, input: {
+  contactId: string; conversationId: string; batchId: string; sourceMessageId: string;
+  field: ContactProfileFieldV1; value: string;
+}): Promise<boolean> {
+  const candidates = await db<Array<{ content: string }>>`
+    SELECT reply.content
+    FROM messages source
+    JOIN messages reply ON reply.conversation_id = source.conversation_id
+      AND reply.contact_id = source.contact_id AND reply.direction = 'outbound'
+      AND reply.created_at > source.created_at
+    JOIN outbound_deliveries delivery ON delivery.message_id = reply.id
+      AND delivery.contact_id = reply.contact_id AND delivery.conversation_id = reply.conversation_id
+      AND delivery.destination = (SELECT phone FROM contacts WHERE id = source.contact_id)
+      AND delivery.state IN ('submitted', 'delivered')
+      AND NULLIF(btrim(delivery.provider_message_id), '') IS NOT NULL
+    CROSS JOIN LATERAL (
+      SELECT min(answer.created_at) AS first_at FROM messages answer
+      WHERE answer.batch_id = ${input.batchId}::uuid AND answer.direction = 'inbound'
+    ) batch
+    WHERE source.id = ${input.sourceMessageId}::uuid AND source.contact_id = ${input.contactId}::uuid
+      AND source.direction = 'inbound' AND source.conversation_id = ${input.conversationId}::uuid
+      AND batch.first_at IS NOT NULL
+      AND COALESCE(delivery.submitted_at, delivery.delivered_at) <= batch.first_at
+      AND reply.created_at < batch.first_at
+      AND NOT EXISTS (
+        SELECT 1 FROM messages between_msg
+        WHERE between_msg.conversation_id = reply.conversation_id AND between_msg.direction = 'inbound'
+          AND between_msg.created_at > reply.created_at AND between_msg.created_at < batch.first_at
+          AND between_msg.batch_id IS DISTINCT FROM ${input.batchId}::uuid
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM messages newer WHERE newer.conversation_id = reply.conversation_id
+          AND newer.direction = 'outbound' AND newer.created_at > reply.created_at
+          AND newer.created_at < batch.first_at AND newer.in_reply_to IS DISTINCT FROM reply.in_reply_to
+      )
+    ORDER BY reply.created_at DESC LIMIT 6
+  `;
+  return candidates.some(reply => deliveredValueMentionV1(input.field, reply.content, input.value));
 }
 
 /** Local sequence orders one conversation; immutable ingress time fences older evidence across conversations. */
@@ -275,6 +384,11 @@ export async function applyStructuredVoiceContactProfileV1(db: DbClient, input: 
     }
     if (stale) { reject('STALE_SOURCE'); continue; }
     if (current.value === value) continue;
+    // Voice observations cannot replace a confirmed identity without a later
+    // written customer turn reconfirming the replacement.
+    if (current.status === 'confirmed' && current.value !== null && current.source !== 'channel') {
+      reject('RECONFIRMATION_REQUIRED'); continue;
+    }
     profile.fields[field] = { value, status: 'confirmed', source: 'legacy', source_message_id: null,
       source_conversation_id: call.conversation_id, source_seq: null, source_quote: null, version: profile.version + 1,
       voice_evidence: { kind: input.source.kind, call_id: input.callId, event_key: input.source.event_key,
@@ -360,7 +474,7 @@ export async function applyContactProfileUpdatesV1(db: DbClient, input: ContactP
   const profile = structuredClone(isAgentOwnedContactProfileV1(contact.contact_profile_v1)
     ? contact.contact_profile_v1 : bootstrapContactProfileV1(contact));
   const sources = await db<AuthorizedSourceV1[]>`
-    SELECT message.id, message.content, message.conversation_seq,
+    SELECT message.id, message.batch_id, message.content, message.conversation_seq,
       COALESCE(message.metadata->>'message_type', 'text') AS message_type,
       conversation.channel
     FROM messages AS message
@@ -396,6 +510,8 @@ export async function applyContactProfileUpdatesV1(db: DbClient, input: ContactP
     // this turn as the withdrawal source and fences older confirmation proof.
     const sameValue = update.operation !== 'retract'
       && equivalentFieldValueV1(update.field, current.value, normalized.value);
+    // Repeating the stored value, or withdrawing the field, ends any pending replacement.
+    if (sameValue || update.operation === 'retract') dropPendingCorrection(profile, update.field);
     if (sameValue) {
       const promotesWrittenWhatsappEmail = update.field === 'correo'
         && source.message_type === 'text'
@@ -408,10 +524,30 @@ export async function applyContactProfileUpdatesV1(db: DbClient, input: ContactP
       && !(update.field === 'telefono' && current.source === 'channel')) {
       reject('CORRECTION_REQUIRED'); continue;
     }
+    // Owner 2026-12-15: a confirmed value is replaced only after the customer
+    // reconfirmed the new one in answer to a delivered reply that repeated it.
+    const replacesConfirmed = !sameValue && update.operation === 'correct'
+      && current.status === 'confirmed' && current.value !== null && normalized.value !== null
+      && !(update.field === 'telefono' && current.source === 'channel');
+    if (replacesConfirmed && !await hasDeliveredReconfirmationV1(db, {
+      contactId: turn.contact_id, conversationId: turn.conversation_id, batchId: input.batch_id,
+      sourceMessageId: source.id, field: update.field, value: normalized.value!,
+    })) {
+      if (source.batch_id === input.batch_id) {
+        profile.pending_corrections = { ...profile.pending_corrections,
+          [update.field]: { value: normalized.value!, source_message_id: source.id, proposed_batch_id: input.batch_id } };
+      }
+      reject('RECONFIRMATION_REQUIRED'); continue;
+    }
+    dropPendingCorrection(profile, update.field);
     profile.fields[update.field] = { value: normalized.value, status: update.operation === 'retract' ? 'retracted' : 'confirmed',
       source: 'agent_a_v1', source_message_id: source.id, source_conversation_id: turn.conversation_id,
       source_quote: update.source_quote, source_seq: sourceSeq, version: profile.version + 1 };
     accepted.push(update.field);
+  }
+  for (const field of FIELDS) {
+    const pending = profile.pending_corrections?.[field];
+    if (pending && pending.proposed_batch_id !== input.batch_id) dropPendingCorrection(profile, field);
   }
   if (accepted.length > 0) profile.version += 1;
   const values = contactProfileValuesV1(profile);

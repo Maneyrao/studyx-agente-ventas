@@ -644,7 +644,6 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
    */
   private async convergeRetellAnalysis(db: SqlExecutor, callId: string, analysis: CallAnalysis): Promise<void> {
     const email = analysis.email_capturado;
-    if (!email) return;
     const rows = await db<Array<{
       contact_id: string;
       workspace_id: string;
@@ -704,8 +703,9 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     const row = rows[0];
     if (!row) return;
 
-    let canonical: ReturnType<typeof contactProfileValuesV1> | null = null;
-    if (isAgentOwnedContactProfileV1(row.contact_profile_v1)) {
+    let canonical: ReturnType<typeof contactProfileValuesV1> | null = isAgentOwnedContactProfileV1(row.contact_profile_v1)
+      ? contactProfileValuesV1(row.contact_profile_v1) : null;
+    if (canonical && email) {
       const [source] = await db<Array<{ id: string; event_id: string; occurred_at: Date | string }>>`
         SELECT id, event_id, occurred_at FROM call_events WHERE call_id = ${callId}::uuid
           AND provider = 'retell' AND event_type = 'analyzed' AND payload#>>'{analysis,email_capturado}' = ${email}
@@ -719,8 +719,7 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
       if (result.receipt.rejections.length) return;
       canonical = contactProfileValuesV1((await loadContactProfileV1(row.contact_id, db))!);
     }
-    const canonicalEmail = canonical ? canonical.correo : email;
-    if (!canonicalEmail) return;
+    const canonicalEmail = (canonical ? canonical.correo : email ?? row.email) ?? '';
     const identity = canonical ? { nombre: canonical.nombre ?? '', apellido: canonical.apellido ?? '' }
       : row.name ? splitFullName(row.name) : null;
     if (!identity?.nombre.trim()) return; // surname is optional after a call (owner 2026-12-15)
@@ -775,7 +774,7 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     // A late event cannot win the outbox ordering fence and then mutate the
     // canonical contact independently of that projection decision.
     if (!projection?.changed) return;
-    if (!canonical && row.email !== email) {
+    if (!canonical && email && row.email !== email) {
       await db`
         UPDATE contacts
         SET email = ${email}

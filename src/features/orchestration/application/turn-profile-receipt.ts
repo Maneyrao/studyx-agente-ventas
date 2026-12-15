@@ -23,9 +23,9 @@ export const ContactProfileReceiptSchema = z.object({
         reason: z.enum(['missing', 'written_whatsapp_confirmation_required']),
       }).strict()).max(4),
       payment_requirements: z.array(z.object({
-        field: z.enum(['nombre', 'apellido', 'correo']),
-        reason: z.enum(['missing', 'written_whatsapp_email_required']),
-      }).strict()).max(3).optional(),
+        field: z.enum(['nombre', 'apellido', 'correo', 'telefono']),
+        reason: z.enum(['missing', 'written_whatsapp_email_required', 'reconfirmation_required']),
+      }).strict()).max(4).optional(),
     }).strict(),
   }).strict().optional(),
 }).strict()

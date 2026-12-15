@@ -1284,6 +1284,23 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:ACTION_NOT_AUTHORIZED');
       }
 
+      // A profile change in this customer turn needs its own later confirmation.
+      const [profileCapture] = await db<Array<{ changed: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM messages m,
+            jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1', '{}'::jsonb)) receipt
+          WHERE m.id = ${turn.id}::uuid
+            AND jsonb_array_length(COALESCE(receipt.value#>'{receipt,accepted_fields}', '[]'::jsonb)) > 0
+        ) AS changed
+      `;
+      if (profileCapture?.changed) throw new DecisionPolicyError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
+
+      // Covers new reservations, revisions and delivery of an existing link.
+      const { loadPaymentContactRequirementsV1: paymentContactGate } = await import('@/lib/repositories/call-intake-readiness.repository');
+      if ((await paymentContactGate(turn.contact_id, db)).length > 0) {
+        throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
+      }
+
       // Rule A automatic acceptance (owner 2026-11-02): the offered direct package
       // is accepted in this same transaction before the link is reserved, so the
       // link carries the exact sealed package without a model accept_promotion.
@@ -1335,6 +1352,11 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         // A plain checkout followed by a newly accepted package is a different
         // obligation and keeps the ordinary reservation path below.
         if (pendingCheckout?.stale && (pendingCheckout.has_package || !action.promotion_code)) {
+          // A revised checkout is a new link: same payment-contact gate as a first reservation.
+          const { loadPaymentContactRequirementsV1: revisedGate } = await import('@/lib/repositories/call-intake-readiness.repository');
+          if ((await revisedGate(turn.contact_id, db)).length > 0) {
+            throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
+          }
           try {
             const revised = await replacePendingCheckoutV1(db, {
               workspace_id: canonicalWorkspaceId,

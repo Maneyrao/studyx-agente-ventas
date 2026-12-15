@@ -12,6 +12,7 @@ import type { DbClient } from '@/lib/db/types';
 import { loadContactIntakeV1 } from './contact-intake.repository';
 import {
   ensureAgentOwnedContactProfileV1,
+  livePendingCorrectionsV1,
   loadContactProfileV1,
   type StoredContactProfileV1,
 } from './contact-profile.repository';
@@ -34,9 +35,17 @@ async function loadEmailEvidenceV1(
   const [row] = await db<Array<CallIntakeEvidenceV1>>`
     SELECT message.direction,
       COALESCE(message.metadata->>'message_type', 'text') AS message_type,
-      conversation.channel
+      conversation.channel,
+      (event.id IS NOT NULL
+        AND NULLIF(btrim(event.external_message_id), '') IS NOT NULL
+        AND NULLIF(btrim(event.payload->>'provider_message_id'), '') IS NOT NULL
+        AND message.metadata->>'provider_message_id' = event.payload->>'provider_message_id'
+        AND COALESCE(message.metadata->>'origin', '') <> 'synthetic'
+        AND NOT (COALESCE(message.metadata, '{}'::jsonb) ? 'system')) AS ingested
     FROM messages AS message
     JOIN conversations AS conversation ON conversation.id = message.conversation_id
+    LEFT JOIN channel_events AS event ON event.id = message.source_event_id
+      AND event.event_kind = 'inbound_message' AND event.direction IS DISTINCT FROM 'outbound'
     WHERE message.id = ${sourceMessageId}::uuid
       AND message.contact_id = ${contactId}::uuid
     LIMIT 1
@@ -98,6 +107,7 @@ export async function loadCallIntakeReadinessV1(
       profile.fields.correo.source_message_id,
       db,
     ),
+    pending_fields: (await livePendingCorrectionsV1(db, contactId, profile)).map(({ field }) => field),
   });
 }
 
@@ -119,5 +129,8 @@ export async function loadPaymentContactRequirementsV1(
     email_evidence: profile
       ? await loadEmailEvidenceV1(contactId, profile.fields.correo.source_message_id, db)
       : null,
+    pending_fields: profile
+      ? (await livePendingCorrectionsV1(db, contactId, profile)).map(({ field }) => field)
+      : [],
   });
 }

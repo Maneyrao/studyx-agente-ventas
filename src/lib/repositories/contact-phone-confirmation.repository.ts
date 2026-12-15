@@ -34,7 +34,9 @@ export async function confirmDeliveredContactPhone(input: {
     }) || profile.fields.telefono.status === 'retracted' && profile.fields.telefono.source_message_id === input.turnId) return false;
   } else if (recorded.declared_phone === input.phone) return true;
   const customerAuthoredCurrentPhone = extractDeclaredPhones(recorded.content).includes(input.phone);
-  if (customerAuthoredCurrentPhone) {
+  const replacesConfirmedPhone = profile?.fields.telefono.status === 'confirmed'
+    && profile.fields.telefono.value !== null && profile.fields.telefono.source !== 'channel';
+  if (customerAuthoredCurrentPhone && !replacesConfirmedPhone) {
     if (profile) {
       const nextProfile = structuredClone(profile);
       nextProfile.version += 1;

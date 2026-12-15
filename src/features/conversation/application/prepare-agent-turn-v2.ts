@@ -297,11 +297,8 @@ export async function prepareAgentTurnV2(input: {
   ]);
   const callIntakeReadiness = strictCallIntakeReadiness ?? evaluateCallIntakeReadinessV1({
     intake: contactIntake ?? { nombre: null, apellido: null, correo: null, telefono: null },
-    // Compatibility for isolated callers; production supplies durable
-    // evidence and the final reservation always revalidates it under lock.
-    email_evidence: contactIntake?.correo
-      ? { direction: 'inbound', message_type: 'text', channel: 'whatsapp' }
-      : null,
+    // A stored email alone never proves customer-written WhatsApp provenance.
+    email_evidence: null,
   });
   const sessionState = loaded
     ? effectiveConversationStateV1(

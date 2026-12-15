@@ -6,8 +6,19 @@ import type { BusinessContextView, CatalogIndexView } from '@/features/orchestra
 import { createDefaultConversationStateV1 } from '@/features/conversation/domain/conversation-planner';
 import {
   AgentTurnV2RejectedError,
-  prepareAgentTurnV2,
+  prepareAgentTurnV2 as prepareAgentTurnV2Impl,
 } from '@/features/conversation/application/prepare-agent-turn-v2';
+
+// Complete-intake fixtures explicitly supply verified written-channel evidence.
+const prepareAgentTurnV2: typeof prepareAgentTurnV2Impl = async (input, deps) => {
+  if (deps.call_intake_readiness || !deps.contact_intake) return prepareAgentTurnV2Impl(input, deps);
+  const intake = await deps.contact_intake(input.turn.contact_id);
+  return prepareAgentTurnV2Impl(input, { ...deps, call_intake_readiness: async () => ({
+    intake, status: intake.nombre ? 'ready' : 'needs_input',
+    requirements: intake.nombre ? [] : [{ field: 'nombre', reason: 'missing' }],
+    payment_requirements: [],
+  }) });
+};
 
 const ids = {
   workspace: '10000000-0000-4000-8000-000000000001',

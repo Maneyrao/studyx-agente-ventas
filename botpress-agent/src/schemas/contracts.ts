@@ -683,8 +683,8 @@ export const ClaimedTurnSchema = z.object({
       reason: z.enum(['missing', 'written_whatsapp_confirmation_required']),
     }).strict()),
     payment_requirements: z.array(z.object({
-      field: z.enum(['nombre', 'apellido', 'correo']),
-      reason: z.enum(['missing', 'written_whatsapp_email_required']),
+      field: z.enum(['nombre', 'apellido', 'correo', 'telefono']),
+      reason: z.enum(['missing', 'written_whatsapp_email_required', 'reconfirmation_required']),
     }).strict()).optional(),
   }).strict().optional(),
   contact_profile: ContactProfileContextV1Schema.nullable().optional(),

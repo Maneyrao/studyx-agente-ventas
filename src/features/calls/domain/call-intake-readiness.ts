@@ -15,10 +15,12 @@ export interface CallIntakeRequirementV1 {
 /** Payment/enrolment needs the email the customer WROTE in WhatsApp. */
 export type PaymentContactRequirementReasonV1 =
   | 'missing'
-  | 'written_whatsapp_email_required';
+  | 'written_whatsapp_email_required'
+  /** The customer changed a confirmed value and has not reconfirmed it yet (A5). */
+  | 'reconfirmation_required';
 
 export interface PaymentContactRequirementV1 {
-  readonly field: 'nombre' | 'apellido' | 'correo';
+  readonly field: ContactIntakeFieldV1;
   readonly reason: PaymentContactRequirementReasonV1;
 }
 
@@ -26,6 +28,13 @@ export interface CallIntakeEvidenceV1 {
   readonly direction: 'inbound' | 'outbound';
   readonly message_type: string | null;
   readonly channel: string;
+  /**
+   * True only when the message came through the real channel ingestion (a
+   * channel_events row with a provider message id) and is not system-marked.
+   * `/api/messages` can insert an inbound row with arbitrary metadata, so
+   * direction/type alone is not proof the customer wrote it. Missing proof fails closed; the loader always sets it.
+   */
+  readonly ingested?: boolean;
 }
 
 export interface CallIntakeReadinessV1 {
@@ -55,6 +64,7 @@ export function unknownCallIntakeReadinessV1(intake: ContactIntakeV1): CallIntak
 
 export function isWrittenWhatsappEmailEvidenceV1(evidence: CallIntakeEvidenceV1 | null): boolean {
   return evidence?.direction === 'inbound'
+    && evidence.ingested === true
     && (evidence.message_type ?? 'text') === 'text'
     && evidence.channel === 'whatsapp';
 }
@@ -62,12 +72,19 @@ export function isWrittenWhatsappEmailEvidenceV1(evidence: CallIntakeEvidenceV1 
 export function evaluatePaymentContactRequirementsV1(input: {
   readonly intake: ContactIntakeV1;
   readonly email_evidence: CallIntakeEvidenceV1 | null;
+  readonly pending_fields?: readonly ContactIntakeFieldV1[];
 }): PaymentContactRequirementV1[] {
   const requirements: PaymentContactRequirementV1[] = [];
-  for (const field of ['nombre', 'apellido'] as const) {
-    if (!(input.intake[field]?.trim())) requirements.push({ field, reason: 'missing' });
+  const pending = new Set(input.pending_fields ?? []);
+  for (const field of ['nombre', 'apellido', 'telefono'] as const) {
+    if (pending.has(field)) requirements.push({ field, reason: 'reconfirmation_required' });
   }
-  if (!(input.intake.correo?.trim())) requirements.push({ field: 'correo', reason: 'missing' });
+  if (pending.has('correo')) requirements.push({ field: 'correo', reason: 'reconfirmation_required' });
+  for (const field of ['nombre', 'apellido'] as const) {
+    if (!pending.has(field) && !(input.intake[field]?.trim())) requirements.push({ field, reason: 'missing' });
+  }
+  if (pending.has('correo')) { /* already reported */ }
+  else if (!(input.intake.correo?.trim())) requirements.push({ field: 'correo', reason: 'missing' });
   else if (!isWrittenWhatsappEmailEvidenceV1(input.email_evidence)) {
     requirements.push({ field: 'correo', reason: 'written_whatsapp_email_required' });
   }
@@ -90,6 +107,7 @@ export function paymentMissingFieldsV1(
 export function evaluateCallIntakeReadinessV1(input: {
   readonly intake: ContactIntakeV1;
   readonly email_evidence?: CallIntakeEvidenceV1 | null;
+  readonly pending_fields?: readonly ContactIntakeFieldV1[];
 }): CallIntakeReadinessV1 {
   // Owner 2026-12-15: before a call only the first name is required. The call
   // number is the verified WhatsApp sender (resolved by the loader); request-call
@@ -104,6 +122,7 @@ export function evaluateCallIntakeReadinessV1(input: {
     payment_requirements: evaluatePaymentContactRequirementsV1({
       intake: input.intake,
       email_evidence: input.email_evidence ?? null,
+      ...(input.pending_fields ? { pending_fields: input.pending_fields } : {}),
     }),
   };
 }
@@ -119,8 +138,12 @@ export function paymentGateIntakeV1<T extends ContactIntakeV1 | undefined>(
   requirements: readonly PaymentContactRequirementV1[] | undefined,
 ): T {
   if (!intake) return intake;
-  const emailUnproven = (requirements ?? []).some(({ field, reason }) => (
-    field === 'correo' && reason === 'written_whatsapp_email_required'
+  const blocked = (requirements ?? []).filter(({ field, reason }) => (
+    reason === 'reconfirmation_required'
+    || (field === 'correo' && reason === 'written_whatsapp_email_required')
   ));
-  return (emailUnproven ? { ...intake, correo: null } : intake) as T;
+  if (blocked.length === 0) return intake;
+  const gated: Record<string, string | null> = { ...intake };
+  for (const { field } of blocked) gated[field] = null;
+  return gated as unknown as T;
 }

@@ -729,7 +729,8 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         updates: proposal.profile_updates ?? [],
         confirmedPhone: proposal.confirmed_phone,
       })
-      if (updates.length > 0 || confirmedPhone) {
+      if (updates.length > 0 || confirmedPhone
+        || owned.call_intake_readiness?.payment_requirements?.some(item => item.reason === 'reconfirmation_required')) {
         const expectedVersion = owned.contact_profile.version
         const phase = profileCapturePhase++
         const receipt = ContactProfileReceiptSchema.parse(await step(
@@ -747,7 +748,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         const paymentRequirements = currentProfile?.call_intake_readiness?.payment_requirements
         owned.contact_intake_missing = (['nombre', 'apellido', 'correo', 'telefono'] as const)
           .filter(field => currentValues[field] === null
-            || (field === 'correo' && (paymentRequirements ?? []).some(item => item.field === 'correo')))
+            || (paymentRequirements ?? []).some(item => item.field === field))
         owned.call_intake_readiness = currentProfile?.call_intake_readiness
           ? {
               status: currentProfile.call_intake_readiness.status,
