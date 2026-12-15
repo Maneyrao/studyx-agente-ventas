@@ -419,7 +419,11 @@ const THIRD_PARTY_CONTACT = /\b(?:te|le|les)\s+(?:contact(?:a|an|ar[aá]n?|e|en)
 const SELF_REVIEW_PROMISE = /\b(?:lo|la)\s+(?:reviso|gestiono|resuelvo|miro)\s+yo\b|\byo\s+(?:lo|la)\s+(?:reviso|gestiono|resuelvo|miro)\b/iu;
 const PAYMENT_NOTICE_IN_CHAT = /\bte\s+aviso\s+(?:por\s+(?:este\s+chat|ac[aá]|aqu[ií]|este\s+medio)\s+)?cuando\s+(?:se\s+(?:confirme|acredite|verifique)|est[eé]\s+(?:confirmad|acreditad|verificad)\w*)\s+(?:el|tu)\s+pago\b/iu;
 
+const RESPONSE_TIME_PROMISE = /\b(?:respond(?:e|en|er[aá]n?)|contest(?:a|an|ar[aá]n?)|recibir[aá]s?\s+(?:una|la)\s+respuesta|(?:una|la)\s+respuesta\s+(?:llega|llegar[aá]))[^.!?;\n]{0,50}\b(?:en|dentro\s+de)\s+(?:unas?|unos?|\d+|una?|dos|tres|pocas?|pocos?)\s*(?:h(?:oras?)?|min(?:utos?)?|d[ií]as?)(?![\p{L}])/iu;
+
 function promisesFutureNotification(sentence: string): boolean {
+  const timedReply = RESPONSE_TIME_PROMISE.exec(sentence);
+  if (timedReply && !/\b(?:no|nunca)\s*$/iu.test(sentence.slice(0, timedReply.index))) return true;
   if (SELF_REVIEW_PROMISE.test(sentence)) return true;
   const scoped = sentence.replace(PAYMENT_NOTICE_IN_CHAT, ' ');
   for (const match of [

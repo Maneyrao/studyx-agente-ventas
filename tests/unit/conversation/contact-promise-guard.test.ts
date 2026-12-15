@@ -14,6 +14,9 @@ describe('promises of human contact or response times', () => {
     'En unas horas te contestan.',
     'Mañana te responden.',
     'El equipo administrativo te contacta por este chat.',
+    'Asistencia al alumno responde en 24 horas.',
+    'El equipo administrativo responderá en dos días.',
+    'Recibirás una respuesta en unos minutos.',
     'Lo reviso yo.',
     'Yo lo reviso y te cuento.',
   ])('removes: %s', (claim) => {
