@@ -8,7 +8,7 @@ import {
 
 const config: AccessTemplateConfig = {
   campusUrl: 'https://campus.example.test/access',
-  officialWhatsapp: '786-916-4372',
+  officialWhatsapp: '+1 786 916 4378',
   studentSupportPhone: '866-217-7282',
   adminEmail: 'info@example.test',
   teachersEmail: 'teachers@example.test',
@@ -20,7 +20,7 @@ const source: AccessTemplateSource = {
   bonus_offerings: [], verified_bonus_enrollments: [],
 };
 const expected = (courses: string, credentials = '📌 USUARIO: student@example.test\n\n📌 CONTRASEÑA: Example.Initial.123\n\nRECUERDA LA «E» EN MAYÚSCULA', pending = '', suggestion = true) =>
-  `Tu acceso ya está habilitado. Bienvenido a Studyx.\n\nCURSOS HABILITADOS\n📚 CURSO PRINCIPAL: Inglés 1${courses}\n\nLINK DIRECTO AL CAMPUS VIRTUAL 👇🏻\n\nhttps://campus.example.test/access\n\n${credentials}\n\n${pending}C A N A L E S  O F I C I A L E S  D E  C O N T A C T O\n\nWHATSAPP OFICIAL DE LA ACADEMIA: 786-916-4372 (solo WhatsApp)\nNÚMERO DE ASISTENCIA AL ALUMNO: 866-217-7282 ☎️📚\nADMINISTRACIÓN: info@example.test\nDEPARTAMENTO DE PROFESORES: teachers@example.test${suggestion ? '\n\nSi quieres, puedes cambiar tu contraseña después de ingresar.' : ''}`;
+  `Tu acceso ya está habilitado. Bienvenido a Studyx.\n\nCURSOS HABILITADOS\n📚 CURSO PRINCIPAL: Inglés 1${courses}\n\nLINK DIRECTO AL CAMPUS VIRTUAL 👇🏻\n\nhttps://campus.example.test/access\n\n${credentials}\n\n${pending}C A N A L E S  O F I C I A L E S  D E  C O N T A C T O\n\nWHATSAPP OFICIAL DE LA ACADEMIA: +1 786 916 4378 (solo WhatsApp)\nNÚMERO DE ASISTENCIA AL ALUMNO: 866-217-7282 ☎️📚\nADMINISTRACIÓN: info@example.test\nDEPARTAMENTO DE PROFESORES: teachers@example.test${suggestion ? '\n\nSi quieres, puedes cambiar tu contraseña después de ingresar.' : ''}`;
 
 describe('owner-authorized deterministic post-sale access template (2026-11-01 exception to prompt:230)', () => {
   it.each([0, 1, 3])('renders exact single-message content with %i verified bonuses', count => {

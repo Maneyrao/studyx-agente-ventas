@@ -30,14 +30,15 @@ describe('Studyx general facts (Gabi manual)', () => {
   it('authorizes the official channels from the welcome message and round-the-clock attention by this chat', () => {
     const { facts } = buildCanonicalFactRegistry({ business_context: null, catalog_index: null });
     const channels = facts.get('studyx:official_channels:v1')?.value;
-    for (const part of ['786-916-4372', '866-217-7282', 'info@mystudyx.com', 'studyxtutorias@gmail.com', 'todos los días, a cualquier hora']) {
+    for (const part of ['+1 786 916 4378', '+1 786 707 6819', '+1 866 217 7282', 'info@mystudyx.com', 'studyxtutorias@gmail.com', 'todos los días, a cualquier hora']) {
       expect(channels).toContain(part);
     }
     const canonical = canonicalTruthSetFromOfferingsV1({ offerings: [], selected_offering_code: null });
-    const reply = 'Sí, son canales oficiales: el WhatsApp de la academia es 786-916-4372 y la asistencia al alumno es 866-217-7282.';
+    const reply = 'Sí, son canales oficiales: los asesores de Studyx son el +1 786 916 4378 y el +1 786 707 6819, y la asistencia al alumno es el +1 866 217 7282.';
     for (const content of [channels!, reply]) {
       expect(enforceCommercialTruthV1({ content, authorized_urls: [], canonical }).violations).toEqual([]);
     }
+    expect(channels).not.toContain('4372');
   });
 
   it('authorizes flexibility but never a concrete schedule', () => {
