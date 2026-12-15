@@ -195,6 +195,7 @@ run('conversation pipeline V1 vertical', () => {
       channel: 'whatsapp',
       integration_id: 'whatsapp-conversation-pipeline-v1',
       external_message_id: externalMessageId,
+      provider_message_id: `pipeline-provider-${identity}-${sequence}`,
       external_conversation_id: conversationExternalId,
       external_user_id: userExternalId,
       phone_e164: phone,

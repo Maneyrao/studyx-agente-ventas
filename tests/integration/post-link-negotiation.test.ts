@@ -1,3 +1,4 @@
+import { seedWrittenPaymentIdentityV1 } from '../helpers/payment-contact-evidence';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -34,6 +35,8 @@ async function fixture(gifts = 0) {
   const [c] = await db!`INSERT INTO contacts(phone,email,name,channel_origin,status) VALUES
     (${'+' + String(Math.floor(100000000000 + Math.random() * 800000000000))},'prueba@example.com','Alumno Prueba','whatsapp','prospecto') RETURNING id`;
   await db!`INSERT INTO workspace_contacts(workspace_id,contact_id,source_channel) VALUES (${w.id},${c.id},'whatsapp')`;
+  vi.stubEnv('BUSINESS_WORKSPACE_SLUG',slug);
+  await seedWrittenPaymentIdentityV1(c.id as string,db!);
   const [v] = await db!`INSERT INTO conversations(contact_id,channel) VALUES (${c.id},'whatsapp') RETURNING id`;
   const courses = await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
     SELECT ${w.id},(ARRAY['introduccion_ecommerce','fotografia_celulares_tiendas_online','publicidad_redes_sociales','instagram_emprendedores','ingles_1'])[n+1],

@@ -1,3 +1,6 @@
+import { withDeliveredReconfirmationV1 } from '../helpers/contact-profile-reconfirmation';
+import { applyContactProfileUpdatesV1, loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { withSerializableTransactionOn } from '@/lib/db/transaction';
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -33,7 +36,8 @@ afterEach(() => vi.unstubAllEnvs());
 run('incident B replay — e-mail correction then «en 12 veces» with an attached gift', () => {
   it('replaces the one-time checkout once, keeps the package and enrolls only the new link', async () => {
     const f = await seedConversationForAgentTurn({ selected_offering_code: 'entrenamiento_funcional', intake_complete: true });
-    await db!`UPDATE contacts SET email='ipsj.thiagomaneyro@gmail.co' WHERE id=${f.contact_id}`;
+    const originalEmail = (await loadContactProfileV1(f.contact_id,db!))!.fields.correo.value!;
+    const correctedEmail = 'student.corrected@example.com';
     await seedPriorModelNegotiation(db!, f);
     const identity = { workspace_id: f.workspace_id, contact_id: f.contact_id, conversation_id: f.conversation_id,
       paid_offering_code: 'entrenamiento_funcional' };
@@ -52,7 +56,7 @@ run('incident B replay — e-mail correction then «en 12 veces» with an attach
       WHERE workspace_id=${f.workspace_id} AND conversation_id=${f.conversation_id}`;
     const [contact] = await db!`SELECT phone FROM contacts WHERE id=${f.contact_id}`;
     const next = (text: string) => processInboundMessage({ schema_version: 1, source: 'botpress', channel: 'whatsapp',
-      integration_id: 'vitest-agent-turn-fixture', external_message_id: randomUUID(),
+      integration_id: 'vitest-agent-turn-fixture', external_message_id: randomUUID(), provider_message_id: randomUUID(),
       external_conversation_id: `agent-turn-fixture-${f.trace_id}`, external_user_id: `agent-turn-fixture-user-${f.trace_id}`,
       phone_e164: contact.phone, trace_id: randomUUID(), identity_owner: 'agent_a_v1',
       message: { type: 'text', text, occurred_at: new Date().toISOString(), reply_to_external_message_id: null } });
@@ -72,10 +76,25 @@ run('incident B replay — e-mail correction then «en 12 veces» with an attach
     expect(first.status).toBe('committed');
     const [old] = await db!`SELECT id,checkout_url,registration_email FROM payments
       WHERE idempotency_key=${`agent-a-payment-link:${f.second_turn_id}`}`;
-    expect(old.registration_email).toBe('ipsj.thiagomaneyro@gmail.co');
+    expect(old.registration_email).toBe(originalEmail);
 
-    // 2. The e-mail is corrected through the profile receipt (persisted .com).
-    await db!`UPDATE contacts SET email='ipsj.thiagomaneyro@gmail.com' WHERE id=${f.contact_id}`;
+    // 2. A typed replacement must survive a delivered question and a later
+    // customer confirmation before the revised checkout may use it.
+    const correction = await next(`Mi correo correcto es ${correctedEmail}`);
+    const token = randomUUID();
+    await db!`UPDATE inbound_batches SET state='claimed',claim_token=${token}::uuid,claimed_by='incident-b-correction',
+      claimed_at=now(),lease_until=now()+interval '5 minutes',representative_turn_id=${correction.turn_id}::uuid
+      WHERE id=${correction.batch.id}::uuid`;
+    const profile = (await loadContactProfileV1(f.contact_id,db!))!;
+    const correctionInput = {turn_id:correction.turn_id,batch_id:correction.batch.id,claim_token:token,expected_version:profile.version,
+      updates:[{field:'correo' as const,value:correctedEmail,operation:'correct' as const,
+        source_message_id:correction.turn_id,source_quote:correctedEmail}]};
+    expect((await withSerializableTransactionOn(db!,tx=>applyContactProfileUpdatesV1(tx,correctionInput))).rejections)
+      .toEqual([{field:'correo',code:'RECONFIRMATION_REQUIRED'}]);
+    expect((await loadContactProfileV1(f.contact_id,db!))!.fields.correo.value).toBe(originalEmail);
+    const reconfirmed = await withDeliveredReconfirmationV1(db!,correctionInput);
+    expect((await withSerializableTransactionOn(db!,tx=>applyContactProfileUpdatesV1(tx,reconfirmed))).accepted_fields).toEqual(['correo']);
+
 
     // 3. «dale mandame el link de pago» + «en 12 veces» in one batch.
     const twelve = await next('dale mandame el link de pago en 12 veces');
@@ -84,7 +103,7 @@ run('incident B replay — e-mail correction then «en 12 veces» with an attach
     expect(replaced.status).toBe('committed');
     const [fresh] = await db!`SELECT id,plan_code,registration_email,promotion_offer_id,accepted_offer_version,checkout_url
       FROM payments WHERE idempotency_key=${`agent-a-payment-link:${twelve.turn_id}`}`;
-    expect(fresh).toMatchObject({ plan_code: 'monthly_12', registration_email: 'ipsj.thiagomaneyro@gmail.com',
+    expect(fresh).toMatchObject({ plan_code: 'monthly_12', registration_email: correctedEmail,
       promotion_offer_id: offer.offer_id, accepted_offer_version: 1 });
     expect(replaced.outbounds[0].content).toContain(fresh.checkout_url);
     expect(replaced.outbounds[0].content).not.toContain(old.checkout_url);
