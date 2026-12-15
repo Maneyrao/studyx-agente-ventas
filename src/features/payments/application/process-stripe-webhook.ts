@@ -177,10 +177,14 @@ async function applyStripeEvent(event: Stripe.Event, deps: Pick<StripeWebhookDep
     return { status: 200, body: { outcome: 'session_mismatch' } };
   }
 
-  if (payment.provider_session_id === null) {
+  if (payment.provider_session_id === null
+    || (payment.provider_session_id === sessionId && payment.status === 'creating_checkout')) {
     // A shared Payment Link creates its Checkout Session at Stripe, after the
     // canonical reservation. Replay the same two transitions as our API
-    // checkout path before applying the provider event.
+    // checkout path before applying the provider event. Re-entered when a
+    // previous delivery died after the session UPDATE but before
+    // `checkout_created` (payment stuck in creating_checkout): every step is
+    // idempotent (deterministic event ids, `provider_session_id IS NULL`).
     await recordPaymentEvent(deps.db, {
       payment_id: payment.id,
       provider: 'internal',
