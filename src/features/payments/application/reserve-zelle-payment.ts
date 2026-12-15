@@ -1,3 +1,4 @@
+import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
 import { loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { isPilotFinancialReservationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { isZelleEnabled, zelleEnvironment } from '../domain/zelle';
@@ -48,11 +49,12 @@ export async function reserveZellePayment(
   const begin = (db as DbClient & { begin?: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T> }).begin;
   if (typeof begin === 'function') return await begin.call(db, tx => reserveZellePayment(tx, input)) as ReservedZellePayment;
   if (!isZelleEnabled()) throw new PaymentLinkReservationError('ZELLE_UNAVAILABLE');
-  const [contact] = await db<Array<{ email: string | null; name: string | null }>>`
-    SELECT NULLIF(trim(email), '') AS email, NULLIF(trim(name), '') AS name
+  const [contact] = await db<Array<{ id: string }>>`
+    SELECT id
     FROM contacts WHERE id = ${input.contact_id}::uuid AND deleted_at IS NULL FOR UPDATE`;
   if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
-  if (!contact?.email || !contact.name) throw new PaymentLinkReservationError('ZELLE_INTAKE_INCOMPLETE');
+  const registrationIdentity = await loadContactRegistrationIdentityV1(input.contact_id, db);
+  if (!contact || !registrationIdentity.email || !registrationIdentity.name) throw new PaymentLinkReservationError('ZELLE_INTAKE_INCOMPLETE');
 
   await db`SELECT conversation_id FROM conversation_sales_context_states_v1
     WHERE workspace_id = ${input.workspace_id}::uuid AND contact_id = ${input.contact_id}::uuid
@@ -82,9 +84,9 @@ export async function reserveZellePayment(
     conversationId: input.conversation_id, offeringId: input.offering_id })) throw new PaymentLinkReservationError('ZELLE_PILOT_SCOPE_DENIED');
 
   const open = await db<Array<{ id: string; provider: string; status: string; environment: string;
-    pilot_quarantined_at: Date | null; registration_email: string | null; idempotency_key: string; source_conversation_id: string;
+    pilot_quarantined_at: Date | null; registration_email: string | null; registration_name: string | null; idempotency_key: string; source_conversation_id: string;
     promotion_cycle_id: string | null; accepted_offer_version: number | null; promotion_codes: string[] }>>`
-    SELECT p.id, p.provider, p.status, p.environment, p.pilot_quarantined_at, p.registration_email, p.idempotency_key, p.source_conversation_id,
+    SELECT p.id, p.provider, p.status, p.environment, p.pilot_quarantined_at, p.registration_email, p.registration_name, p.idempotency_key, p.source_conversation_id,
       p.promotion_cycle_id, p.accepted_offer_version,
       ARRAY(SELECT DISTINCT promotion_code_snapshot FROM payment_bonus_offerings WHERE payment_id=p.id ORDER BY promotion_code_snapshot) AS promotion_codes
     FROM payments p
@@ -105,7 +107,7 @@ export async function reserveZellePayment(
       || JSON.stringify(openZelle.promotion_codes) !== JSON.stringify(input.promotion_code ? [input.promotion_code] : [])) {
       throw new PaymentLinkReservationError('ZELLE_PACKAGE_CHANGED');
     }
-    if (openZelle.registration_email !== contact.email.trim().toLowerCase()) {
+    if (openZelle.registration_email !== registrationIdentity.email || openZelle.registration_name !== registrationIdentity.name) {
       const revised = await replacePendingCheckoutV1(db, { ...input, previous_payment_id: openZelle.id,
         plan_code: 'one_time', target_provider: 'zelle', idempotency_key: `zelle-revision:${input.source_turn_id}` });
       await db`INSERT INTO zelle_payment_claims(payment_id) VALUES(${revised.payment_id}::uuid) ON CONFLICT(payment_id) DO NOTHING`;

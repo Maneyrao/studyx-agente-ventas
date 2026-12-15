@@ -1,3 +1,6 @@
+import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
+import { loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
 import { loadOpenSupportHoldV1, lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
@@ -51,6 +54,7 @@ interface PaymentRow {
   readonly plan_code: PaymentPlanCode | null;
   readonly checkout_url: string | null;
   readonly registration_email: string | null;
+  readonly registration_name: string | null;
   readonly promotion_offer_id: string | null;
   readonly promotion_cycle_id: string | null;
   readonly accepted_offer_version: number | null;
@@ -92,6 +96,9 @@ export async function replacePendingCheckoutV1(
 
   await lockSupportContactV1(db, input.contact_id);
   if (await loadOpenSupportHoldV1(db, input.contact_id)) reject('SUPPORT_HOLD_OPEN');
+  const registrationIdentity = await loadContactRegistrationIdentityV1(input.contact_id, db);
+  if (await loadContactProfileV1(input.contact_id, db)
+    && (await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) reject('PAYMENT_CONTACT_REQUIRED');
 
   // Same lock order as reservePaymentLink: contact, conversation, redemption, payment.
   await db`SELECT conversation_id FROM conversation_sales_context_states_v1
@@ -111,7 +118,7 @@ export async function replacePendingCheckoutV1(
       sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
         IS NOT DISTINCT FROM sale_family_root_v1(${input.workspace_id}::uuid,${input.contact_id}::uuid,${input.conversation_id}::uuid) AS in_family,
       p.status,p.provider,
-      p.provider_session_id,p.environment,p.plan_code,p.checkout_url,p.registration_email,
+      p.provider_session_id,p.environment,p.plan_code,p.checkout_url,p.registration_email,p.registration_name,
       p.promotion_offer_id,p.promotion_cycle_id,p.accepted_offer_version,p.voice_checkout_package_id,
       p.bonus_snapshot_sealed_at,
       COALESCE((SELECT array_agg(DISTINCT s.promotion_code_snapshot ORDER BY s.promotion_code_snapshot)
@@ -145,6 +152,7 @@ export async function replacePendingCheckoutV1(
     const [link] = await db<Array<{ reason: CheckoutRevisionReasonV1 }>>`
       SELECT reason FROM payment_intent_supersessions
       WHERE payment_id=${previous.id}::uuid AND replacement_payment_id=${replay.id}::uuid`;
+    if (replay.registration_email !== registrationIdentity.email || replay.registration_name !== registrationIdentity.name) reject('PAYMENT_CONTACT_CHANGED');
     if (!link || replay.plan_code !== input.plan_code || replay.provider !== targetProvider
       || (targetProvider === 'stripe' && !replay.checkout_url)) reject('IDEMPOTENCY_KEY_CONFLICT');
     return { outcome: 'replaced', payment_id: replay.id, status: replay.status, url: replay.checkout_url ?? '',
@@ -167,8 +175,8 @@ export async function replacePendingCheckoutV1(
         WHERE s.replacement_payment_id IS NOT NULL AND chain.depth<10
       )
       SELECT p.id, p.status, p.checkout_url, p.provider,
-        (p.provider=${targetProvider} AND p.plan_code=${input.plan_code} AND p.registration_email IS NOT DISTINCT FROM (
-          SELECT lower(trim(email)) FROM contacts WHERE id=${input.contact_id}::uuid)) AS equivalent
+        (p.provider=${targetProvider} AND p.plan_code=${input.plan_code} AND p.registration_email IS NOT DISTINCT FROM ${registrationIdentity.email}::text
+          AND p.registration_name IS NOT DISTINCT FROM ${registrationIdentity.name}::text) AS equivalent
       FROM chain JOIN payments p ON p.id=chain.payment_id
       WHERE NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id=p.id)
       ORDER BY chain.depth DESC LIMIT 1`;
@@ -179,12 +187,11 @@ export async function replacePendingCheckoutV1(
     return reject('CHECKOUT_ALREADY_SUPERSEDED');
   }
 
-  const [contact] = await db<Array<{ email: string | null }>>`
-    SELECT lower(trim(email)) AS email FROM contacts WHERE id=${input.contact_id}::uuid`;
-  const currentEmail = contact?.email ?? null;
+  const currentEmail = registrationIdentity.email;
+  const currentName = registrationIdentity.name;
   const reason: CheckoutRevisionReasonV1 | null = previous.plan_code !== input.plan_code
     || previous.provider !== targetProvider ? 'PLAN_CHANGED'
-    : (previous.registration_email ?? null) !== currentEmail ? 'CONTACT_DATA_CHANGED' : null;
+    : (previous.registration_email ?? null) !== currentEmail || (previous.registration_name ?? null) !== currentName ? 'CONTACT_DATA_CHANGED' : null;
   if (reason === null) {
     return { outcome: 'reused', payment_id: previous.id, status: previous.status, url: previous.checkout_url ?? '' };
   }
@@ -229,7 +236,7 @@ export async function replacePendingCheckoutV1(
         ${input.offering_id}::uuid, ${presentation.installment_amount}, ${presentation.currency},
         'reserved', ${targetProvider}, ${environment}, ${input.plan_code === 'one_time' ? 'payment' : 'subscription'},
         ${input.idempotency_key}, ${checkoutUrl}, ${input.plan_code}, ${currentEmail},
-        (SELECT name FROM contacts WHERE id=${input.contact_id}::uuid), ${input.conversation_id}::uuid,
+        ${currentName}, ${input.conversation_id}::uuid,
         ${previous.promotion_offer_id}::uuid, ${previous.promotion_cycle_id}::uuid,
         ${previous.accepted_offer_version}::integer, ${previous.voice_checkout_package_id}::uuid
       )

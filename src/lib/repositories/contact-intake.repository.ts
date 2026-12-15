@@ -28,3 +28,16 @@ export async function loadContactIntakeV1(
   if (isAgentOwnedContactProfileV1(row?.contact_profile_v1)) return contactProfileValuesV1(row.contact_profile_v1);
   return commercialIntakeFromContactRowV1(row ?? null);
 }
+
+/** Registration uses the same authority as intake validation, never a stale projection. */
+export async function loadContactRegistrationIdentityV1(
+  contactId: string,
+  db: DbClient = orchestratorSql,
+): Promise<{ readonly name: string | null; readonly email: string | null }> {
+  const intake = await loadContactIntakeV1(contactId, db);
+  return {
+    name: intake.nombre?.trim()
+      ? [intake.nombre.trim(), intake.apellido?.trim()].filter(Boolean).join(' ') : null,
+    email: intake.correo?.trim().toLowerCase() || null,
+  };
+}

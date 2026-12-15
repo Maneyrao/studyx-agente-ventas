@@ -1,3 +1,4 @@
+import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
 import { loadOpenSupportHoldV1, contactIsVerifiedStudentV1, openSupportHoldV1, resolveSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
 import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
@@ -1429,14 +1430,15 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // by one explicit revision (same package, same offer_version, no new
       // redemption); it is never re-reserved against the attached package.
       let revisedCheckout = false;
+      const registrationIdentity = await loadContactRegistrationIdentityV1(turn.contact_id, db);
       if (canonicalWorkspaceId && action.offering_sku) {
         // The CURRENT unpaid checkout of this course (the newest one), and
         // only then whether its plan or e-mail differ from the request.
         const [pendingCheckout] = await db<Array<{ id: string; offering_id: string; has_package: boolean; stale: boolean }>>`
           SELECT p.id, p.offering_id,
             EXISTS (SELECT 1 FROM payment_bonus_offerings s WHERE s.payment_id=p.id) AS has_package,
-            (p.plan_code<>${action.plan_code} OR p.provider<>'stripe' OR p.registration_email IS DISTINCT FROM (
-              SELECT lower(trim(email)) FROM contacts WHERE id=${turn.contact_id}::uuid)) AS stale
+            (p.plan_code<>${action.plan_code} OR p.provider<>'stripe' OR p.registration_email IS DISTINCT FROM ${registrationIdentity.email}::text
+              OR p.registration_name IS DISTINCT FROM ${registrationIdentity.name}::text) AS stale
           FROM payments p
           JOIN offerings o ON o.id=p.offering_id AND o.workspace_id=p.workspace_id AND o.code=${action.offering_sku}
           WHERE p.workspace_id=${canonicalWorkspaceId}::uuid AND p.contact_id=${turn.contact_id}::uuid
@@ -1488,12 +1490,13 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // Revalidation above must happen before this dedupe read. Otherwise a
       // mismatched SKU or a current veto could obtain a friendly acknowledgement
       // merely because an older valid link existed in the same conversation.
-      const priorPaymentLinks = revisedCheckout ? [] : await db<Array<{ id: string; checkout_url: string | null; status: string | null }>>`
+      const priorPaymentLinks = revisedCheckout ? [] : await db<Array<{ id: string; checkout_url: string | null; status: string | null;
+        registration_email: string | null; registration_name: string | null }>>`
         WITH root AS (SELECT sale_family_root_v1(${canonicalWorkspaceId ?? null}::uuid, ${turn.contact_id}::uuid, ${turn.conversation_id}::uuid) AS id),
         family AS (SELECT id FROM root WHERE id IS NOT NULL
           UNION SELECT l.source_conversation_id FROM conversation_history_recovery_links l JOIN root ON l.canonical_conversation_id=root.id
             WHERE l.workspace_id=${canonicalWorkspaceId ?? null}::uuid AND l.contact_id=${turn.contact_id}::uuid)
-        SELECT ad.id, prior_payment.checkout_url, prior_payment.status
+        SELECT ad.id, prior_payment.checkout_url, prior_payment.status, prior_payment.registration_email, prior_payment.registration_name
         FROM agent_decisions AS ad
         JOIN messages AS prior_turn ON prior_turn.id = ad.turn_id
         LEFT JOIN payments AS prior_payment
@@ -1524,6 +1527,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         ORDER BY ad.created_at DESC
         LIMIT 1
       `;
+
+      const priorIdentity = priorPaymentLinks[0];
+      if (priorIdentity?.checkout_url && (priorIdentity.status === 'reserved' || priorIdentity.status === 'pending')
+        && (priorIdentity.registration_email !== registrationIdentity.email || priorIdentity.registration_name !== registrationIdentity.name)) {
+        // A pending external session cannot be safely rewritten or replaced.
+        // Surface reconciliation instead of re-sending a stale registration.
+        throw new DecisionPolicyError('PAYMENT_CONTACT_CHANGED');
+      }
 
       if (priorPaymentLinks.length === 0 && !revisedCheckout) {
         if (!canonicalWorkspaceId) {

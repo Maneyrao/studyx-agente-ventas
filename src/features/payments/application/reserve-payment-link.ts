@@ -1,3 +1,6 @@
+import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
+import { loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
 import { isPilotFinancialReservationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
@@ -171,6 +174,13 @@ export async function reservePaymentLink(
 
   await lockSupportContactV1(db, input.contact_id);
   if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
+  const registrationIdentity = await loadContactRegistrationIdentityV1(input.contact_id, db);
+  // Legacy internal imports keep their compatibility path. An owned identity
+  // must retain written proof and no unresolved corrections through reservation.
+  if (await loadContactProfileV1(input.contact_id, db)
+    && (await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) {
+    throw new PaymentLinkReservationError('PAYMENT_CONTACT_REQUIRED');
+  }
 
   // The replay read must happen after the shared promotion lock. Otherwise a
   // concurrent identical request can observe no payment, wait for the first
@@ -222,12 +232,14 @@ export async function reservePaymentLink(
     accepted_offer_version: number | null;
     source_conversation_id: string | null;
     voice_checkout_package_id: string | null;
+    registration_email: string | null;
+    registration_name: string | null;
   }>>`
     SELECT payment.id, payment.status, payment.workspace_id, payment.contact_id,
       payment.offering_id, payment.plan_code, payment.checkout_url, payment.environment, payment.provider,
       payment.bonus_snapshot_sealed_at, payment.promotion_cycle_id,
       payment.accepted_offer_version, payment.source_conversation_id,
-      payment.voice_checkout_package_id,
+      payment.voice_checkout_package_id, payment.registration_email, payment.registration_name,
       COALESCE((
         SELECT array_agg(DISTINCT snapshot.promotion_code_snapshot ORDER BY snapshot.promotion_code_snapshot)
         FROM payment_bonus_offerings snapshot WHERE snapshot.payment_id = payment.id
@@ -257,6 +269,9 @@ export async function reservePaymentLink(
         : found.promotion_codes.length !== 1 || found.promotion_codes[0] !== input.promotion_code)
     ) {
       throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_CONFLICT');
+    }
+    if (found.registration_email !== registrationIdentity.email || found.registration_name !== registrationIdentity.name) {
+      throw new PaymentLinkReservationError('PAYMENT_CONTACT_CHANGED');
     }
     await assertPilotAllowed();
     if (!found.bonus_snapshot_sealed_at) await db`
@@ -403,8 +418,7 @@ export async function reservePaymentLink(
         ${input.offering_id}::uuid, ${presentation.installment_amount},
         ${presentation.currency}, 'reserved', ${provider}, ${environment}, ${checkoutMode},
         ${input.idempotency_key}, ${checkoutUrl}, ${input.plan_code},
-        (SELECT lower(trim(email)) FROM contacts WHERE id = ${input.contact_id}::uuid),
-        (SELECT name FROM contacts WHERE id = ${input.contact_id}::uuid),
+        ${registrationIdentity.email}, ${registrationIdentity.name},
         ${input.conversation_id ?? null}::uuid,
         ${authorizedPromotion?.package_mode === 'direct' ? authorizedPromotion.offer_id : null}::uuid,
         ${authorizedPromotion?.package_mode === 'direct' ? input.promotion_cycle_id ?? null : null}::uuid,
