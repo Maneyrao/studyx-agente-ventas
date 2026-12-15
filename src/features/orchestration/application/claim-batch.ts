@@ -11,7 +11,6 @@ import type { SalesContextState } from '@/features/sales/domain/sales-context';
 import type { ConversationStateV1 } from '@/features/conversation/domain/conversation-pipeline';
 import {
   effectiveConversationStateV1,
-  missingContactIntakeFieldsV1,
   type ContactIntakeFieldV1,
   type ContactIntakeV1,
 } from '@/features/conversation/domain/conversation-planner';
@@ -60,6 +59,7 @@ import type { SaleContinuityV1 } from '@/features/payments/application/resolve-s
 import type { PaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
 import type { OpenPurchaseV1 } from '@/features/payments/application/read-open-purchases';
 import {
+  paymentMissingFieldsV1,
   unknownCallIntakeReadinessV1,
   type CallIntakeReadinessV1,
 } from '@/features/calls/domain/call-intake-readiness';
@@ -243,7 +243,7 @@ export interface ClaimedTurn {
   /** Valores canónicos necesarios para que el agente confirme los datos sin
    * reconstruirlos desde texto viejo ni volver a pedirlos. */
   readonly contact_intake: ContactIntakeV1;
-  readonly call_intake_readiness: Pick<CallIntakeReadinessV1, 'status' | 'requirements'>;
+  readonly call_intake_readiness: Pick<CallIntakeReadinessV1, 'status' | 'requirements' | 'payment_requirements'>;
   readonly contact_profile?: ContactProfileContextV1 | null;
   readonly payment_verification: PaymentVerificationV1 | null;
   /** Additive and informational (no URL): never selects a course or plan nor authorizes anything. */
@@ -1254,7 +1254,7 @@ export async function claimBatch(
     boundedOpenPurchases(deps.openPurchases?.({ contactId: facts.contact.id, conversationId: claim.conversation_id! }), input.trace_id, log),
   ]);
   const contactIntake = callIntakeReadiness.intake;
-  const contactIntakeMissing = missingContactIntakeFieldsV1(contactIntake);
+  const contactIntakeMissing = paymentMissingFieldsV1(contactIntake, callIntakeReadiness.payment_requirements);
   const resumesCustomerRequestedCall =
     currentSalesSignal.type === 'call_acceptance'
     && conversationStateV1?.call_preference === 'call'
@@ -1310,6 +1310,8 @@ export async function claimBatch(
     call_intake_readiness: {
       status: callIntakeReadiness.status,
       requirements: callIntakeReadiness.requirements,
+      ...(callIntakeReadiness.payment_requirements
+        ? { payment_requirements: callIntakeReadiness.payment_requirements } : {}),
     },
     ...(contactProfile ? { contact_profile: contactProfile } : {}),
     payment_verification: paymentVerification,

@@ -14,7 +14,9 @@ const FORBIDDEN = [
   { name: 'ciudad', pattern: 'ciudad' },
   { name: 'ZIP', pattern: 'zip[ _]?code|\\bZIP\\b' },
   { name: 'código postal', pattern: 'c[oó]digo postal' },
-  { name: 'nombre completo', pattern: 'nombre completo|full name' },
+  // Owner 2026-12-15 (prompt v134): the full name is asked only to print the certificate,
+  // never as an intake field. That exact explanation is the only allowed occurrence.
+  { name: 'nombre completo', pattern: 'nombre completo(?! explicándole que es el que va a figurar en su certificado)|full name' },
 ];
 
 /**

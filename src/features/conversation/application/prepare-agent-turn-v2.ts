@@ -43,6 +43,7 @@ import type { CourseBonusCapabilityV1 } from '@/features/promotions/application/
 import { claimsUnverifiedCallProgressV1 } from '@/shared/conversation/call-progress-claim';
 import {
   evaluateCallIntakeReadinessV1,
+  paymentGateIntakeV1,
   type CallIntakeReadinessV1,
 } from '@/features/calls/domain/call-intake-readiness';
 
@@ -296,11 +297,8 @@ export async function prepareAgentTurnV2(input: {
   ]);
   const callIntakeReadiness = strictCallIntakeReadiness ?? evaluateCallIntakeReadinessV1({
     intake: contactIntake ?? { nombre: null, apellido: null, correo: null, telefono: null },
-    // Compatibility for isolated callers; production supplies durable
-    // evidence and the final reservation always revalidates it under lock.
-    email_evidence: contactIntake?.correo
-      ? { direction: 'inbound', message_type: 'text', channel: 'whatsapp' }
-      : null,
+    // A stored email alone never proves customer-written WhatsApp provenance.
+    email_evidence: null,
   });
   const sessionState = loaded
     ? effectiveConversationStateV1(
@@ -396,7 +394,7 @@ export async function prepareAgentTurnV2(input: {
     state,
     offerings,
     facts,
-    contact_intake: contactIntake,
+    contact_intake: paymentGateIntakeV1(contactIntake, callIntakeReadiness.payment_requirements),
     ...(paymentVerification?.status === 'paid' && paymentVerification.paid_at !== null
       ? { paid_purchase: paymentVerification } : {}),
     payment_verified: paymentVerification?.status === 'paid'
@@ -507,7 +505,7 @@ export async function prepareAgentTurnV2(input: {
         codes: [...new Set(actionCodes)],
         missing_fields: rejectedAction === 'request_call_now'
           ? requiredFields
-          : requiredFields.filter((field) => !contactIntake?.[field]),
+          : requiredFields.filter((field) => !paymentGateIntakeV1(contactIntake, callIntakeReadiness.payment_requirements)?.[field]),
         offering_code: state.selected_offering_code,
         payment_plan: state.selected_payment_plan,
       });

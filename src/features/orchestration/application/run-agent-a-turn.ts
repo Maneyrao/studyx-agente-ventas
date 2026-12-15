@@ -389,6 +389,9 @@ function backendCommitTurnRejectionV1(input: {
     push('ACTION_NOT_AUTHORIZED', 'phone_confirmation_pending')
   } else if (reason === 'CALL_PHONE_INVALID') {
     push('MISSING_INTAKE', 'telefono')
+  } else if (reason === 'PAYMENT_CONTACT_REQUIRED') {
+    // Link without a customer-written email (owner 2026-12-15): ask for it in this chat.
+    push('MISSING_INTAKE', missingSubject)
   } else if (reason.startsWith('CALL_') || reason === 'ACTIVE_CALL_IN_PROGRESS') {
     push('ACTION_NOT_AUTHORIZED', 'request_call_now')
   }
@@ -726,7 +729,8 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         updates: proposal.profile_updates ?? [],
         confirmedPhone: proposal.confirmed_phone,
       })
-      if (updates.length > 0 || confirmedPhone) {
+      if (updates.length > 0 || confirmedPhone
+        || owned.call_intake_readiness?.payment_requirements?.some(item => item.reason === 'reconfirmation_required')) {
         const expectedVersion = owned.contact_profile.version
         const phase = profileCapturePhase++
         const receipt = ContactProfileReceiptSchema.parse(await step(
@@ -741,12 +745,15 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         const currentValues = currentProfile?.values ?? receipt.values
         const currentVersion = currentProfile?.version ?? receipt.version
         owned.contact_intake = currentValues
+        const paymentRequirements = currentProfile?.call_intake_readiness?.payment_requirements
         owned.contact_intake_missing = (['nombre', 'apellido', 'correo', 'telefono'] as const)
-          .filter(field => currentValues[field] === null)
+          .filter(field => currentValues[field] === null
+            || (paymentRequirements ?? []).some(item => item.field === field))
         owned.call_intake_readiness = currentProfile?.call_intake_readiness
           ? {
               status: currentProfile.call_intake_readiness.status,
               requirements: currentProfile.call_intake_readiness.requirements,
+              ...(paymentRequirements ? { payment_requirements: paymentRequirements } : {}),
             }
           : { status: 'unknown', requirements: [] }
         owned.contact.name = currentValues.nombre

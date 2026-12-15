@@ -572,6 +572,12 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (!workspace.contact_email?.trim()) {
       return { sent: false, reference: null, reason: 'CONTACT_EMAIL_REQUIRED' };
     }
+    // Owner 2026-12-15: an email dictated by voice is not enough for the link;
+    // the customer must also have WRITTEN it in the WhatsApp chat.
+    const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
+    if ((await loadPaymentContactRequirementsV1(input.contactId, this.db)).length > 0) {
+      return { sent: false, reference: null, reason: 'CONTACT_EMAIL_WRITTEN_REQUIRED' };
+    }
     const offerings = await this.db<Array<{ id: string; code: string; display_name: string }>>`
       SELECT o.id, o.code, o.display_name
       FROM offerings AS o

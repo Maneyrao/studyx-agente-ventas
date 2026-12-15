@@ -608,6 +608,7 @@ export function buildAgentAContextV1(
   const callRequirements = callIntakeReadiness?.status === 'unknown'
     ? []
     : callIntakeReadiness?.requirements ?? [];
+  const paymentRequirements = callIntakeReadiness?.payment_requirements ?? [];
   const requiredContactFields = {
     call: callRequirements.map(({ field }) => field),
     // El alta y el pago usan la ficha completa. Mantener esta lista derivada
@@ -969,6 +970,7 @@ export function buildAgentAContextV1(
       intake_missing: intakeMissing,
       required_contact_fields: requiredContactFields,
       call_contact_requirements: callRequirements,
+      ...(paymentRequirements.length > 0 ? { payment_contact_requirements: paymentRequirements } : {}),
       ...(claimed.action_requirements ? { action_requirements: claimed.action_requirements } : {}),
       call_execution: {
         next_step: callExecutionNextStep,

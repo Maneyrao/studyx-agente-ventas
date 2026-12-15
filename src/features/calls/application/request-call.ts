@@ -144,8 +144,7 @@ export function deriveSharedLeadContext(input: {
   const courseOfInterest = input.courseOfInterest?.trim() ?? '';
   const missingFields: Array<'nombre' | 'apellido' | 'mail' | 'tipo_de_curso'> = [];
   if (!identity?.nombre?.trim()) missingFields.push('nombre');
-  if (!apellidoLead) missingFields.push('apellido');
-  if (!emailLead) missingFields.push('mail');
+  // Surname and written email belong to checkout, not call intake.
   if (!courseOfInterest) missingFields.push('tipo_de_curso');
   return { nombreLead, apellidoLead, emailLead, courseOfInterest, missingFields };
 }
