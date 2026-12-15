@@ -1,6 +1,13 @@
 import { createHash } from 'node:crypto';
 
 const allowedEventName = 'studyxCommercialFollowup';
+const allowedPostSaleEventName = 'studyxPostSale';
+// Exact normalized event snapshots: live GET 2026-12-15 and the ADK 2.0.8
+// candidate. The sole reviewed delta is optional UUID dispatch_token.
+const allowedRemotePostSaleSha256 =
+  '431c1d21875ff4cf77aa9fed276de2ae423e43e06cdc82bcb1c84fb935f16233';
+const allowedGeneratedPostSaleSha256 =
+  '0a9ef075ab6eb992b5cc88bffe40debfd4791bcdd605d7ed9b113d1d5d5d9b62';
 const allowedConversationTagName = 'triggerE5F2C';
 const allowedActionName = 'reportDelivery';
 const allowedConfigurationPropertyName = 'agentACommercialPlanningEnabled';
@@ -107,13 +114,19 @@ const contractDigest = (value) => createHash('sha256')
 
 const normalizedEvent = (event) => {
   if (!event || typeof event !== 'object' || Array.isArray(event)) return event;
-  if (!event.attributes || Object.keys(event.attributes).length > 0) return event;
+  if (!event.attributes || typeof event.attributes !== 'object'
+    || Array.isArray(event.attributes) || Object.keys(event.attributes).length > 0) return event;
   const normalized = { ...event };
   delete normalized.attributes;
   return normalized;
 };
 
 const eventsEqual = (left, right) => equal(normalizedEvent(left), normalizedEvent(right));
+// Only the existing top-level empty attributes normalization applies to events.
+// Nested schema/attribute changes remain part of the reviewed fingerprint.
+const eventDigest = (event) => createHash('sha256')
+  .update(JSON.stringify(canonical(normalizedEvent(event))))
+  .digest('hex');
 
 const assertRecord = (value, label) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -314,9 +327,15 @@ export function planBotpressAdditiveEventPatch({ remoteEvents, generatedEvents }
     throw new Error(`CONTRACT_KEYS_CHANGED:events:added=${added.join(',')}:removed=${removed.join(',')}`);
   }
 
+  const patch = {};
   for (const key of remoteKeys) {
     if (!eventsEqual(remoteEvents[key], generatedEvents[key])) {
-      throw new Error(`CONTRACT_CHANGED:events.${key}`);
+      if (key !== allowedPostSaleEventName
+        || eventDigest(remoteEvents[key]) !== allowedRemotePostSaleSha256
+        || eventDigest(generatedEvents[key]) !== allowedGeneratedPostSaleSha256) {
+        throw new Error(`CONTRACT_CHANGED:events.${key}`);
+      }
+      patch[key] = generatedEvents[key];
     }
   }
 
@@ -325,9 +344,8 @@ export function planBotpressAdditiveEventPatch({ remoteEvents, generatedEvents }
     throw new Error(`CONTRACT_CHANGED:events.${allowedEventName}`);
   }
 
-  return added.length === 1
-    ? { [allowedEventName]: reviewedEvent }
-    : {};
+  if (added.length === 1) patch[allowedEventName] = reviewedEvent;
+  return patch;
 }
 
 export function planBotpressAdditiveConversationTagPatch({ remoteTags, generatedTags }) {
@@ -430,11 +448,15 @@ export function buildBotpressAdditiveEventUpdate({
   }
 
   const eventKeys = Object.keys(eventPatch);
-  if (eventKeys.some((key) => key !== allowedEventName) || eventKeys.length > 1) {
+  if (eventKeys.some((key) => key !== allowedEventName && key !== allowedPostSaleEventName)) {
     throw new Error('UNREVIEWED_EVENT_PATCH');
   }
-  if (eventKeys.length === 1 && !eventsEqual(eventPatch[allowedEventName], allowedEventContract)) {
+  if (eventKeys.includes(allowedEventName) && !eventsEqual(eventPatch[allowedEventName], allowedEventContract)) {
     throw new Error(`CONTRACT_CHANGED:events.${allowedEventName}`);
+  }
+  if (eventKeys.includes(allowedPostSaleEventName)
+    && eventDigest(eventPatch[allowedPostSaleEventName]) !== allowedGeneratedPostSaleSha256) {
+    throw new Error(`CONTRACT_CHANGED:events.${allowedPostSaleEventName}`);
   }
 
   const conversationTagKeys = Object.keys(conversationTagPatch);
@@ -461,7 +483,7 @@ export function buildBotpressAdditiveEventUpdate({
   return {
     id: botId,
     code,
-    ...(eventKeys.length === 1 ? { events: eventPatch } : {}),
+    ...(eventKeys.length > 0 ? { events: eventPatch } : {}),
     ...(conversationTagKeys.length > 0 ? { conversation: { tags: conversationTagPatch } } : {}),
     ...(actionKeys.length === 1 ? { actions: actionPatch } : {}),
     ...(configurationPlan?.changed ? { configuration: configurationPlan.configuration } : {}),
