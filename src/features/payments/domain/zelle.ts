@@ -21,22 +21,32 @@ export function zelleTelegramChannelConfigured(env: Env = process.env): boolean 
   return present(env.OPS_ALERT_TELEGRAM_BOT_TOKEN) && present(env.OPS_ALERT_TELEGRAM_CHAT_ID);
 }
 
+/** No fallback production host: operators must configure the intended HTTPS origin. */
+export function zelleConfirmBaseUrl(env: Env = process.env): string | null {
+  try {
+    const url = new URL(env.ZELLE_CONFIRM_BASE_URL?.trim() ?? '');
+    return url.protocol === 'https:' && !url.username && !url.password && url.pathname === '/'
+      && !url.search && !url.hash ? url.origin : null;
+  } catch { return null; }
+}
+
 /**
- * Effective capability: the flag AND a notification channel AND the
+ * Effective capability: the flag AND the idempotent email channel AND the
  * confirmation secret. Without a channel nobody would ever learn a payment is
  * waiting, so the capability turns itself off instead of taking money blind.
  */
 export function isZelleEnabled(env: Env = process.env): boolean {
   return env.STUDYX_ZELLE_ENABLED === 'true'
     && present(env.ZELLE_CONFIRM_SECRET)
-    && (zelleEmailChannelConfigured(env) || zelleTelegramChannelConfigured(env));
+    && zelleEmailChannelConfigured(env)
+    && zelleConfirmBaseUrl(env) !== null;
 }
 
 export function zelleInstructionsText(): string {
   return [
-    `Para pagar por Zelle, transferí USD ${ZELLE_AMOUNT_USD} (pago único) a ${ZELLE_RECIPIENT_EMAIL}.`,
-    'En el concepto poné tu nombre completo, así podemos identificar tu pago.',
-    'Cuando lo envíes, avisame por este chat.',
+    `Para pagar por Zelle, transfiere USD ${ZELLE_AMOUNT_USD} (pago único) a ${ZELLE_RECIPIENT_EMAIL}.`,
+    'En el concepto escribe tu nombre completo, así podemos identificar tu pago.',
+    'Cuando lo envíes, avísame por este chat.',
     'El acceso se activa cuando Studyx verifica el ingreso en el banco.',
   ].join('\n');
 }

@@ -3,6 +3,8 @@ import { zelleEmailChannelConfigured, zelleTelegramChannelConfigured } from '../
 type Env = Readonly<Record<string, string | undefined>>;
 
 export interface ZelleNotificationMessage {
+  readonly from?: string;
+  readonly to?: string;
   readonly subject: string;
   readonly text: string;
   /** Stable per payment: lets Resend drop a repeated send after a crash. */
@@ -15,7 +17,7 @@ export interface ZelleChannelResult {
   readonly error?: string;
 }
 
-export async function sendZelleEmail(message: ZelleNotificationMessage, env: Env, fetchImpl: typeof fetch): Promise<void> {
+export async function sendZelleEmail(message: ZelleNotificationMessage, env: Env, fetchImpl: typeof fetch): Promise<string> {
   const response = await fetchImpl('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -24,14 +26,17 @@ export async function sendZelleEmail(message: ZelleNotificationMessage, env: Env
       'idempotency-key': message.idempotency_key,
     },
     body: JSON.stringify({
-      from: env.ZELLE_NOTIFY_FROM!.trim(),
-      to: [env.ZELLE_NOTIFY_EMAIL!.trim()],
+      from: message.from ?? env.ZELLE_NOTIFY_FROM!.trim(),
+      to: [message.to ?? env.ZELLE_NOTIFY_EMAIL!.trim()],
       subject: message.subject,
       text: message.text,
     }),
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new Error(`RESEND_HTTP_${response.status}`);
+  const result = await response.json() as { id?: unknown };
+  if (typeof result.id !== 'string' || !result.id) throw new Error('RESEND_ACCEPTANCE_UNKNOWN');
+  return result.id;
 }
 
 export async function sendZelleTelegram(text: string, env: Env, fetchImpl: typeof fetch): Promise<void> {

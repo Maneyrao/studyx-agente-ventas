@@ -35,7 +35,7 @@ function fakeFetch(status = 200) {
   const calls: Array<{ url: string; body: string }> = [];
   const impl = (async (url: string | URL | Request, init?: RequestInit) => {
     calls.push({ url: String(url), body: String(init?.body ?? '') });
-    return new Response('{}', { status });
+    return new Response(JSON.stringify({ id: 'email-local-test' }), { status });
   }) as typeof fetch;
   return { calls, impl };
 }
@@ -207,7 +207,7 @@ run('Zelle: pago único validado a mano', () => {
     expect(await confirmZellePayment(db!, confirmInput(token))).toMatchObject({ code: 'token_used' });
 
     const net2 = fakeFetch();
-    await db!`UPDATE zelle_payment_claims SET notified_at=NULL,notify_lease_until=NULL WHERE payment_id=${reserved.payment_id}::uuid`;
+    await db!`UPDATE zelle_payment_claims SET notified_at=NULL,notify_lease_until=NULL,notify_payload=NULL,notify_token_id=NULL,provider_email_id=NULL,first_notify_attempt_at=NULL WHERE payment_id=${reserved.payment_id}::uuid`;
     await notifyZelleClaim(db!, reserved.payment_id, { env: ENV, fetchImpl: net2.impl });
     const token2 = tokenFrom(net2.calls);
     await db!`UPDATE zelle_confirmation_tokens SET expires_at=now()-interval '1 minute' WHERE token_hash=encode(sha256(convert_to(${token2},'UTF8')),'hex')`;
@@ -287,16 +287,85 @@ run('Zelle: pago único validado a mano', () => {
     expect(good.calls).toHaveLength(1);
   });
 
-  it('Telegram sólo: se avisa una vez y no se repite', async () => {
+  it('reintenta exactamente el mismo correo, destinatario y token aunque cambien contacto o configuración', async () => {
+    const f = await fixture();
+    const r = await reserveZellePayment(db!, await f.zelleInput());
+    await markZelleReportedForContact(db!, f.identity.contact_id);
+    const first = fakeFetch(500);
+    await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: first.impl });
+    await db!`UPDATE contacts SET name='Nombre corregido' WHERE id=${f.identity.contact_id}::uuid`;
+    await db!`UPDATE zelle_payment_claims SET notify_lease_until=NULL WHERE payment_id=${r.payment_id}::uuid`;
+    const next = fakeFetch();
+    expect(await notifyZelleClaim(db!, r.payment_id, { env: { ...ENV, ZELLE_NOTIFY_FROM: 'other@example.test',
+      ZELLE_NOTIFY_EMAIL: 'other-recipient@example.test', ZELLE_CONFIRM_BASE_URL: 'https://new.example.test' }, fetchImpl: next.impl })).toBe('sent');
+    expect(next.calls[0]!.body).toBe(first.calls[0]!.body);
+    const [claim] = await db!`SELECT notify_payload,provider_email_id FROM zelle_payment_claims WHERE payment_id=${r.payment_id}::uuid`;
+    expect(claim!.provider_email_id).toBe('email-local-test');
+    expect(JSON.stringify(claim!.notify_payload)).not.toContain(tokenFrom(first.calls));
+    expect(await db!`SELECT id FROM zelle_confirmation_tokens WHERE payment_id=${r.payment_id}::uuid`).toHaveLength(1);
+  });
+
+  it('un envío incierto no se reintenta fuera de la ventana de idempotencia del proveedor', async () => {
+    const f = await fixture();
+    const r = await reserveZellePayment(db!, await f.zelleInput());
+    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: fakeFetch(500).impl });
+    await db!`UPDATE zelle_payment_claims SET notify_lease_until=NULL,
+      first_notify_attempt_at=now()-interval '23 hours' WHERE payment_id=${r.payment_id}::uuid`;
+    const net = fakeFetch();
+    expect(await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl })).toBe('needs_review');
+    expect(net.calls).toHaveLength(0);
+    expect((await db!`SELECT notified_at FROM zelle_payment_claims WHERE payment_id=${r.payment_id}::uuid`)[0]!.notified_at).toBeNull();
+  });
+
+  it('una copia Telegram interrumpida queda incierta y nunca se interpreta como enviada', async () => {
+    const f = await fixture();
+    const r = await reserveZellePayment(db!, await f.zelleInput());
+    await markZelleReportedForContact(db!, f.identity.contact_id);
+    await db!`UPDATE zelle_payment_claims SET telegram_state='submitting',telegram_started_at=now()-interval '3 minutes'
+      WHERE payment_id=${r.payment_id}::uuid`;
+    const net = fakeFetch();
+    expect(await notifyZelleClaim(db!, r.payment_id, { env: { ...ENV, OPS_ALERT_TELEGRAM_BOT_TOKEN: 'test',
+      OPS_ALERT_TELEGRAM_CHAT_ID: '1' }, fetchImpl: net.impl })).toBe('sent');
+    expect(net.calls).toHaveLength(1);
+    expect((await db!`SELECT telegram_state FROM zelle_payment_claims WHERE payment_id=${r.payment_id}::uuid`)[0]!.telegram_state).toBe('uncertain');
+  });
+
+  it('un fallo después del evento paid revierte evento, alta, referencia y consumo del token', async () => {
+    const f = await fixture();
+    const r = await reserveZellePayment(db!, await f.zelleInput());
+    await markZelleReportedForContact(db!, f.identity.contact_id);
+    const net = fakeFetch();
+    await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl });
+    const initialEvents = await db!`SELECT id FROM payment_events WHERE payment_id=${r.payment_id}::uuid ORDER BY id`;
+    await db!.unsafe(`CREATE FUNCTION public.zelle_test_fail_finish() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN IF NEW.payment_id='${r.payment_id}'::uuid AND NEW.status='confirmed' THEN
+        RAISE EXCEPTION 'simulated process failure'; END IF; RETURN NEW; END $$`);
+    await db!.unsafe('CREATE TRIGGER zelle_test_fail_finish BEFORE UPDATE ON zelle_payment_claims FOR EACH ROW EXECUTE FUNCTION public.zelle_test_fail_finish()');
+    try {
+      await expect(confirmZellePayment(db!, confirmInput(tokenFrom(net.calls)))).rejects.toThrow('simulated process failure');
+      expect((await paymentRow(r.payment_id)).status).toBe('reserved');
+      expect(await jobs(r.payment_id)).toBe(0);
+      expect(await db!`SELECT id FROM payment_events WHERE payment_id=${r.payment_id}::uuid ORDER BY id`).toEqual(initialEvents);
+      const [claim] = await db!`SELECT bank_reference FROM zelle_payment_claims WHERE payment_id=${r.payment_id}::uuid`;
+      expect(claim!.bank_reference).toBeNull();
+      expect((await db!`SELECT used_at FROM zelle_confirmation_tokens WHERE payment_id=${r.payment_id}::uuid`)[0]!.used_at).toBeNull();
+    } finally {
+      await db!.unsafe('DROP TRIGGER zelle_test_fail_finish ON zelle_payment_claims');
+      await db!.unsafe('DROP FUNCTION public.zelle_test_fail_finish()');
+    }
+    expect(await confirmZellePayment(db!, confirmInput(tokenFrom(net.calls)))).toMatchObject({ ok: true });
+    expect(await jobs(r.payment_id)).toBe(1);
+  });
+
+  it('Telegram solo no habilita pagos ni reemplaza el correo idempotente obligatorio', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());
     await markZelleReportedForContact(db!, f.identity.contact_id);
     const net = fakeFetch();
     const env = { OPS_ALERT_TELEGRAM_BOT_TOKEN: 'tg', OPS_ALERT_TELEGRAM_CHAT_ID: '1' };
-    expect(await notifyZelleClaim(db!, reserved.payment_id, { env, fetchImpl: net.impl })).toBe('sent');
-    expect(await notifyZelleClaim(db!, reserved.payment_id, { env, fetchImpl: net.impl })).toBe('already_notified');
-    expect(net.calls).toHaveLength(1);
-    expect(net.calls[0]!.url).toContain('api.telegram.org');
+    expect(await notifyZelleClaim(db!, reserved.payment_id, { env, fetchImpl: net.impl })).toBe('unconfigured');
+    expect(net.calls).toHaveLength(0);
   });
 
   it('sin canal configurado no se notifica', async () => {

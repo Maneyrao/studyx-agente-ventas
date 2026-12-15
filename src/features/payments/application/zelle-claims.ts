@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
 import { logger } from '@/lib/observability/structured-log';
 import {
@@ -7,6 +7,7 @@ import {
   ZELLE_TOKEN_TTL_HOURS,
   zelleEmailChannelConfigured,
   zelleTelegramChannelConfigured,
+  zelleConfirmBaseUrl,
 } from '../domain/zelle';
 import { sendZelleEmail, sendZelleTelegram } from '../adapters/zelle-notify-channels';
 
@@ -17,7 +18,8 @@ export interface ZelleNotifyDeps {
   readonly fetchImpl?: typeof fetch;
 }
 
-const DEFAULT_CONFIRM_BASE_URL = 'https://studyx-agente-ventas-sigma.vercel.app';
+const TOKEN_PLACEHOLDER = '{{ZELLE_TOKEN}}';
+interface NotificationPayload { from: string; to: string; subject: string; text: string }
 
 export function hashZelleToken(token: string): string {
   return createHash('sha256').update(token, 'utf8').digest('hex');
@@ -67,11 +69,11 @@ async function sendOpsAlertOnce(db: DbClient, key: string, text: string, windowM
 /** Public so the confirmation flow can raise "needs reconciliation" the same deduped way. */
 export const raiseZelleOpsAlert = sendOpsAlertOnce;
 
-export type ZelleNotifyOutcome = 'sent' | 'already_notified' | 'not_due' | 'unconfigured' | 'failed';
+export type ZelleNotifyOutcome = 'sent' | 'already_notified' | 'not_due' | 'unconfigured' | 'failed' | 'needs_review';
 
 /**
- * Exactly one notification per payment. A lease row-lock serializes senders;
- * notified_at is set only after delivery. A failed delivery stays pending with
+ * One stable email request per payment. A durable lease serializes senders;
+ * notified_at is set only after provider acceptance (not mailbox delivery). A failed delivery stays pending with
  * exponential backoff (retried by the cron) and raises a deduped ops alert.
  */
 export async function notifyZelleClaim(db: DbClient, paymentId: string, deps: ZelleNotifyDeps = {}): Promise<ZelleNotifyOutcome> {
@@ -79,15 +81,16 @@ export async function notifyZelleClaim(db: DbClient, paymentId: string, deps: Ze
   const fetchImpl = deps.fetchImpl ?? fetch;
   const emailOn = zelleEmailChannelConfigured(env);
   const telegramOn = zelleTelegramChannelConfigured(env);
-  if (!emailOn && !telegramOn) return 'unconfigured';
+  const baseUrl = zelleConfirmBaseUrl(env);
+  if (!emailOn || !baseUrl || !env.ZELLE_CONFIRM_SECRET?.trim()) return 'unconfigured';
 
-  const leased = await db<Array<{ notify_attempts: number }>>`
+  const leased = await db<Array<{ notify_attempts: number; notify_payload: NotificationPayload | null; notify_token_id: string | null; first_notify_attempt_at: Date | null; provider_email_id: string | null }>>`
     UPDATE zelle_payment_claims
     SET notify_lease_until = now() + interval '2 minutes', notify_attempts = notify_attempts + 1, updated_at = now()
     WHERE payment_id = ${paymentId}::uuid AND status = 'customer_reported' AND notified_at IS NULL
       AND (notify_lease_until IS NULL OR notify_lease_until < now())
       AND notify_attempts < ${ZELLE_MAX_NOTIFY_ATTEMPTS}
-    RETURNING notify_attempts`;
+    RETURNING notify_attempts, notify_payload, notify_token_id, first_notify_attempt_at, provider_email_id`;
   if (!leased[0]) {
     const [claim] = await db<Array<{ notified_at: Date | null }>>`
       SELECT notified_at FROM zelle_payment_claims WHERE payment_id = ${paymentId}::uuid`;
@@ -104,11 +107,15 @@ export async function notifyZelleClaim(db: DbClient, paymentId: string, deps: Ze
     WHERE k.payment_id = ${paymentId}::uuid`;
   if (!facts) return 'not_due';
 
-  const token = randomBytes(32).toString('base64url');
-  await db`INSERT INTO zelle_confirmation_tokens (payment_id, token_hash, expires_at)
-    VALUES (${paymentId}::uuid, ${hashZelleToken(token)}, now() + make_interval(hours => ${ZELLE_TOKEN_TTL_HOURS}))`;
-  const baseUrl = (env.ZELLE_CONFIRM_BASE_URL?.trim() || DEFAULT_CONFIRM_BASE_URL).replace(/\/+$/u, '');
-  const link = `${baseUrl}/api/zelle/confirm?t=${token}`;
+  const firstAttempt = leased[0].first_notify_attempt_at;
+  if (!leased[0].provider_email_id && firstAttempt && Date.now() - firstAttempt.getTime() >= 23 * 60 * 60_000) {
+    await db`UPDATE zelle_payment_claims SET last_notify_error='EMAIL_ACCEPTANCE_NEEDS_REVIEW',
+      notify_attempts=${ZELLE_MAX_NOTIFY_ATTEMPTS}, notify_lease_until=NULL WHERE payment_id=${paymentId}::uuid`;
+    return 'needs_review';
+  }
+  const tokenId = leased[0].notify_token_id ?? randomUUID();
+  const token = createHmac('sha256', env.ZELLE_CONFIRM_SECRET!).update(`zelle-notify:${tokenId}`).digest('base64url');
+  const link = `${baseUrl}/api/zelle/confirm?t=${TOKEN_PLACEHOLDER}`;
   // Minimum data only: no e-mail, no full phone, no message text, no receipt.
   const text = [
     'Zelle: un alumno avisó que transfirió. Falta verificar el ingreso en el banco.',
@@ -124,41 +131,59 @@ export async function notifyZelleClaim(db: DbClient, paymentId: string, deps: Ze
     `El enlace vence en ${ZELLE_TOKEN_TTL_HOURS} h y se usa una sola vez.`,
   ].join('\n');
 
+  const payload = leased[0].notify_payload ?? {
+    from: env.ZELLE_NOTIFY_FROM!.trim(), to: env.ZELLE_NOTIFY_EMAIL!.trim(),
+    subject: `Zelle por verificar: ${facts.name ?? 'alumno'} (USD ${ZELLE_AMOUNT_USD})`, text,
+  };
+  if (!leased[0].notify_payload) {
+    await db`INSERT INTO zelle_confirmation_tokens (id, payment_id, token_hash, expires_at)
+      VALUES (${tokenId}::uuid, ${paymentId}::uuid, ${hashZelleToken(token)}, now() + make_interval(hours => ${ZELLE_TOKEN_TTL_HOURS}))`;
+    await db`UPDATE zelle_payment_claims SET notify_payload=${db.json({ from: payload.from, to: payload.to, subject: payload.subject, text: payload.text })},
+      notify_token_id=${tokenId}::uuid, first_notify_attempt_at=clock_timestamp() WHERE payment_id=${paymentId}::uuid`;
+  } else {
+    const [stored] = await db`SELECT token_hash FROM zelle_confirmation_tokens WHERE id=${tokenId}::uuid`;
+    if (stored?.token_hash !== hashZelleToken(token)) {
+      await db`UPDATE zelle_payment_claims SET last_notify_error='CONFIRM_SECRET_ROTATED_NEEDS_REVIEW',
+        notify_attempts=${ZELLE_MAX_NOTIFY_ATTEMPTS}, notify_lease_until=NULL WHERE payment_id=${paymentId}::uuid`;
+      return 'needs_review';
+    }
+  }
+  const body = payload.text.replace(TOKEN_PLACEHOLDER, token);
   let failure: string | null = null;
-  let emailOk = !emailOn;
-  if (emailOn) {
+  let emailOk = Boolean(leased[0].provider_email_id);
+  if (!emailOk) {
     try {
-      await sendZelleEmail({ subject: `Zelle por verificar: ${facts.name ?? 'alumno'} (USD ${ZELLE_AMOUNT_USD})`, text,
+      const providerId = await sendZelleEmail({ ...payload, text: body,
         idempotency_key: `zelle-notify-${paymentId}` }, env, fetchImpl);
+      await db`UPDATE zelle_payment_claims SET provider_email_id=${providerId} WHERE payment_id=${paymentId}::uuid`;
       emailOk = true;
     } catch (error) {
       failure = error instanceof Error ? error.message.slice(0, 60) : 'EMAIL_FAILED';
     }
   }
-  let telegramOk = !telegramOn;
   if (telegramOn) {
-    // Own once-per-payment key: a retry after an e-mail failure never repeats the Telegram copy.
-    const key = `zelle:${paymentId}`;
-    const claimed = await db<Array<{ alert_key: string }>>`
-      INSERT INTO studyx_private.ops_alerts_sent(alert_key) VALUES (${key}) ON CONFLICT (alert_key) DO NOTHING
-      RETURNING alert_key`;
-    if (claimed.length === 0) telegramOk = true;
-    else {
+    // Telegram has no idempotency key. An interrupted submission is uncertain,
+    // never an acknowledgment and never automatically sent a second time.
+    await db`UPDATE zelle_payment_claims SET telegram_state='uncertain'
+      WHERE payment_id=${paymentId}::uuid AND telegram_state='submitting'
+        AND telegram_started_at < now() - interval '2 minutes'`;
+    const [claimed] = await db`UPDATE zelle_payment_claims SET telegram_state='submitting', telegram_started_at=clock_timestamp()
+      WHERE payment_id=${paymentId}::uuid AND telegram_state='pending' RETURNING payment_id`;
+    if (claimed) {
       try {
-        await sendZelleTelegram(text, env, fetchImpl);
-        telegramOk = true;
-      } catch (error) {
-        await db`DELETE FROM studyx_private.ops_alerts_sent WHERE alert_key = ${key}`;
-        failure ??= error instanceof Error ? error.message.slice(0, 60) : 'TELEGRAM_FAILED';
+        await sendZelleTelegram(body, env, fetchImpl);
+        await db`UPDATE zelle_payment_claims SET telegram_state='sent' WHERE payment_id=${paymentId}::uuid`;
+      } catch {
+        await db`UPDATE zelle_payment_claims SET telegram_state='uncertain' WHERE payment_id=${paymentId}::uuid`;
       }
     }
   }
   // The e-mail is the primary channel when configured; Telegram is then a best-effort copy.
-  const delivered = emailOn ? emailOk : telegramOk;
+  const delivered = emailOk;
   if (delivered) {
     await db`UPDATE zelle_payment_claims
       SET notified_at = now(), notify_lease_until = NULL, last_notify_error = NULL, updated_at = now(),
-          audit = audit || jsonb_build_array(jsonb_build_object('at', now(), 'event', 'notified', 'attempt', ${attempt}::integer))
+          audit = audit || jsonb_build_array(jsonb_build_object('at', now(), 'event', 'email_accepted', 'attempt', ${attempt}::integer))
       WHERE payment_id = ${paymentId}::uuid AND notified_at IS NULL`;
     return 'sent';
   }
