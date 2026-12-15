@@ -53,6 +53,17 @@ run('replay-real-conversations engine', () => {
 
   }, 180_000);
 
+  it('defaults to the offline fixed model without a provider key or external fetch', async () => {
+    vi.stubEnv('DEEPSEEK_API_KEY', '');
+    const native = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('NETWORK_MUST_NOT_RUN'));
+    try {
+      const results = await runReplay({ conversations: [fixture.conversations[1]], mode: 'prefix', reps: 1 });
+      expect(results[0].candidate.error).toBeNull();
+      expect(results[0].candidate.text).toContain('[stub] respuesta fija');
+      expect(native).not.toHaveBeenCalled();
+    } finally { native.mockRestore(); }
+  }, 120_000);
+
   it('refuses a non-DeepSeek host while the guard is installed', async () => {
     vi.stubEnv('DEEPSEEK_API_KEY', 'fixture');
     let leaked: string | null = null;

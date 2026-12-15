@@ -26,10 +26,11 @@ async function main() {
   const url = process.env.EXPORT_DATABASE_URL?.trim();
   if (!url) throw new Error('EXPORT_DATABASE_URL es obligatoria (no se usa DATABASE_URL ni .env).');
   const { excludePhoneSuffixes, out } = parse(process.argv.slice(2));
+  const target = resolve(out);
+  if (!target.startsWith(`${resolve('.eval')}/`)) throw new Error('EXPORT_OUTPUT_MUST_STAY_IN_EVAL');
   const sql = postgres(url, { max: 1, connect_timeout: 15, idle_timeout: 5 });
   try {
     const fixture = await exportConversationsReadOnly(sql, { excludePhoneSuffixes });
-    const target = resolve(out);
     mkdirSync(dirname(target), { recursive: true });
     writeFileSync(target, `${JSON.stringify(fixture, null, 2)}\n`);
     const messages = fixture.conversations.reduce((n, c) => n + c.messages.length, 0);
@@ -40,6 +41,6 @@ async function main() {
 }
 
 main().catch((error: unknown) => {
-  console.error(error instanceof Error ? `${error.name}: ${error.message}` : 'export failed');
+  console.error(error instanceof Error ? `EXPORT_FAILED:${error.name}` : 'EXPORT_FAILED');
   process.exit(1);
 });

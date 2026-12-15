@@ -14,7 +14,7 @@
  *    history (continuity).
  */
 import { randomInt, randomUUID } from 'node:crypto';
-import { assertIsolatedEvaluationEnvironmentV1 } from './eval-isolation';
+import { assertIsolatedEvaluationEnvironmentV1, assertExternalModelPolicyV1, assertCommittedSyntheticConversationsV1, EvaluationModelBudgetV1 } from './eval-isolation';
 import type { ExportedConversation, ExportedMessage } from './conversation-export';
 
 export interface ReplayTurn {
@@ -65,7 +65,10 @@ export interface ReplayOptions {
   mode: 'prefix' | 'full';
   reps: number;
   limit?: number;
-  /** Test seam; the real runner leaves it undefined and DeepSeek is called for real. */
+  fixtureSource?: 'synthetic' | 'real_export';
+  allowLiveModel?: boolean;
+  maxModelCalls?: number;
+  /** Intercepted model seam. Undefined means the fixed offline stub by default. */
   deepseekHandler?: DeepseekHandler;
   onTurn?: (turn: CandidateTurn) => void | Promise<void>;
   workspaceSlug?: string;
@@ -77,7 +80,7 @@ const SYNTHETIC_ENV: Record<string, string> = {
   ORCHESTRATOR_API_KEY: 'fixture', ORCHESTRATOR_KEY_ID: 'fixture', STUDYX_SIGNING_SECRET: 'fixture', CRON_SECRET: 'fixture',
   PAYMENT_LINK_12M: 'https://pay.example.test/12m', PAYMENT_LINK_6M: 'https://pay.example.test/6m',
   PAYMENT_LINK_CONTADO: 'https://pay.example.test/contado',
-  WHATSAPP_CLOUD_ACCESS_TOKEN: 'fixture', WHATSAPP_CLOUD_GRAPH_API_VERSION: 'v22.0',
+  WHATSAPP_CLOUD_GRAPH_API_VERSION: 'v22.0',
   STUDYX_EVAL_API_BASE_URL: 'http://127.0.0.1:3217',
 };
 
@@ -88,19 +91,31 @@ function applyEnvironment(workspaceSlug: string, account: { businessAccountId: s
   process.env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID = account.businessAccountId;
   // The tests/helpers/db guard owns the TEST_DATABASE_URL -> DATABASE_URL pinning; here DATABASE_URL must already be local.
   assertIsolatedEvaluationEnvironmentV1(process.env);
+  // Set the in-process intercepted channel token only AFTER rejecting any inherited real credential.
+  process.env.WHATSAPP_CLOUD_ACCESS_TOKEN = 'fixture';
 }
 
 interface Transport { sends: SentPart[]; deepseekCalls: number }
 
-function installFetchGuard(transport: Transport, handler: DeepseekHandler | undefined): () => void {
+export const stubReplayModel: DeepseekHandler = async () => Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
+  schema_version: 1, move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
+  response: { messages: ['[stub] respuesta fija'], call_offer: null }, proposed_action: { type: 'none' }, course_mentions: [],
+  support_issue: null, profile_updates: [], profile_requests: [], used_fact_ids: [], used_memory_ids: [], memory_candidates: [], repair_of: null,
+}) }] }] });
+
+export function installReplayFetchGuardV1(transport: Transport, handler: DeepseekHandler | undefined, budget?: EvaluationModelBudgetV1): () => void {
   const realFetch = globalThis.fetch;
   globalThis.fetch = (async (request: RequestInfo | URL, init?: RequestInit) => {
     const target = new URL(request instanceof Request ? request.url : String(request));
-    if (target.hostname === 'api.deepseek.com') {
+    if (target.protocol === 'https:' && !target.username && !target.password && !target.port
+      && target.hostname === 'api.deepseek.com' && target.pathname === '/responses' && !target.search && !target.hash) {
       transport.deepseekCalls++;
-      return handler ? handler(request, init) : realFetch(request, init);
+      if (handler) return handler(request, init);
+      if (!budget) throw new Error('REPLAY_EXTERNAL_MODEL_DISABLED');
+      budget.consume();
+      return realFetch(request, init);
     }
-    if (target.hostname === 'graph.facebook.com' && target.pathname.endsWith('/messages')) {
+    if (target.protocol === 'https:' && !target.username && !target.password && !target.port && target.hostname === 'graph.facebook.com' && target.pathname.endsWith('/messages')) {
       const body = JSON.parse(String(init?.body ?? '{}'));
       if (body.typing_indicator) return Response.json({ success: true });
       const type = String(body.type ?? 'text');
@@ -113,6 +128,15 @@ function installFetchGuard(transport: Transport, handler: DeepseekHandler | unde
 }
 
 export async function runReplay(options: ReplayOptions): Promise<CandidateTurn[]> {
+  let budget: EvaluationModelBudgetV1 | undefined;
+  if (options.allowLiveModel) {
+    assertExternalModelPolicyV1({ enabled: true, source: options.fixtureSource, maxCalls: options.maxModelCalls });
+    assertCommittedSyntheticConversationsV1(options.conversations);
+    budget = new EvaluationModelBudgetV1(options.maxModelCalls!);
+  }
+  const originalEnvironment = { ...process.env };
+  try {
+  if (!options.allowLiveModel) process.env.DEEPSEEK_API_KEY = 'fixture';
   const workspaceSlug = options.workspaceSlug ?? 'studyx';
   const account = { businessAccountId: String(randomInt(100000, 999999)), phoneNumberId: String(randomInt(100000, 999999)) };
   applyEnvironment(workspaceSlug, account);
@@ -129,7 +153,7 @@ export async function runReplay(options: ReplayOptions): Promise<CandidateTurn[]
   await import('@/features/messaging/application/system-jobs');
 
   const transport: Transport = { sends: [], deepseekCalls: 0 };
-  const restoreFetch = installFetchGuard(transport, options.deepseekHandler);
+  const restoreFetch = installReplayFetchGuardV1(transport, options.deepseekHandler ?? (options.allowLiveModel ? undefined : stubReplayModel), budget);
   const results: CandidateTurn[] = [];
   try {
     const [workspace] = await sql<{ id: string }[]>`SELECT id FROM workspaces WHERE slug = ${workspaceSlug} AND status = 'active'`;
@@ -228,6 +252,11 @@ export async function runReplay(options: ReplayOptions): Promise<CandidateTurn[]
     }
   } finally {
     restoreFetch();
+
   }
   return results;
+  } finally {
+    for (const key of Object.keys(process.env)) if (!(key in originalEnvironment)) delete process.env[key];
+    Object.assign(process.env, originalEnvironment);
+  }
 }

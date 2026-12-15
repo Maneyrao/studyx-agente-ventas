@@ -1,3 +1,5 @@
+import fixture from '../../fixtures/replay-synthetic-2-conversations.json';
+import { EvaluationModelBudgetV1 } from '../../../scripts/lib/eval-isolation';
 import { describe, expect, it } from 'vitest';
 import { buildReport, findRegressions, judgeConversation, scoreFiles, type ReplayFile } from '../../../scripts/lib/replay-report';
 import type { ExportedConversation } from '../../../scripts/lib/conversation-export';
@@ -28,12 +30,19 @@ describe('replay report', () => {
     expect(report).toContain('abcd1234');
   });
 
-  it('judge: parses a valid answer and degrades to null on a broken one without throwing', async () => {
-    const ok = async () => Response.json({ output_text: '{"baseline":{"personalidad":4,"continuidad":3,"cierre":3,"justificacion":"ok"},"candidate":{"personalidad":5,"continuidad":4,"cierre":4,"justificacion":"mejor"}}' });
-    const good = await judgeConversation({ conversation: 'c', apiKey: 'k', fetchImpl: ok as unknown as typeof fetch, turns: [] });
-    expect(good.candidate?.personalidad).toBe(5);
-    const broken = async () => Response.json({ output_text: 'no json' });
-    const bad = await judgeConversation({ conversation: 'c', apiKey: 'k', fetchImpl: broken as unknown as typeof fetch, turns: [] });
-    expect(bad).toEqual({ conversation: 'c', baseline: null, candidate: null });
+  it('rejects an incomplete comparison rather than reporting fewer findings as an improvement', () => {
+    expect(() => scoreFiles([conversation], { baseline: [file('base', [turn(1, ['x'], ['x'])])], candidate: [] }))
+      .toThrow('REPLAY_COMPARISON_COVERAGE_MISMATCH');
+  });
+  it('never sends independently supplied private rows, even with a certified synthetic fixture', async () => {
+    let calls = 0;
+    const fetchImpl = async () => { calls++; return Response.json({}); };
+    for (const fixtureSource of ['synthetic', 'real_export', undefined]) {
+      await expect(judgeConversation({ conversation: 'aaaa0001', apiKey: 'unused',
+        turns: [{ inbound: ['PRIVATE_PERSON_MARKER'], original: [], baseline: null, candidate: [] }], fetchImpl,
+        allowLiveModel: true, fixtureSource, syntheticFixture: fixture.conversations, budget: new EvaluationModelBudgetV1(1) }))
+        .rejects.toThrow('JUDGE_DISABLED_PENDING_PRIVACY_REVIEW');
+    }
+    expect(calls).toBe(0);
   });
 });

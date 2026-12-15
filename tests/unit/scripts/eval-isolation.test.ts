@@ -151,3 +151,17 @@ describe('identidad del servidor local evaluado', () => {
     }
   });
 });
+
+describe('bounded explicit external model policy', () => {
+  it('rejects implicit live mode, real/unknown sources and invalid budgets before transport', async () => {
+    const { assertExternalModelPolicyV1 } = await import('../../../scripts/lib/eval-isolation');
+    for (const input of [
+      { enabled: false, source: 'synthetic', maxCalls: 1 },
+      { enabled: true, source: 'real_export', maxCalls: 1 },
+      { enabled: true, source: undefined, maxCalls: 1 },
+      { enabled: true, source: 'synthetic', maxCalls: 0 },
+      { enabled: true, source: 'synthetic', maxCalls: 17 },
+    ]) expect(() => assertExternalModelPolicyV1(input)).toThrow();
+    expect(() => assertExternalModelPolicyV1({ enabled: true, source: 'synthetic', maxCalls: 2 })).not.toThrow();
+  });
+});

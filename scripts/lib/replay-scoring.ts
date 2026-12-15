@@ -23,7 +23,8 @@ export interface ScoreContext {
   /** Every customer text received before this turn. */
   priorInbound: readonly string[];
   /** Last 4 digits of the contact, used for flagged students with an open problem. */
-  phoneTail: string;
+  phoneTail?: string;
+  supportIssueOpen?: boolean;
 }
 
 /** Conversations whose customer is an enrolled student with an open problem (informe 11-13 dic). */
@@ -115,7 +116,7 @@ export function scoreResponse(context: ScoreContext): Finding[] {
   ]);
   if (asks && callContext) add('asks_surname_or_email_before_call', asks);
 
-  if ((OPEN_ISSUE_PHONE_TAILS as readonly string[]).includes(context.phoneTail)) {
+  if (context.supportIssueOpen === true || (OPEN_ISSUE_PHONE_TAILS as readonly string[]).includes(context.phoneTail ?? '')) {
     const sale = firstMatch(text, [/\b(?:plan|planes|cuotas?|precio|promo|promocion|inscrib\w*|descuento|oferta|link de pago|enlace de pago)\b/u, /(?:usd|\$)\s*\d/u]);
     const hasLink = PAYMENT_URL.test(text);
     if (sale || hasLink) add('sells_to_open_issue_student', sale ?? text.match(PAYMENT_URL)![0]);

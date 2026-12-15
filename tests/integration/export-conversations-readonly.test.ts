@@ -1,3 +1,4 @@
+import { ensureAgentOwnedContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
 import { randomInt, randomUUID } from 'node:crypto';
 import postgres from 'postgres';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -15,7 +16,9 @@ run('read-only conversation export (synthetic data, local cluster only)', () => 
   const ids: Record<string, string> = {};
 
   async function seed(key: 'a' | 'b' | 'c', provider: string, rows: [string, string, string][]) {
-    const [contact] = await db`INSERT INTO contacts(phone, channel_origin) VALUES(${phones[key]}, 'whatsapp') RETURNING id`;
+    const [contact] = await db`INSERT INTO contacts(phone, channel_origin, name) VALUES(${phones[key]}, 'whatsapp', 'María Testperfil') RETURNING id`;
+    await ensureAgentOwnedContactProfileV1(contact.id, db);
+    await db`UPDATE contacts SET contact_profile_v1=jsonb_set(contact_profile_v1,'{fields,apellido,value}',to_jsonb('Galván'::text)) WHERE id=${contact.id}`;
     const [thread] = await db`INSERT INTO channel_threads(contact_id, provider, integration_id, channel, external_conversation_id)
       VALUES(${contact.id}, ${provider}, ${`int-${tag}-${key}`}, 'whatsapp', ${`ext-${tag}-${key}`}) RETURNING id`;
     const [conversation] = await db`INSERT INTO conversations(contact_id, channel, channel_thread_id)
@@ -35,8 +38,9 @@ run('read-only conversation export (synthetic data, local cluster only)', () => 
   beforeAll(async () => {
     db = postgres((database as { url: string }).url, { max: 2 });
     await seed('a', 'whatsapp_cloud', [
-      ['inbound', 'Hola, mi cel es +1 (305) 555-0199 y mi mail ana@example.com', '2026-12-11T15:00:00Z'],
+      ['inbound', `export-${tag}: Soy María Testperfil Galván, mi cel es +1 (305) 555-0199 y mi mail ana@example.com`, '2026-12-11T15:00:00Z'],
       ['outbound', 'Escribinos al +17869164378 o a info@studyxacademia.com', '2026-12-11T15:01:00Z'],
+      ['outbound', 'Tu contraseña es SecretoQueNoSale!', '2026-12-11T15:02:00Z'],
       ['inbound', 'fuera de ventana', '2026-12-14T15:00:00Z'],
     ]);
     await seed('b', 'whatsapp_cloud', [['inbound', 'telefono de prueba', '2026-12-12T15:00:00Z']]);
@@ -51,15 +55,19 @@ run('read-only conversation export (synthetic data, local cluster only)', () => 
     });
     expect(await counts()).toBe(before);
     // The cluster may hold rows from earlier runs: look only at this run's conversations.
-    const mine = fixture.conversations.filter((c) => Object.values(ids).some((id) => id.startsWith(c.id)));
-    expect(mine.map((c) => c.id)).toEqual([ids.a.slice(0, 8)]);
+    const mine = fixture.conversations.filter(c => c.messages.some(message => message.text.includes(`export-${tag}`)));
+    expect(mine).toHaveLength(1);
+    expect(mine[0].id).not.toContain(ids.a.slice(0, 8));
+    expect(fixture).toMatchObject({ source: 'real_export', privacy_review: 'required' });
     const [conversation] = mine;
-    expect(conversation.telefono_final).toBe('6472');
-    expect(conversation.messages.map((m) => m.direction)).toEqual(['inbound', 'outbound']);
+    expect(conversation.telefono_final).toBeUndefined();
+    expect(conversation.messages.map((m) => m.direction)).toEqual(['inbound', 'outbound', 'outbound']);
     const [inbound, outbound] = conversation.messages;
     expect(inbound.text).toContain('[TEL]');
     expect(inbound.text).toContain('[EMAIL]');
-    expect(inbound.text).not.toMatch(/555-0199|ana@example/u);
+    expect(inbound.text).not.toMatch(/555-0199|ana@example|María|Testperfil|Galván/u);
+    expect(JSON.stringify(conversation)).not.toContain('SecretoQueNoSale');
+    expect(conversation.messages[2].text).toBe('[CREDENTIAL_CONTENT_REDACTED]');
     expect(outbound.text).toContain('+17869164378');
     expect(outbound.text).toContain('info@studyxacademia.com');
     expect(inbound.message_type).toBe('text');

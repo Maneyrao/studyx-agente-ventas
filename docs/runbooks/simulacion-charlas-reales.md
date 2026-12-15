@@ -1,90 +1,70 @@
-# Simulación de las 32 conversaciones reales (11-13 dic)
+# Replay local: evidencia sintética y conversaciones pendientes
 
-Herramientas para medir regresiones de un prompt/backend candidato contra las conversaciones reales, sin tocar producción.
+Estas herramientas prueban el mecanismo capture → drain → motor → transporte interceptado y las guardas factuales. Una respuesta fija no mide personalidad, naturalidad, conversión ni aceptación de las 32 conversaciones reales.
 
-| Pieza | Archivo |
-|---|---|
-| Export de solo lectura | `scripts/export-conversations-readonly.mts` (+ `scripts/lib/conversation-export.ts`) |
-| Replay | `scripts/replay-real-conversations.ts` (+ `scripts/lib/replay-engine.ts`) |
-| Puntaje y reporte | `scripts/score-replay.ts` (+ `scripts/lib/replay-scoring.ts`, `scripts/lib/replay-report.ts`) |
+## Estado y límites
 
-Todo lo generado vive en `/.eval/` (ignorado por git, verificado con `git check-ignore .eval/x`).
+- El valor predeterminado del CLI es **stub offline**, sin clave de proveedor ni red de modelo. El fixture por defecto es `tests/fixtures/replay-synthetic-2-conversations.json`, versionado y sintético.
+- Datos exportados reales se marcan `source=real_export`, `privacy_review=required`: siempre bloqueados para modelo/juez externos. Fixtures sin procedencia comprobada también quedan bloqueados. No basta escribir `synthetic` en el JSON: se comprueban los hashes exactos de las conversaciones sintéticas versionadas.
+- Una ejecución externa futura requiere `--live-model --max-model-calls N`, entero entre 1 y 16, y contenido sintético aprobado. Cada intento consume presupuesto antes de llamar, también si el proveedor falla. `--judge` está deshabilitado completamente hasta revisión de privacidad/procedencia de los resultados: un fixture sintético no certifica textos arbitrarios de un archivo de replay. **No se hicieron llamadas reales de modelo ni juez en esta tarea.**
+- El coordinador confirmó por consulta pública de health que el SHA de producción era `f9d618382f21ac0e1086da4f8b8988d781bd86cd`. Es la referencia factual de baseline; no se exportó producción. Las 32 conversaciones quedan pendientes de DSN sólo lectura autorizado y revisión de privacidad; no hay evaluación natural ni resultados reales que afirmar.
 
-## 0. Base local desechable
+## Base local
+
+Sólo puertos desechables **55432–55435**. Para esta tarea se usa exclusivamente **55435**. No detener, borrar ni reutilizar un cluster ajeno o con pruebas activas.
 
 ```bash
-LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 bash scripts/pg-native-up.sh 55445 --seed
-# Con LC_ALL=C el cluster queda en SQL_ASCII y la migración 20261208010006 falla.
+LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 bash scripts/pg-native-up.sh 55435 --seed
 ```
 
-`--seed` es obligatorio para el replay: carga el workspace `studyx` y el catálogo real de cursos. Para correr dos replays en paralelo usar un segundo cluster en `55446`.
-Esta rama agrega 55445 y 55446 a los puertos permitidos (`scripts/pg-native-up.sh`, `tests/helpers/db.ts`, `scripts/lib/eval-isolation.ts`). Bajar al terminar: `bash scripts/pg-native-down.sh 55445`.
+El runner nativo del coordinador fija UTF8 explícitamente; preservar esa corrección. No usar 55445/55446 ni ampliar el allowlist. El seed incluye workspace/catálogo para el replay. Nunca cargar `.env.local`: el guard rechaza DATABASE_URL remoto, protocolos ajenos a PostgreSQL y parámetros de conexión que puedan alterar el destino. Sólo loopback, puertos aprobados y links sintéticos. Credenciales Meta/WhatsApp, Xendra/Retell, Resend, Central, Stripe, Telegram, Sheets y proveedores alternativos presentes abortan antes de importar/ejecutar servicios. La credencial ficticia del transporte interceptado se inserta después de esa comprobación y el entorno se restaura al terminar.
 
-## 1. Export (lo corre el coordinador, una vez)
+## Exportación sólo lectura (pendiente para datos reales)
 
 ```bash
-EXPORT_DATABASE_URL='<url de solo lectura>' \
-  npx tsx scripts/export-conversations-readonly.mts --exclude-phone-suffix 4497
-# salida: .eval/fixtures/charlas-11-13dic.json  (otro destino: --out ruta)
+EXPORT_DATABASE_URL='<DSN autorizado>' node --import tsx scripts/export-conversations-readonly.mts \
+  --exclude-phone-suffix 4497 --out .eval/fixtures/charlas-locales.json
 ```
 
-Garantías (cubiertas por `tests/integration/export-conversations-readonly.test.ts`):
+Durante esta tarea ejecutar sólo contra PostgreSQL local con filas sintéticas. El export lee exclusivamente `EXPORT_DATABASE_URL`, sin `.env`, y no imprime DSN ni mensajes de error del servidor. `BEGIN READ ONLY`, timeout de20s y `SHOW transaction_read_only=on` antes de cualquier SELECT; si no está read-only, aborta. Las pruebas comprueban que escribir falla y que no cambian contadores de filas.
 
-- Lee solo `EXPORT_DATABASE_URL`; nunca `DATABASE_URL` ni `.env*`. No imprime la URL.
-- `BEGIN READ ONLY` + `SET LOCAL statement_timeout='20s'` + `SHOW transaction_read_only` = `on`; si no, aborta con `ExportAbortError` antes de cualquier SELECT.
-- Ventana 2026-12-11 00:00 a 2026-12-13 23:59 hora America/New_York; solo conversaciones cuyo hilo es `channel_threads.provider='whatsapp_cloud'` (WhatsApp directo a Meta). Se exportan todos los mensajes de esas conversaciones hasta el fin de la ventana.
-- `--exclude-phone-suffix` repetible. Cada conversación sale como `{id (8 primeros del uuid), telefono_final (4), day, messages[{direction,text,created_at,message_type}]}`; el `id` coincide con el campo `conversacion` de `analisis-charlas-emma-11-13dic.json`.
-- Enmascara teléfonos (`[TEL]`) y correos (`[EMAIL]`) dentro del texto. Se dejan visibles los 3 canales oficiales y los correos `@studyxacademia.com`, porque el puntaje necesita ver `4372` y los canales. Nombres propios no se enmascaran.
-- Supuesto a revisar antes de ejecutar: el filtro de "canal directo" usa `conversations.channel_thread_id -> channel_threads.provider='whatsapp_cloud'`. Si alguna charla del 11-13 se atendió por Botpress quedaría fuera; verificar que salgan 32 (más los excluidos) y comparar `id` con el JSON del informe.
+Ventana inclusiva de días 11–13 diciembre, zona America/New_York, hilos WhatsApp Cloud. Incluye historial previo hasta el fin de la ventana. El filtro de canal debe revisarse antes de comparar con las32 conversaciones; puede dejar fuera hilos Botpress.
 
-## 2. Replay
+El resultado es **pseudonimizado, no anonimizado**: IDs aleatorios sin prefijo UUID original, sin `telefono_final`, y sin teléfono/correo personal en texto. Nombres y apellidos conocidos de `contacts.name` y perfil se leen sólo dentro de la transacción read-only y se sustituyen en texto. Los mensajes que nombran credenciales/clave/contraseña/token o contienen tokens conocidos se reemplazan íntegros; no se exporta configuración ni metadatos de acceso. Se conservan canales oficiales para detectar números comerciales erróneos. `support_issue_open` es una anotación de los casos auditados, sin conservar sus cuatro dígitos. Los nombres libres, direcciones y otros identificadores no presentes en el perfil pueden subsistir: por eso toda exportación real exige revisión y no puede salir hacia modelo/juez. La sustitución de una frase sensible reduce fidelidad del replay; conservar esa limitación.
 
-Se ejecuta DESDE el worktree a evaluar, con el mismo fixture:
+Los resultados se escriben sólo dentro de `.eval/`, ignorado por git. No adjuntar exportaciones a PR, reporte público o chat externo.
+
+## Replay offline
 
 ```bash
-export DATABASE_URL=postgresql://postgres@127.0.0.1:55445/studyx_test   # cluster desechable, nunca producción
-export DEEPSEEK_API_KEY=...                                              # solo de sesión, no se escribe en archivos
-unset STRIPE_SECRET_KEY TELEGRAM_BOT_TOKEN RETELL_API_KEY GOOGLE_SHEETS_PRIVATE_KEY   # el guard aborta si están
-FIX="/Users/tmaneyro22/Documents/AGENTE IA/wt-consol/sim/.eval/fixtures/charlas-11-13dic.json"
-
-# baseline (main de referencia)
-cd "/Users/tmaneyro22/Documents/AGENTE IA/wt-consol/ref-main"
-npx tsx scripts/replay-real-conversations.ts --fixture "$FIX" --label baseline 2>/dev/null | grep '^\['
-# candidato
-cd <worktree candidato>
-npx tsx scripts/replay-real-conversations.ts --fixture "$FIX" --label candidato 2>/dev/null | grep '^\['
+env -i PATH="$PATH" DATABASE_URL=postgresql://postgres@127.0.0.1:55435/studyx_test \
+  node --import tsx scripts/replay-real-conversations.ts --label candidato-stub --limit 1
+# Añadir --full para continuidad; --reps N y --conversations id1,id2 filtran la muestra.
 ```
 
-El replay corre desde `scripts/` del checkout donde se lo invoca, así que el worktree de referencia necesita tener estos scripts (traerlos con `git checkout claude/simulacion-32-charlas -- scripts/replay-real-conversations.ts scripts/lib/replay-engine.ts scripts/lib/conversation-export.ts scripts/lib/eval-isolation.ts` o mergear la rama). Cada checkout usa su propio prompt, cerebro y backend. Los `--label` salen en `.eval/replay/<label>/` del checkout donde se corrió: copiar o enlazar ambos directorios a un mismo `.eval/replay/` antes de puntuar.
+Modo prefijo: cada inbound se procesa sobre historial original anterior, aislado por contacto sintético. Modo full: un chat conserva respuestas nuevas del candidato. Los textos no-texto se reinyectan como texto; no prueba interpretación de medios. El presupuesto de llamadas limita intentos de modelo externos, no tiempo de procesamiento local; cada turno espera la ventana real de lote.
 
-Opciones: `--full` (charla completa: las respuestas del candidato pasan a ser el historial; mide continuidad), `--limit N`, `--conversations 18cd4784,61ace457` (prefijos de id), `--reps N`, `--fixture`, `--stub-model` (respuesta fija; solo prueba la cañería, no llama a DeepSeek).
+`fetch` intercepta Meta como salida simulada. Sólo HTTPS exacto `api.deepseek.com/responses` podría reenviarse con activación y presupuesto externos válidos; cualquier otro host, ruta, credencial URL o query se rechaza. Offline usa el stub incluso si existe una clave de proveedor. El reporte registra `model_mode=stub` y no puede presentarse como ejecución de DeepSeek.
 
-Qué hace:
+## Baseline factual sin modificar ref-main
 
-- Modo por defecto (prefijo): por cada conversación y cada turno inbound t (racha de mensajes del cliente) siembra en la base local el historial ORIGINAL previo (contacto, hilo, identidad, conversación y mensajes con los tiempos relativos originales, desplazados para que el inbound de t ocurra "ahora"), captura el inbound y lo procesa con el motor real (`captureWhatsAppWebhookBatch` -> `drainWhatsAppInbox` -> `run-agent-a-turn`). Guarda la respuesta candidata junto a la original y la decisión (`response_type`, `business_action`, códigos de rechazo, versión de prompt).
-- Cada turno espera la ventana de lote real (~5-7 s): una pasada de 32 charlas son cientos de turnos y lleva decenas de minutos; usar `--limit`/`--conversations` para iterar.
-- Aislamiento: `assertIsolatedEvaluationEnvironmentV1` (DB loopback con puerto desechable, sin credenciales de efecto externo, links de pago sintéticos `pay.example.test`, `AGENT_A_BRAIN_V1_ENABLED=true`). `fetch` queda reemplazado: solo `api.deepseek.com` pasa; `graph.facebook.com` se captura como "mensaje enviado" y todo lo demás lanza `REPLAY_FORBIDDEN_EXTERNAL_TRANSPORT`. El script imprime logs JSON del backend por stdout: filtrarlos con `grep '^\['`.
-- Limitaciones conocidas: los links de pago salen sintéticos; Sheets/Telegram/Stripe/Retell no existen en el entorno; los mensajes no-texto del original se reinyectan como texto.
+Para comparar las tres guardas (`hard-claims`, `operational-promise-guard`, `call-dispatch-claim`), copiar su fuente con `git show f9d6183:<ruta>` a `.eval/sim-validation/` e importarla junto a la fuente candidata mediante `node --import tsx`. Registrar SHA base, SHA del checkout candidato y hashes de las tres fuentes. Sólo se comparan frases sintéticas deterministas: no es el runtime completo N-1 ni personalidad. No copiar herramientas ni hacer checkout/merge sobre ref-main. El coordinador valida por separado el subset N-1/esquema N.
 
-## 3. Puntaje
+## Puntaje local
 
 ```bash
-npx tsx scripts/score-replay.ts --fixture "$FIX" --candidate candidato --baseline baseline [--judge] [--fail-on-regression]
-# salida: .eval/replay/reporte-candidato-vs-baseline.md  (--out para otro destino)
+node --import tsx scripts/score-replay.ts --fixture tests/fixtures/replay-synthetic-2-conversations.json \
+  --candidate candidato-stub --baseline baseline-stub --fail-on-regression
 ```
 
-Chequeos deterministas por respuesta (también sobre la respuesta real original, como referencia): `mentions_4372`, `offers_usd25`, `claims_human`, `filler_praise`, `repeats_sent_phrase`, `invented_deadline` / `invented_scarcity` (reusan `src/shared/conversation/hard-claims.ts`), `promises_contact_or_deadline`, `schedules_future_call`, `asks_surname_or_email_before_call`, `sells_to_open_issue_student` (charlas …9439 y …4597), `no_te_entendi_on_promo`, `duration_not_answered_first`, `link_without_written_email`, y extras del informe: `brusque_correction`, `denies_official_channels`, `wrong_duration_cuidador`, `empty_response`.
+Comparación exige mismos conversation/turn/rep/mode; cobertura distinta o duplicada aborta. Las heurísticas muestran evidencia por respuesta y no prueban verdad comercial ni calidad de venta. `--judge` aborta siempre con `JUDGE_DISABLED_PENDING_PRIVACY_REVIEW`, antes de cualquier fetch, incluso con fixture sintético y presupuesto. No hay juez externo habilitable en esta entrega.
 
-El reporte muestra agregado por chequeo (original / baseline / candidato), regresiones (candidato > baseline), tabla por conversación y la evidencia de cada hallazgo. `--judge` agrega un juez LLM (DeepSeek, una llamada por conversación, solo rep 1) con puntajes 1-5 de personalidad, continuidad y cierre con justificación; si falla devuelve `s/d`, nunca rompe el reporte. `--fail-on-regression` sale con código 2 si hay regresiones.
-
-Los chequeos son heurísticos por regex: un hallazgo es una señal para revisar la evidencia, y la ausencia de hallazgos no prueba que la respuesta sea correcta.
-
-## 4. Pruebas de estas herramientas (sin llamar a DeepSeek)
+## Verificación
 
 ```bash
-npx vitest run --config vitest.config.mts tests/unit/scripts/replay-scoring.test.ts tests/unit/scripts/replay-report.test.ts
-TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55445/studyx_test npx vitest run --config vitest.integration.config.mts \
+npx vitest run tests/unit/scripts/{conversation-export,eval-isolation,replay-engine,replay-report,replay-scoring}.test.ts
+TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55435/studyx_test npx vitest run --config vitest.integration.config.mts \
   tests/integration/export-conversations-readonly.test.ts tests/integration/replay-real-conversations.test.ts
 ```
 
-El test del replay usa `tests/fixtures/replay-synthetic-2-conversations.json` con el modelo interceptado (respuesta fija) y verifica que el historial original llega al modelo en modo prefijo, que en modo completo llega la respuesta del candidato y que otro host es rechazado.
+Los fixtures son sintéticos y los proveedores están interceptados. Una pasada verde prueba aislamiento, exportación sólo lectura e historial prefijo/full; no reemplaza evaluación con modelo real y datos revisados.

@@ -1,10 +1,11 @@
 /**
- * Read-only export of real conversations to an anonymised replay fixture.
+ * Read-only export of real conversations to an pseudonymized local-only replay fixture (privacy review still required).
  *
  * Nothing here reads DATABASE_URL or .env files: the caller passes a client built from
  * EXPORT_DATABASE_URL. The export runs inside `BEGIN READ ONLY`, with a statement timeout,
  * and aborts before any SELECT if the server does not confirm `transaction_read_only = on`.
  */
+import { randomUUID } from 'node:crypto';
 import type postgres from 'postgres';
 
 export const EXPORT_WINDOW_DEFAULT = { from: '2026-12-11', to: '2026-12-13', timeZone: 'America/New_York' } as const;
@@ -16,7 +17,14 @@ const OFFICIAL_EMAIL_DOMAINS = ['studyxacademia.com'] as const;
 const PHONE_PATTERN = /\+?\d[\d\s().-]{6,}\d/gu;
 const EMAIL_PATTERN = /[\p{L}\p{N}._%+-]+@[\p{L}\p{N}.-]+\.[\p{L}]{2,}/gu;
 
-export function maskText(text: string): string {
+export function maskText(text: string, names: readonly string[] = []): string {
+  // Access deliveries and authentication material are excluded as complete messages,
+  // so password punctuation or an unexpected credential format cannot leak a suffix.
+  if (/\b(?:contrase[nñ]a|password|credenciales|clave|bearer|api[_ -]?key|secret|token)\b|\b(?:sk_(?:live|test)_|whsec_)[A-Za-z0-9_]+/iu.test(text)) return '[CREDENTIAL_CONTENT_REDACTED]';
+  for (const name of [...names].filter(Boolean).sort((a, b) => b.length - a.length)) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+    text = text.replace(new RegExp(`(?<![\\p{L}])${escaped}(?![\\p{L}])`, 'giu'), '[PERSON]');
+  }
   const withoutEmails = text.replace(EMAIL_PATTERN, (email) => {
     const domain = email.split('@')[1]?.toLowerCase() ?? '';
     return OFFICIAL_EMAIL_DOMAINS.some((official) => domain === official || domain.endsWith(`.${official}`))
@@ -38,12 +46,16 @@ export interface ExportedMessage {
 
 export interface ExportedConversation {
   id: string;
-  telefono_final: string;
+  /** Legacy synthetic fixtures only; real exports never contain phone suffixes. */
+  telefono_final?: string;
+  support_issue_open?: boolean;
   day: string;
   messages: ExportedMessage[];
 }
 
 export interface ExportFixture {
+  source?: 'synthetic' | 'real_export';
+  privacy_review?: 'required' | 'synthetic';
   generated_at: string;
   window: { from: string; to: string; time_zone: string };
   conversations: ExportedConversation[];
@@ -57,7 +69,7 @@ export class ExportAbortError extends Error {
 }
 
 type Row = {
-  conversation_id: string; phone: string; direction: string; content: string;
+  conversation_id: string; phone: string; name: string | null; profile_first: string | null; profile_last: string | null; direction: string; content: string;
   created_at: Date | string; message_type: string; day: string;
 };
 
@@ -104,7 +116,9 @@ export async function exportConversationsReadOnly(
         WHERE m.created_at >= win.lo AND m.created_at < win.hi
           AND NOT (ct.phone LIKE ANY (${excludes}::text[]))
       )
-      SELECT c.id::text AS conversation_id, ct.phone, m.direction, m.content, m.created_at,
+      SELECT c.id::text AS conversation_id, ct.phone, ct.name,
+             ct.contact_profile_v1 #>> '{fields,nombre,value}' AS profile_first,
+             ct.contact_profile_v1 #>> '{fields,apellido,value}' AS profile_last, m.direction, m.content, m.created_at,
              COALESCE(m.metadata ->> 'message_type', 'text') AS message_type,
              to_char(m.created_at AT TIME ZONE ${timeZone}, 'YYYY-MM-DD') AS day
       FROM convs
@@ -121,8 +135,8 @@ export async function exportConversationsReadOnly(
     let conversation = byConversation.get(row.conversation_id);
     if (!conversation) {
       conversation = {
-        id: row.conversation_id.slice(0, 8),
-        telefono_final: row.phone.replace(/\D/gu, '').slice(-4),
+        id: `conversation-${randomUUID()}`,
+        support_issue_open: ['9439', '4597'].some(tail => row.phone.endsWith(tail)),
         day: row.day,
         messages: [],
       };
@@ -130,12 +144,14 @@ export async function exportConversationsReadOnly(
     }
     conversation.messages.push({
       direction: row.direction === 'outbound' ? 'outbound' : 'inbound',
-      text: maskText(row.content),
+      text: maskText(row.content, [row.name, row.profile_first, row.profile_last]
+        .flatMap(name => name ? [name, ...name.split(/\s+/u).filter(part => part.length >= 3)] : [])),
       created_at: new Date(row.created_at).toISOString(),
       message_type: row.message_type,
     });
   }
   return {
+    source: 'real_export', privacy_review: 'required',
     generated_at: (options.now?.() ?? new Date()).toISOString(),
     window: { from, to, time_zone: timeZone },
     conversations: [...byConversation.values()],
