@@ -121,6 +121,7 @@ export async function seedConversationForAgentTurn(options: {
     channel: options.intake_complete ? 'whatsapp' as const : 'emulator' as const,
     integration_id: integrationId,
     external_message_id: `agent-turn-fixture-${traceId}-${suffix}`,
+    provider_message_id: `agent-turn-provider-${traceId}-${suffix}`,
     external_conversation_id: externalConversationId,
     external_user_id: `agent-turn-fixture-user-${traceId}`,
     phone_e164: phoneE164,

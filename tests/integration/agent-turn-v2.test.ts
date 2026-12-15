@@ -1,3 +1,4 @@
+import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { AgentATurnProposalV1 } from '@/features/conversation/domain/agent-a-brain';
@@ -124,6 +125,7 @@ run('plannerless Agent A vertical', () => {
         ${db!.json({ academy: 'Tecnología', aliases: ['redes'] })}
       )
     `;
+    await seedWrittenCallIntakeV1({ phone, nombre:'Matía', apellido:'Damonte', correo:'matia@example.test' }, sql);
   });
 
   afterAll(async () => {

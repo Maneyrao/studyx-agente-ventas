@@ -1,3 +1,4 @@
+import { ingestPaymentFixtureV1 } from '../helpers/payment-contact-evidence';
 /**
  * Fencing por intento y adherencia del pausado ambiguo.
  *
@@ -410,8 +411,10 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
     }
   });
 
+  const processPaymentInbound = (input: InboundEnvelope) => ingestPaymentFixtureV1(input, sql);
+
   async function seedPaymentTurn(text: string) {
-    const context = await processInboundMessage(envelope(text));
+    const context = await processPaymentInbound(envelope(text));
     const committed = await commitAgentDecision({
       turn_id: context.turn_id,
       trace_id: randomUUID(),
@@ -544,14 +547,14 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
 
   it('creates a promoted link instead of reusing an earlier ordinary link', async () => {
     const firstEnvelope = envelope('Confirmo 12 cuotas para Curso Fencing.');
-    const firstContext = await processInboundMessage(firstEnvelope);
+    const firstContext = await processPaymentInbound(firstEnvelope);
     const ordinary = await commitPaymentTurn(
       firstContext.turn_id, 'course_fence', 'monthly_12', 'ordinary-before-promotion',
     );
     await sql`UPDATE inbound_batches SET state='completed',completed_at=now(),updated_at=now()
       WHERE id=${firstContext.batch.id}::uuid`;
 
-    const promotedContext = await processInboundMessage({
+    const promotedContext = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id:`message-${randomUUID()}`,
       trace_id:randomUUID(),
@@ -631,7 +634,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
         expect.objectContaining({bonuses:1}),
     ]));
 
-    const continued = await processInboundMessage({
+    const continued = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id:`message-${randomUUID()}`,
       trace_id:randomUUID(),
@@ -642,6 +645,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
     expect(continued.conversation_id).toBe(firstContext.conversation_id);
   });
 
+  // Payment now requires a written identity; a failed delivery must preserve these known fields.
   it('keeps the progressive phone lead when a later delivery fails', async () => {
     const turn = await seedPaymentTurn('Quiero pagar en 12 cuotas, opción fallida');
     await recordDeliveryReport({
@@ -658,7 +662,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
       payload: {
         fecha_ingreso: expect.stringMatching(/^\d{2}\/\d{2}\/\d{4}$/u),
         hora_inicio: expect.stringMatching(/^\d{2}:\d{2}$/u),
-        nombre: '', apellido: '', mail: '', telefono: expect.stringMatching(/^\+54911\d{8}$/u),
+        nombre: 'Ariana', apellido: 'Paz', mail: 'ariana.paz@example.test', telefono: expect.stringMatching(/^\+54911\d{8}$/u),
         campana: '', anuncio: '',
         tipo_de_curso: '', plan: '', monto: '', pago: 'No',
         fecha_venta: '',
@@ -682,7 +686,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
       payload: {
         fecha_ingreso: expect.stringMatching(/^\d{2}\/\d{2}\/\d{4}$/u),
         hora_inicio: expect.stringMatching(/^\d{2}:\d{2}$/u),
-        nombre: '', apellido: '', mail: '', telefono: expect.stringMatching(/^\+54911\d{8}$/u),
+        nombre: 'Ariana', apellido: 'Paz', mail: 'ariana.paz@example.test', telefono: expect.stringMatching(/^\+54911\d{8}$/u),
         campana: '', anuncio: '',
         tipo_de_curso: '', plan: '', monto: '', pago: 'No',
         fecha_venta: '',
@@ -729,7 +733,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
 
   it('projects Decoración/6 cuotas once across confirmation, delivery replay and a later repeated turn', async () => {
     const firstEnvelope = envelope('Confirmo 6 cuotas para Decoración de Interiores.');
-    const firstContext = await processInboundMessage(firstEnvelope);
+    const firstContext = await processPaymentInbound(firstEnvelope);
     const paymentInput = (turnId: string) => ({
       turn_id: turnId,
       trace_id: randomUUID(),
@@ -783,7 +787,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
       WHERE id = ${firstContext.batch.id}::uuid
     `;
 
-    const repeatedContext = await processInboundMessage({
+    const repeatedContext = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
@@ -855,13 +859,13 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
 
   it('serializes two concurrent new-turn confirmations into one payment action, link and projection', async () => {
     const firstEnvelope = envelope('Confirmo 6 cuotas para Decoración de Interiores.');
-    const firstContext = await processInboundMessage(firstEnvelope);
+    const firstContext = await processPaymentInbound(firstEnvelope);
     await sql`
       UPDATE inbound_batches
       SET state = 'completed', completed_at = now(), updated_at = now()
       WHERE id = ${firstContext.batch.id}::uuid
     `;
-    const secondContext = await processInboundMessage({
+    const secondContext = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
@@ -1111,7 +1115,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
 
     process.env.BUSINESS_WORKSPACE_SLUG = foreignSlug;
     try {
-      const context = await processInboundMessage(envelope('Confirmo 12 cuotas del curso extranjero.'));
+      const context = await processPaymentInbound(envelope('Confirmo 12 cuotas del curso extranjero.'));
       const committed = await commitPaymentTurn(
         context.turn_id,
         'course_fence',
@@ -1145,7 +1149,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
 
   it('keeps only the latest delivered proposal authoritative across repeated sweeps', async () => {
     const firstEnvelope = envelope('Confirmo 12 cuotas para Curso Fencing.');
-    const firstContext = await processInboundMessage(firstEnvelope);
+    const firstContext = await processPaymentInbound(firstEnvelope);
     const first = await commitPaymentTurn(
       firstContext.turn_id,
       'course_fence',
@@ -1159,7 +1163,7 @@ run('la entrega gobierna la proyección payment_link_sent', () => {
       WHERE id = ${firstContext.batch.id}::uuid
     `;
 
-    const secondContext = await processInboundMessage({
+    const secondContext = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
