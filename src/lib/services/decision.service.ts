@@ -1,3 +1,5 @@
+import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
+import { loadOpenSupportHoldV1, contactIsVerifiedStudentV1, openSupportHoldV1, resolveSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
 import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
 import { ownsWhatsAppTurnRoute, inspectWhatsAppInboundFreshness, WhatsAppNewerInboundError } from '@/features/messaging/adapters/whatsapp-turn-ownership';
@@ -80,6 +82,10 @@ import {
   reserveStripeVerificationLink,
 } from '@/features/payments/application/reserve-payment-link';
 import { replacePendingCheckoutV1 } from '@/features/payments/application/replace-pending-checkout';
+import { markZelleReportedForContact, runPendingZelleNotifications } from '@/features/payments/application/zelle-claims';
+import { reserveZellePayment } from '@/features/payments/application/reserve-zelle-payment';
+import { requestsZelleInstructionsV1, selectsZelleV1, withdrawsZelleSelectionV1 } from '@/features/payments/domain/zelle-selection';
+import { zelleInstructionsText, isZelleEnabled } from '@/features/payments/domain/zelle';
 import {
   PAYMENT_PLAN_PRESENTATIONS,
   isStripePaymentLinkUrl,
@@ -919,7 +925,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           agentCatalogIndex?.offerings ?? agentBusinessContext?.offerings ?? [],
         );
         const checkoutSelectsCourse=(currentMoves.includes('select_course') || currentMoves.includes('request_call'))
-          && (proposedActionType==='send_payment_link'
+          && ((proposedActionType==='send_payment_link' || proposedActionType==='send_zelle_instructions')
             || (proposedActionType==='none' && currentMoves.includes('request_payment_link')));
         // Checkout owns the canonical selection of this complete turn. Reading
         // only the previous state can hide A's supersession or veto a valid B.
@@ -928,7 +934,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         // catalog course declared `paid` before it authorizes anything. The capability
         // may therefore be read for a course the policy later rejects: the policy
         // stays authoritative and nothing is attached or sent by this read.
-        const recoveredLinkOfferingCode=agentTurnProposal.proposed_action.type==='send_payment_link'
+        const recoveredLinkOfferingCode=(agentTurnProposal.proposed_action.type==='send_payment_link' || agentTurnProposal.proposed_action.type==='send_zelle_instructions')
           ? agentTurnProposal.proposed_action.offering_code : null;
         const checkoutOfferingCode=checkoutSelectsCourse
           ? proposalOfferingCode
@@ -1058,6 +1064,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           course_bonus_capability: courseBonusCapability,
           ...(courseProgramsCapability ? { course_programs: courseProgramsCapability } : {}),
         }, {
+          support_hold: async (contactId) => (await loadOpenSupportHoldV1(db, contactId)) !== null,
+          is_student: (contactId) => contactIsVerifiedStudentV1(db, { workspace_id: workspaceId, contact_id: contactId }),
           state_store: new PostgresConversationStateStoreV1(db),
           call_facts: new PostgresOrchestrationStore(db),
           contact_intake: (contactId) => loadContactIntakeV1(contactId, db),
@@ -1094,6 +1102,16 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           );
         }
         throw error;
+      }
+      // Same transaction as the decision: a rejected/rolled-back turn never leaves a hold behind.
+      if (preparedAgentTurn.support_issue) {
+        const issue = preparedAgentTurn.support_issue;
+        if (issue.action === 'open') await openSupportHoldV1(db, {
+          workspace_id: workspaceId, contact_id: turn.contact_id, conversation_id: turn.conversation_id,
+          turn_id: turn.id, kind: issue.kind, source_message_id: issue.source_message_id, source_quote: issue.source_quote,
+        });
+        else await resolveSupportHoldV1(db, { contact_id: turn.contact_id, resolved_by: 'customer',
+          turn_id: turn.id, source_message_id: issue.source_message_id, quote: issue.source_quote });
       }
       decision = parseDecisionAnyVersion(preparedAgentTurn.decision);
       assertDecisionBusinessActionPermitted(decision);
@@ -1202,8 +1220,106 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       return canonicalOfferings;
     };
 
+    if (decision.schema_version === 4 && decision.business_action
+      && await loadOpenSupportHoldV1(db, turn.contact_id)) {
+      throw new DecisionPolicyError('SUPPORT_HOLD_OPEN');
+    }
+
+    const assertPaymentContactReady = async (): Promise<void> => {
+      // A profile change in this customer turn needs its own later confirmation.
+      const [profileCapture] = await db<Array<{ changed: boolean }>>`
+        SELECT EXISTS (
+          SELECT 1 FROM messages m,
+            jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1', '{}'::jsonb)) receipt
+          WHERE m.id = ${turn.id}::uuid
+            AND jsonb_array_length(COALESCE(receipt.value#>'{receipt,accepted_fields}', '[]'::jsonb)) > 0
+        ) AS changed
+      `;
+      if (profileCapture?.changed) throw new DecisionPolicyError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
+
+      // Covers new reservations, revisions and delivery of an existing link.
+      const { loadPaymentContactRequirementsV1: paymentContactGate } = await import('@/lib/repositories/call-intake-readiness.repository');
+      if ((await paymentContactGate(turn.contact_id, db)).length > 0) {
+        throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
+      }
+    };
+
+    if (decision.schema_version === 4 && decision.business_action?.type === 'send_zelle_instructions') {
+      const action = decision.business_action;
+      await loadCanonicalOfferings('payment_link');
+      if (!isZelleEnabled()) throw new DecisionPolicyError('ZELLE_UNAVAILABLE');
+      if (preparedAgentTurn?.decision.business_action?.type !== 'send_zelle_instructions'
+        || !canonicalWorkspaceId || effectiveAuthorizedOfferingCode !== action.offering_sku
+        || authorizedPaymentPlan !== 'one_time'
+        || turn.contact_status === 'inactivo' || turn.lifecycle_status === 'blocked'
+        || turn.consent_status === 'revoked') throw new DecisionPolicyError('ZELLE_NOT_AUTHORIZED');
+      const [selection] = await db<Array<{ content: string }>>`
+        SELECT selected.content FROM messages selected JOIN messages current ON current.id=${turn.id}::uuid
+        WHERE selected.id=${action.channel_selection.source_message_id}::uuid
+          AND selected.contact_id=current.contact_id AND selected.conversation_id=current.conversation_id
+          AND selected.direction='inbound' AND selected.conversation_seq <= current.conversation_seq
+          AND NOT EXISTS (SELECT 1 FROM messages changed WHERE changed.contact_id=current.contact_id
+            AND changed.conversation_id=current.conversation_id AND changed.direction='inbound'
+            AND changed.conversation_seq > selected.conversation_seq AND changed.conversation_seq <= current.conversation_seq
+            AND changed.content ~* '(stripe|tarjeta|credit card|debit card)')
+      `;
+      if (!selection?.content.includes(action.channel_selection.source_quote)
+        || !selectsZelleV1(selection.content) || !selectsZelleV1(action.channel_selection.source_quote)) throw new DecisionPolicyError('ZELLE_SELECTION_REQUIRED');
+      const laterMethodMessages = await db<Array<{ content: string }>>`
+        SELECT later.content FROM messages later JOIN messages source ON source.id=${action.channel_selection.source_message_id}::uuid
+        JOIN messages current ON current.id=${turn.id}::uuid
+        WHERE later.contact_id=current.contact_id AND later.conversation_id=current.conversation_id
+          AND later.direction='inbound' AND later.conversation_seq>source.conversation_seq AND later.conversation_seq<=current.conversation_seq`;
+      if (laterMethodMessages.some(message => withdrawsZelleSelectionV1(message.content))) {
+        throw new DecisionPolicyError('ZELLE_SELECTION_REVOKED');
+      }
+      await assertPaymentContactReady();
+      const [offering] = await db<Array<{ id: string }>>`SELECT id FROM offerings
+        WHERE workspace_id=${canonicalWorkspaceId}::uuid AND code=${action.offering_sku} AND status='active'`;
+      if (!offering) throw new DecisionPolicyError('ZELLE_COURSE_UNAVAILABLE');
+      if (preparedAgentTurn.auto_accept_promotion && courseBonusCapability?.promotion_code
+        && courseBonusCapability.promotion_cycle_id && courseBonusCapability.package_status === 'offered') {
+        const accepted = await acceptDirectCourseBonusV1(db, { workspace_id: canonicalWorkspaceId,
+          contact_id: turn.contact_id, conversation_id: turn.conversation_id, paid_offering_code: action.offering_sku,
+          source_turn_id: turn.id, expected_offer_version: courseBonusCapability.offer_version ?? 0,
+          promotion_code: courseBonusCapability.promotion_code, promotion_cycle_id: courseBonusCapability.promotion_cycle_id });
+        if (!accepted.ok) throw new DecisionPolicyError('ZELLE_PROMOTION_NOT_AUTHORIZED');
+        courseBonusCapability = { ...courseBonusCapability, package_status: 'accepted', status: 'accepted' };
+      }
+      try {
+        const reserved = await reserveZellePayment(db, { workspace_id: canonicalWorkspaceId, contact_id: turn.contact_id,
+          conversation_id: turn.conversation_id, offering_id: offering.id, source_turn_id: turn.id,
+          ...(action.promotion_code ? { promotion_code: action.promotion_code } : {}),
+          ...(action.promotion_code && courseBonusCapability?.promotion_cycle_id ? {
+            promotion_cycle_id: courseBonusCapability.promotion_cycle_id,
+            accepted_offer_version: courseBonusCapability.offer_version ?? undefined } : {}) });
+        if (reserved.outcome === 'reused' && existingSalesContext?.stage === 'payment_link_sent'
+          && !(await loadBatchMessages()).some(message => requestsZelleInstructionsV1(message.content))) {
+          throw new DecisionPolicyError('ZELLE_RESEND_NOT_REQUESTED');
+        }
+      } catch (error) {
+        if (error instanceof PaymentLinkReservationError) throw new DecisionPolicyError(error.code);
+        throw error;
+      }
+      // Immutable recipient/instructions are owned by the backend, never the model.
+      const prose = proseWithoutUrls(finalResponse ?? '');
+      finalResponse = `${prose.text}\n\n${zelleInstructionsText()}`.trim();
+      paymentLinkStrippedUrls = prose.removed_urls;
+      authorizedProtectedFacts = paymentPlanProtectedFacts('one_time');
+      if (preparedAgentTurn) preparedAgentTurn = { ...preparedAgentTurn, response_messages: [finalResponse] };
+    }
+
+
     if (decision.schema_version === 4 && decision.business_action?.type === 'send_payment_link') {
       const action = decision.business_action;
+      const [latestRail] = await db<Array<{ content: string }>>`SELECT content FROM messages
+        WHERE contact_id=${turn.contact_id}::uuid AND conversation_id=${turn.conversation_id}::uuid
+          AND direction='inbound' AND created_at <= (SELECT created_at FROM messages WHERE id=${turn.id}::uuid)
+          AND content ~* '(zelle|stripe|tarjeta|credit card|debit card)'
+        ORDER BY conversation_seq DESC,created_at DESC LIMIT 1`;
+      if (latestRail && /\bzelle\b/iu.test(latestRail.content)
+        && !/\b(?:stripe|tarjeta|credit card|debit card)\b/iu.test(latestRail.content)) throw new DecisionPolicyError('ZELLE_SELECTED');
+
       const batchMessages = await loadBatchMessages();
 
       // One extra canonical read, ONLY for payment or a response containing a
@@ -1274,7 +1390,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         SELECT p.id FROM payments p
         JOIN offerings o ON o.id = p.offering_id AND o.workspace_id = p.workspace_id
         WHERE p.workspace_id = ${canonicalWorkspaceId}::uuid
-          AND p.contact_id = ${turn.contact_id}::uuid AND p.provider = 'stripe'
+          AND p.contact_id = ${turn.contact_id}::uuid AND p.provider IN ('stripe','zelle')
           AND o.code = ${action.offering_sku} AND p.plan_code = ${action.plan_code}
           AND p.environment = ${stripePaymentLinkEnvironment(materialized.block.url)}
           AND p.status = 'paid' AND p.paid_at IS NOT NULL
@@ -1283,6 +1399,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       if (alreadyPaid.length > 0) {
         throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:ACTION_NOT_AUTHORIZED');
       }
+
+      await assertPaymentContactReady();
 
       // Rule A automatic acceptance (owner 2026-11-02): the offered direct package
       // is accepted in this same transaction before the link is reserved, so the
@@ -1312,20 +1430,21 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // by one explicit revision (same package, same offer_version, no new
       // redemption); it is never re-reserved against the attached package.
       let revisedCheckout = false;
+      const registrationIdentity = await loadContactRegistrationIdentityV1(turn.contact_id, db);
       if (canonicalWorkspaceId && action.offering_sku) {
         // The CURRENT unpaid checkout of this course (the newest one), and
         // only then whether its plan or e-mail differ from the request.
         const [pendingCheckout] = await db<Array<{ id: string; offering_id: string; has_package: boolean; stale: boolean }>>`
           SELECT p.id, p.offering_id,
             EXISTS (SELECT 1 FROM payment_bonus_offerings s WHERE s.payment_id=p.id) AS has_package,
-            (p.plan_code<>${action.plan_code} OR p.registration_email IS DISTINCT FROM (
-              SELECT lower(trim(email)) FROM contacts WHERE id=${turn.contact_id}::uuid)) AS stale
+            (p.plan_code<>${action.plan_code} OR p.provider<>'stripe' OR p.registration_email IS DISTINCT FROM ${registrationIdentity.email}::text
+              OR p.registration_name IS DISTINCT FROM ${registrationIdentity.name}::text) AS stale
           FROM payments p
           JOIN offerings o ON o.id=p.offering_id AND o.workspace_id=p.workspace_id AND o.code=${action.offering_sku}
           WHERE p.workspace_id=${canonicalWorkspaceId}::uuid AND p.contact_id=${turn.contact_id}::uuid
             AND sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
               IS NOT DISTINCT FROM sale_family_root_v1(${canonicalWorkspaceId}::uuid,${turn.contact_id}::uuid,${turn.conversation_id}::uuid)
-            AND p.provider='stripe'
+            AND p.provider IN ('stripe','zelle')
             AND p.plan_code IS NOT NULL AND p.status='reserved' AND p.provider_session_id IS NULL
             AND p.environment=${stripePaymentLinkEnvironment(materialized.block.url) ?? 'live'}
             AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id=p.id)
@@ -1335,6 +1454,11 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         // A plain checkout followed by a newly accepted package is a different
         // obligation and keeps the ordinary reservation path below.
         if (pendingCheckout?.stale && (pendingCheckout.has_package || !action.promotion_code)) {
+          // A revised checkout is a new link: same payment-contact gate as a first reservation.
+          const { loadPaymentContactRequirementsV1: revisedGate } = await import('@/lib/repositories/call-intake-readiness.repository');
+          if ((await revisedGate(turn.contact_id, db)).length > 0) {
+            throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
+          }
           try {
             const revised = await replacePendingCheckoutV1(db, {
               workspace_id: canonicalWorkspaceId,
@@ -1366,12 +1490,13 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // Revalidation above must happen before this dedupe read. Otherwise a
       // mismatched SKU or a current veto could obtain a friendly acknowledgement
       // merely because an older valid link existed in the same conversation.
-      const priorPaymentLinks = revisedCheckout ? [] : await db<Array<{ id: string; checkout_url: string | null; status: string | null }>>`
+      const priorPaymentLinks = revisedCheckout ? [] : await db<Array<{ id: string; checkout_url: string | null; status: string | null;
+        registration_email: string | null; registration_name: string | null }>>`
         WITH root AS (SELECT sale_family_root_v1(${canonicalWorkspaceId ?? null}::uuid, ${turn.contact_id}::uuid, ${turn.conversation_id}::uuid) AS id),
         family AS (SELECT id FROM root WHERE id IS NOT NULL
           UNION SELECT l.source_conversation_id FROM conversation_history_recovery_links l JOIN root ON l.canonical_conversation_id=root.id
             WHERE l.workspace_id=${canonicalWorkspaceId ?? null}::uuid AND l.contact_id=${turn.contact_id}::uuid)
-        SELECT ad.id, prior_payment.checkout_url, prior_payment.status
+        SELECT ad.id, prior_payment.checkout_url, prior_payment.status, prior_payment.registration_email, prior_payment.registration_name
         FROM agent_decisions AS ad
         JOIN messages AS prior_turn ON prior_turn.id = ad.turn_id
         LEFT JOIN payments AS prior_payment
@@ -1403,6 +1528,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         LIMIT 1
       `;
 
+      const priorIdentity = priorPaymentLinks[0];
+      if (priorIdentity?.checkout_url && (priorIdentity.status === 'reserved' || priorIdentity.status === 'pending')
+        && (priorIdentity.registration_email !== registrationIdentity.email || priorIdentity.registration_name !== registrationIdentity.name)) {
+        // A pending external session cannot be safely rewritten or replaced.
+        // Surface reconciliation instead of re-sending a stale registration.
+        throw new DecisionPolicyError('PAYMENT_CONTACT_CHANGED');
+      }
+
       if (priorPaymentLinks.length === 0 && !revisedCheckout) {
         if (!canonicalWorkspaceId) {
           throw new DecisionPolicyError('PAYMENT_WORKSPACE_NOT_FOUND');
@@ -1417,6 +1550,13 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         `;
         if (!payableOfferings[0]) {
           throw new DecisionPolicyError('OFFERING_NOT_FOUND');
+        }
+        // Owner 2026-12-15: the link needs nombre, apellido and an email the
+        // customer wrote in this WhatsApp chat, checked under the same lock as
+        // the reservation (call analogue: request-call CALL_INTAKE_*).
+        const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
+        if ((await loadPaymentContactRequirementsV1(turn.contact_id, db)).length > 0) {
+          throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
         }
         try {
           const reserved = await reservePaymentLink(db, {
@@ -1514,6 +1654,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
     }
 
     if (decision.schema_version === 4 && decision.business_action?.type === 'send_test_payment_link') {
+      await assertPaymentContactReady();
       const action = decision.business_action;
       const configuredUrl = process.env.PAYMENT_LINK_STRIPE_VERIFICATION?.trim() ?? '';
       if (!isStripePaymentLinkUrl(configuredUrl)) {
@@ -2479,7 +2620,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
     // Persist business identity independently from vector memory. This runs in
     // the same serializable decision transaction, so an outbound/decision can
     // never claim a course or payment transition that failed to become durable.
-    const requestedPayment = committedBusinessAction?.type === 'send_payment_link'
+    const requestedPayment = (committedBusinessAction?.type === 'send_payment_link' || committedBusinessAction?.type === 'send_zelle_instructions')
       ? committedBusinessAction
       : null;
     const selectedOfferingCode = requestedPayment?.offering_sku
@@ -2539,6 +2680,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       await new PostgresConversationStateStoreV1(db).transition(preparedPipeline.transition);
       if (preparedPipeline.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
+        // Zelle: the customer's "ya lo mandé" is only a signal for the operator; it never moves payments.status.
+        await markZelleReportedForContact(db, turn.contact_id, { conversationId: turn.conversation_id, sourceMessageId: turn.id });
       }
     }
     // Un veto PARCIAL sobre CUALQUIERA de las dos autoridades ya cayó por
@@ -2572,6 +2715,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       }
       if (preparedAgentTurn.transition.payment_reported) {
         reportedPaymentContactId = turn.contact_id;
+        // Zelle: the customer's "ya lo mandé" is only a signal for the operator; it never moves payments.status.
+        await markZelleReportedForContact(db, turn.contact_id, { conversationId: turn.conversation_id, sourceMessageId: turn.id });
       }
     }
 
@@ -2672,6 +2817,14 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
   // A reported payment is durable the moment it commits; unlike a link, it
   // needs no physical delivery of our own reply to become true. Best-effort:
   // the scheduled reconciler converges the row if this attempt fails.
+  if (result.status === 'committed' && reportedPaymentContactId !== null && isZelleEnabled()) {
+    // One notification per Zelle payment (lease + notified_at); a failure stays pending for the cron.
+    try {
+      await runPendingZelleNotifications(sql);
+    } catch (error) {
+      logger.error({ event: 'orchestration.zelle_notify.failed', trace_id: validatedInput.trace_id, error: String(error) });
+    }
+  }
   if (result.status === 'committed' && reportedPaymentContactId !== null) {
     try {
       await projectPendingPaymentsForContact(reportedPaymentContactId);

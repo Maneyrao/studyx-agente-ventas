@@ -1,3 +1,4 @@
+import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { processInboundMessage, type InboundEnvelope } from '@/lib/services/ingestion.service';
@@ -70,7 +71,8 @@ run('Retell managed egress', () => {
     }), { status: 201, headers: { 'content-type': 'application/json' } }));
     vi.stubGlobal('fetch', fetchMock);
 
-    const inbound = await processInboundMessage(telegramInbound(identity));
+    const incoming = telegramInbound(identity);
+    const inbound = await processInboundMessage(incoming);
     const [membership] = await db!<Array<{ workspace_id: string; workspace_slug: string }>>`
       SELECT membership.workspace_id, workspace.slug AS workspace_slug
       FROM workspace_contacts AS membership
@@ -89,6 +91,7 @@ run('Retell managed egress', () => {
       UPDATE contacts SET name='Managed Egress', email='managed@example.test'
       WHERE id=${inbound.contact.id}::uuid
     `;
+    await seedWrittenCallIntakeV1({ keep_existing_conversation: true, phone: incoming.phone_e164!, nombre: 'Managed', apellido: 'Egress', correo: 'managed@example.test' }, db!);
     await db!`
       INSERT INTO conversation_sales_context_states_v1 (
         workspace_id, conversation_id, contact_id,

@@ -51,6 +51,15 @@ export class PostgresWhatsAppRouteStore implements WhatsAppRouteStore {
   }
 }
 
+/** True while this contact has an unconfirmed (uncertain) send on the line: its next send must wait, not be dropped. */
+export async function hasUncertainWhatsAppSendForContact(db: DbClient, scope: WhatsAppScope, contactId: string): Promise<boolean> {
+  const [row] = await db<{ uncertain: boolean }[]>`SELECT EXISTS (
+    SELECT 1 FROM studyx_private.whatsapp_send_intents i
+    WHERE i.workspace_id=${scope.workspaceId}::uuid AND i.waba_id=${scope.wabaId} AND i.phone_number_id=${scope.phoneNumberId}
+      AND i.contact_id=${contactId}::uuid AND i.phase='uncertain') AS uncertain`;
+  return row?.uncertain === true;
+}
+
 export type WhatsAppUnsentEffect =
   | {kind:'part';outboundId:string;attempt:number;traceId:string}
   | {kind:'call';callId:string;traceId:string};

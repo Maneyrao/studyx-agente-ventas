@@ -1,3 +1,4 @@
+import { selectsZelleV1 } from '../../../../src/features/payments/domain/zelle-selection'
 import { bindCustomerCallInterpretationV1 } from './customer-call-interpretation'
 import type { ModelObservation } from '../observability/turn-evidence'
 import { isTurnEvidencePersistenceError } from '../observability/turn-evidence'
@@ -58,6 +59,21 @@ function validatePlannerless(input: {
   readonly rejection_id: string
   readonly authorized_fact_ids: readonly string[]
 }): TurnRejectionV1 | null {
+  if (input.proposal.proposed_action.type === 'send_zelle_instructions') {
+    const requested = input.proposal.proposed_action;
+    if (!input.context.capabilities.may_send_zelle_instructions || !selectsZelleV1(requested.channel_selection.source_quote)) {
+      return { schema_version: 1, rejection_id: input.rejection_id, attempt: 1,
+        rejections: [{ code: 'ACTION_NOT_AUTHORIZED', subject: 'send_zelle_instructions' }],
+        authorized_alternatives: { fact_ids: [...input.authorized_fact_ids], actions: ['none'], missing_information: [] } };
+    }
+    const checked = validatePlannerless({ ...input, proposal: { ...input.proposal,
+      proposed_action: { type: 'send_payment_link', offering_code: requested.offering_code,
+        payment_plan: 'one_time', ...(requested.promotion_code ? { promotion_code: requested.promotion_code } : {}) } } });
+    return checked ? { ...checked,
+      rejections: checked.rejections.map(reason => ({ ...reason, subject: reason.subject === 'send_payment_link' ? 'send_zelle_instructions' : reason.subject })),
+      authorized_alternatives: { ...checked.authorized_alternatives,
+        actions: checked.authorized_alternatives.actions.map(action => action === 'send_payment_link' ? 'send_zelle_instructions' : action) } } : null;
+  }
   const parsed = AgentATurnProposalV1Schema.safeParse(input.proposal)
   if (!parsed.success) {
     return {
@@ -250,6 +266,10 @@ function materializeAuthorizedPaymentAction<T extends AgentAProposalEnvelopeV1>(
   readonly context: AgentAContextV1
 }): T {
   if (input.initial.proposal.proposed_action.type !== 'none') return input.initial
+  const methodSources = [...(input.context.customer.contact_profile?.sources ?? []), ...input.context.turn.batch_messages];
+  const latestMethod = [...methodSources].reverse().find(source => /\b(zelle|stripe|tarjeta)\b/iu.test(source.text));
+  if (latestMethod && /\bzelle\b/iu.test(latestMethod.text)
+    && !/\b(?:stripe|tarjeta)\b/iu.test(latestMethod.text)) return input.initial
   const moves = new Set([
     input.initial.proposal.move.move,
     ...input.initial.proposal.move.secondary_moves,
@@ -421,6 +441,7 @@ export type AgentActionRejectionActionV1 =
   | 'offer_course_bonus'
   | 'send_course_program'
   | 'request_call_now'
+  | 'send_zelle_instructions'
   | 'send_payment_link'
   | 'send_test_payment_link'
   | 'schedule_price_objection_checkin'

@@ -1,3 +1,4 @@
+import { isZelleEnabled } from '@/features/payments/domain/zelle';
 import { declineQuoteInBatchV1, priceObservationQuoteInBatchV1, PURCHASE_DECLINE_MEMORY_KEY } from '@/shared/conversation/deterministic-sales-rules';
 import { isShortAcknowledgementAffirmative, matchesCurrentAvailabilityEvidence } from '@/shared/conversation/call-availability';
 import { isLiveAppointmentAcceptance } from '@/features/calls/domain/call-appointments';
@@ -40,9 +41,11 @@ import { claimsImmediateCallDispatchV1, claimsImmediatePaymentLinkDelivery, soli
 import type { ConversationStateStoreV1 } from '../ports/conversation-state-store';
 import type { PaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
 import type { CourseBonusCapabilityV1 } from '@/features/promotions/application/read-course-bonus-capability';
+import { evaluateSupportIssueV1, type SupportIssueKindV1 } from '@/shared/conversation/support-hold';
 import { claimsUnverifiedCallProgressV1 } from '@/shared/conversation/call-progress-claim';
 import {
   evaluateCallIntakeReadinessV1,
+  paymentGateIntakeV1,
   type CallIntakeReadinessV1,
 } from '@/features/calls/domain/call-intake-readiness';
 
@@ -59,7 +62,7 @@ export class AgentTurnV2RejectedError extends Error {
 }
 
 export interface AgentActionRejectionV1 {
-  readonly action: 'request_call_now' | 'send_payment_link' | 'send_test_payment_link'
+  readonly action: 'request_call_now' | 'send_zelle_instructions' | 'send_payment_link' | 'send_test_payment_link'
     | 'schedule_price_objection_checkin' | 'request_promotion_review' | 'offer_course_bonus' | 'accept_promotion'
     | 'send_course_program';
   readonly status: 'needs_input' | 'rejected';
@@ -161,6 +164,9 @@ function decisionFromAuthorizedTurn(input: {
         ...(input.selected_offering_code ? { course_of_interest: input.selected_offering_code } : {}),
         ...(input.proposal.call_destination ? { call_destination: input.proposal.call_destination } : {}),
       }
+    : action.type === 'send_zelle_instructions'
+      ? { type: 'send_zelle_instructions', offering_sku: action.offering_code, plan_code: 'one_time',
+          channel_selection: action.channel_selection, ...(action.promotion_code ? { promotion_code: action.promotion_code } : {}) }
     : action.type === 'send_payment_link'
       ? {
           type: 'send_payment_link', offering_sku: action.offering_code, plan_code: action.payment_plan,
@@ -260,6 +266,10 @@ export async function prepareAgentTurnV2(input: {
   }) => Promise<PaymentVerificationV1 | null>;
   /** True when the sale of that course has a processing, paid, reconciling or uncertain payment. */
   readonly checkout_locked?: (input: { contact_id: string; conversation_id: string; offering_code: string }) => Promise<boolean>;
+  /** True while the contact has an open support hold (a student with an unresolved problem). */
+  readonly support_hold?: (contactId: string) => Promise<boolean>;
+  /** Deterministic student: a payment verified by the signed provider webhook. */
+  readonly is_student?: (contactId: string) => Promise<boolean>;
   readonly now?: () => number;
 }): Promise<{
   readonly decision: DecisionV4;
@@ -282,8 +292,30 @@ export async function prepareAgentTurnV2(input: {
   readonly abandons_course_bonus_offer: boolean;
   /** The authorized offer_course_bonus motive and declared moves, for the transactional recheck. */
   readonly bonus_motive: { readonly motive: BonusMotiveV1; readonly declared_moves: readonly string[] } | null;
+  /** A validated support problem to open or close with this commit; null when none was proposed or the evidence failed. */
+  readonly support_issue: {
+    readonly action: 'open' | 'resolve'; readonly kind: SupportIssueKindV1;
+    readonly source_message_id: string; readonly source_quote: string;
+  } | null;
+  /** The sales effects of this turn were withdrawn because the support problem is (or just became) open. */
+  readonly support_hold_active: boolean;
 }> {
   const nowMs = deps.now?.() ?? Date.now();
+  const holdOpenBefore = await deps.support_hold?.(input.turn.contact_id) ?? false;
+  // The model proposes; the backend decides. The quote must be in the current batch, the contact must be a
+  // verified student (or declare being one with a problem) and a payment failure before buying never opens it.
+  const proposedIssue = input.proposal.support_issue ?? null;
+  const supportEvaluation = proposedIssue === null ? null : evaluateSupportIssueV1({
+    issue: proposedIssue,
+    batch: (input.current_customer_ids ?? []).map((id, i) => ({ id, text: input.current_customer_messages?.[i] ?? '' })),
+    is_student: holdOpenBefore || await deps.is_student?.(input.turn.contact_id) === true,
+  });
+  const supportIssue = proposedIssue !== null && supportEvaluation?.accepted === true
+    && (proposedIssue.status === 'open' || holdOpenBefore)
+    ? { action: proposedIssue.status === 'open' ? 'open' as const : 'resolve' as const, kind: supportEvaluation.kind,
+        source_message_id: proposedIssue.source_message_id, source_quote: proposedIssue.source_quote.trim() } : null;
+  // Resolving never frees the very turn that resolves it: sales effects resume on the next one.
+  const supportHoldActive = holdOpenBefore || supportIssue?.action === 'open';
   const [loaded, callFacts, contactIntake, strictCallIntakeReadiness] = await Promise.all([
     deps.state_store.load(input.workspace_slug, input.turn.conversation_id, input.turn.contact_id),
     deps.call_facts?.loadClaimedCallFacts({
@@ -296,11 +328,8 @@ export async function prepareAgentTurnV2(input: {
   ]);
   const callIntakeReadiness = strictCallIntakeReadiness ?? evaluateCallIntakeReadinessV1({
     intake: contactIntake ?? { nombre: null, apellido: null, correo: null, telefono: null },
-    // Compatibility for isolated callers; production supplies durable
-    // evidence and the final reservation always revalidates it under lock.
-    email_evidence: contactIntake?.correo
-      ? { direction: 'inbound', message_type: 'text', channel: 'whatsapp' }
-      : null,
+    // A stored email alone never proves customer-written WhatsApp provenance.
+    email_evidence: null,
   });
   const sessionState = loaded
     ? effectiveConversationStateV1(
@@ -396,9 +425,10 @@ export async function prepareAgentTurnV2(input: {
     state,
     offerings,
     facts,
-    contact_intake: contactIntake,
+    contact_intake: paymentGateIntakeV1(contactIntake, callIntakeReadiness.payment_requirements),
     ...(paymentVerification?.status === 'paid' && paymentVerification.paid_at !== null
       ? { paid_purchase: paymentVerification } : {}),
+    zelle_enabled: isZelleEnabled(),
     payment_verified: paymentVerification?.status === 'paid'
       && paymentVerification.paid_at !== null
       && paymentVerification.offering_code === state.selected_offering_code
@@ -411,11 +441,12 @@ export async function prepareAgentTurnV2(input: {
     semantic_rejections: semanticRejections,
     action_rejections: 'structured',
     effects_allowed: effectsAllowed,
+    support_hold_active: supportHoldActive,
     call_policy: {
       // A refusal closes the invitation in that turn, not the whole sales
       // conversation. The per-turn authority below still blocks an immediate
       // repeat; the durable counter keeps the lifetime ceiling at two.
-      may_offer_call: noActiveCall,
+      may_offer_call: noActiveCall && !supportHoldActive,
       unpaid_link_for_call: paymentVerification?.unpaid_link_for_call === true
         && paymentVerification.status === 'reserved' && paymentVerification.paid_at === null
         && paymentVerification.offering_code === state.selected_offering_code
@@ -424,6 +455,7 @@ export async function prepareAgentTurnV2(input: {
       // only prepares the call; a later reply to the availability question is
       // the separate authority to dispatch.
       may_request_call_now: noActiveCall
+        && !supportHoldActive
         && availabilityConfirmed
         && callIntakeReadiness.status === 'ready',
       intake_ready: callIntakeReadiness.status === 'ready',
@@ -499,7 +531,7 @@ export async function prepareAgentTurnV2(input: {
       const rejectedAction = effectiveProposal.proposed_action.type;
       const requiredFields = rejectedAction === 'request_call_now'
         ? callIntakeReadiness.requirements.map(({ field }) => field)
-        : rejectedAction === 'send_payment_link' || rejectedAction === 'send_test_payment_link'
+        : rejectedAction === 'send_zelle_instructions' || rejectedAction === 'send_payment_link' || rejectedAction === 'send_test_payment_link'
           ? (['nombre', 'apellido', 'correo', 'telefono'] as const)
           : [];
       actionRejection = actionRejectionV1({
@@ -507,7 +539,7 @@ export async function prepareAgentTurnV2(input: {
         codes: [...new Set(actionCodes)],
         missing_fields: rejectedAction === 'request_call_now'
           ? requiredFields
-          : requiredFields.filter((field) => !contactIntake?.[field]),
+          : requiredFields.filter((field) => !paymentGateIntakeV1(contactIntake, callIntakeReadiness.payment_requirements)?.[field]),
         offering_code: state.selected_offering_code,
         payment_plan: state.selected_payment_plan,
       });
@@ -624,7 +656,7 @@ export async function prepareAgentTurnV2(input: {
   const abandonsCourseBonusOffer = authority.action.type !== 'accept_promotion'
     && explicitlySelectsAnotherCourse;
   const chatFollowup = effectiveProposal.chat_followup ?? null;
-  if (chatFollowup && (input.conversation_only || actionRejection
+  if (chatFollowup && (input.conversation_only || supportHoldActive || actionRejection
     || authority.action.type !== 'none' || effectiveProposal.proposed_action.type !== 'none'
     || effectiveProposal.response.call_offer)) {
     throw new AgentTurnV2RejectedError(['ACTION_NOT_AUTHORIZED'], ['chat_followup_not_confirmed']);
@@ -635,7 +667,7 @@ export async function prepareAgentTurnV2(input: {
     ...(authority.before_call_invitation ? { before_call_invitation: authority.before_call_invitation } : {}),
     transition,
     authorized_offering_code: authority.transition.selected_offering_code,
-    authorized_payment_plan: authority.action.type === 'send_payment_link'
+    authorized_payment_plan: (authority.action.type === 'send_payment_link' || authority.action.type === 'send_zelle_instructions')
       ? authority.action.payment_plan
       : [effectiveProposal.move.move, ...effectiveProposal.move.secondary_moves].includes('select_payment_plan')
         ? authority.transition.selected_payment_plan
@@ -661,5 +693,7 @@ export async function prepareAgentTurnV2(input: {
       ? { motive: authority.action.motive,
           declared_moves: [effectiveProposal.move.move, ...effectiveProposal.move.secondary_moves] }
       : null,
+    support_issue: supportIssue,
+    support_hold_active: supportHoldActive,
   };
 }

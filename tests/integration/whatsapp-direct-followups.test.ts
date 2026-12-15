@@ -1,3 +1,5 @@
+import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
+import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
 import { POST as requestMaterial } from '@/app/retell/tools/enviar-material/route';
 import { openPublicStabilizationFixture } from '../helpers/whatsapp-pilot-fixture';
 import { NextRequest } from 'next/server';
@@ -68,7 +70,7 @@ run('owned direct WhatsApp scheduled followups',()=>{
     await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
       VALUES(${workspaceId}::uuid,${'course-'+callId},'Curso de prueba','course','active','Curso de prueba','fixed',360,'USD','one_time')`;
     const course='course-'+callId;
-    await db`UPDATE contacts SET name='Sol Prueba',email='sol@example.test' WHERE id=${f.contactId}::uuid`;
+    await seedWrittenCallIntakeV1({ keep_existing_conversation: true, phone: '+' + f.sender, nombre: 'Sol', apellido: 'Prueba', correo: 'sol@example.test' }, db);
     await db`INSERT INTO conversation_sales_context_states_v1(workspace_id,conversation_id,contact_id,selected_offering_code,selected_payment_plan)
       VALUES(${workspaceId}::uuid,${f.turn.conversationId}::uuid,${f.contactId}::uuid,${course},'one_time')`;
     const context={call_id:callId,nombre_lead:'Sol',curso_interes:course,pais:'',email_lead:'sol@example.test',resumen_whatsapp:'Seguimiento por chat',prompt_version:'fixture'};
@@ -248,6 +250,21 @@ run('owned direct WhatsApp scheduled followups',()=>{
     await new PostgresWhatsAppRouteStore(db).changeOwner(f.scope, 1, 'botpress');
     expect(await (await invoke()).json()).toMatchObject({ ok: false, error: { code: 'WHATSAPP_SCHEDULE_OWNER_CHANGED' } });
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  it('reconfirms a written identity change on the same Meta thread without replacing the original conversation', async () => {
+    const f = await voiceFixture();
+    const [before] = await db`SELECT channel_thread_id FROM conversations WHERE id=${f.turn.conversationId}::uuid`;
+    await seedWrittenCallIntakeV1({ keep_existing_conversation: true, phone: '+' + f.sender,
+      nombre: 'Sol', apellido: 'Prueba', correo: 'sol.confirmed@example.test' }, db);
+    expect(await db`SELECT email FROM contacts WHERE id=${f.contactId}::uuid`)
+      .toEqual([{ email: 'sol.confirmed@example.test' }]);
+    expect(await db`SELECT status,channel_thread_id FROM conversations WHERE id=${f.turn.conversationId}::uuid`)
+      .toEqual([{ status: 'open', channel_thread_id: before.channel_thread_id }]);
+    expect(await loadPaymentContactRequirementsV1(f.contactId, db)).toEqual([]);
+    const question = await db`SELECT id FROM messages WHERE conversation_id=${f.turn.conversationId}::uuid
+      AND direction='outbound' AND content LIKE 'Confirmas reemplazarlo por %'`;
+    expect(question).toHaveLength(1);
   });
 
   it('sends requested material and payment link from B to canonical chat, never its alternate call number',async()=>{

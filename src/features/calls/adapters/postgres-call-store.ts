@@ -230,6 +230,30 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     `;
   }
 
+  /**
+   * C-14: a `dispatch_ambiguous` call that never got a provider id nor an event within `minutes`
+   * is closed as `failed` so the chat stops waiting on it. The call is NOT re-dialled; a late
+   * provider event is recorded against the terminal row and never reopens it.
+   */
+  /**
+   * `requireNoEvents`: the provider cannot be asked whether the call exists, so the only evidence of absence is
+   * silence: no call_event at all for this call (re-checked in the same statement, so an event that lands after
+   * the caller's check still blocks the expiry). The closing code says which kind of evidence was used.
+   */
+  async expireAmbiguousDispatch(callId: string, minutes: number, options: { requireNoEvents?: boolean } = {}): Promise<boolean> {
+    const noEvents = options.requireNoEvents === true;
+    const code = noEvents ? 'AMBIGUOUS_NO_EVENTS_EXPIRED' : 'XENDRA_AMBIGUOUS_EXPIRED';
+    const rows = await this.db`
+      UPDATE call_sessions
+      SET status = 'failed', error_code = ${code}, completed_at = now(),
+          dispatch_lease_owner = NULL, dispatch_lease_until = NULL
+      WHERE id = ${callId}::uuid AND status = 'dispatch_ambiguous' AND provider_call_id IS NULL
+        AND updated_at < now() - make_interval(mins => ${minutes})
+        AND (NOT ${noEvents} OR NOT EXISTS (SELECT 1 FROM call_events e WHERE e.call_id = call_sessions.id))
+      RETURNING id`;
+    return rows.length === 1;
+  }
+
   async markDispatchFailed(callId: string, errorCode: string): Promise<void> {
     await this.db`
       UPDATE call_sessions
@@ -628,7 +652,6 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
    */
   private async convergeRetellAnalysis(db: SqlExecutor, callId: string, analysis: CallAnalysis): Promise<void> {
     const email = analysis.email_capturado;
-    if (!email) return;
     const rows = await db<Array<{
       contact_id: string;
       workspace_id: string;
@@ -688,8 +711,9 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     const row = rows[0];
     if (!row) return;
 
-    let canonical: ReturnType<typeof contactProfileValuesV1> | null = null;
-    if (isAgentOwnedContactProfileV1(row.contact_profile_v1)) {
+    let canonical: ReturnType<typeof contactProfileValuesV1> | null = isAgentOwnedContactProfileV1(row.contact_profile_v1)
+      ? contactProfileValuesV1(row.contact_profile_v1) : null;
+    if (canonical && email) {
       const [source] = await db<Array<{ id: string; event_id: string; occurred_at: Date | string }>>`
         SELECT id, event_id, occurred_at FROM call_events WHERE call_id = ${callId}::uuid
           AND provider = 'retell' AND event_type = 'analyzed' AND payload#>>'{analysis,email_capturado}' = ${email}
@@ -703,11 +727,10 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
       if (result.receipt.rejections.length) return;
       canonical = contactProfileValuesV1((await loadContactProfileV1(row.contact_id, db))!);
     }
-    const canonicalEmail = canonical ? canonical.correo : email;
-    if (!canonicalEmail) return;
+    const canonicalEmail = (canonical ? canonical.correo : email ?? row.email) ?? '';
     const identity = canonical ? { nombre: canonical.nombre ?? '', apellido: canonical.apellido ?? '' }
       : row.name ? splitFullName(row.name) : null;
-    if (!identity?.nombre.trim() || !identity.apellido.trim()) return;
+    if (!identity?.nombre.trim()) return; // surname is optional after a call (owner 2026-12-15)
     // Retell's declared course is bounded evidence only. A commercial Sheet
     // row requires an active offering resolved in the canonical workspace.
     const course = row.course_name;
@@ -759,7 +782,7 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     // A late event cannot win the outbox ordering fence and then mutate the
     // canonical contact independently of that projection decision.
     if (!projection?.changed) return;
-    if (!canonical && row.email !== email) {
+    if (!canonical && email && row.email !== email) {
       await db`
         UPDATE contacts
         SET email = ${email}
@@ -885,7 +908,14 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
         SET status = ${projectedStatus}, analysis_status = ${projection.analysisStatus},
             result = ${canonicalResult},
             started_at = CASE WHEN ${projectedStatus} IN ('in_progress', 'completed') THEN COALESCE(started_at, now()) ELSE started_at END,
-            completed_at = CASE WHEN ${projectedStatus} IN ('completed', 'failed', 'no_answer', 'timed_out', 'cancelled') THEN COALESCE(completed_at, now()) ELSE completed_at END
+            completed_at = CASE WHEN ${projectedStatus} IN ('completed', 'failed', 'no_answer', 'timed_out', 'cancelled') THEN COALESCE(completed_at, now()) ELSE completed_at END,
+            -- C-21: the follow-up normally runs from after(); if that dies, this durable marker lets the
+            -- retell-recovery sweep take it (the 3 min gap avoids racing the live after(); the send is
+            -- idempotent via post-call:<id>). Only the first terminal projection arms it.
+            post_call_followup_next_at = CASE
+              WHEN completed_at IS NULL AND post_call_followup_next_at IS NULL AND post_call_followup_attempts = 0
+                AND ${projectedStatus} IN ('completed', 'failed', 'no_answer', 'timed_out', 'cancelled')
+              THEN now() + interval '3 minutes' ELSE post_call_followup_next_at END
         WHERE id = ${callId}::uuid
       `;
       return { ...projection, status: projectedStatus, result: canonicalResult };

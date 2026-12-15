@@ -3,7 +3,7 @@ import type { AccessTemplateConfig } from '@/features/fulfillment/post-sale/acce
 // Synthetic credentials and contacts: no Central or provider is contacted.
 export const postSaleAccessTestConfig: AccessTemplateConfig = {
   campusUrl: 'https://campus.example.test/virtual',
-  officialWhatsapp: '786-916-4372',
+  officialWhatsapp: '+1 786 916 4378',
   studentSupportPhone: '866-217-7282',
   adminEmail: 'admin@example.test',
   teachersEmail: 'teachers@example.test',

@@ -1,4 +1,4 @@
-import {loadWhatsAppPilotScope} from '@/features/messaging/domain/whatsapp-pilot-policy';
+import {inspectWhatsAppPilotScope,loadWhatsAppPilotScope} from '@/features/messaging/domain/whatsapp-pilot-policy';
 import {loadWhatsAppStabilizationScope} from '@/features/messaging/domain/whatsapp-stabilization-policy';
 import {loadCentralCargaConfig} from '@/features/fulfillment/central-carga/config';
 export type WhatsAppCapabilityCheck={name:string;required:boolean;ready:boolean;reason:string|null;configured:boolean};
@@ -14,7 +14,9 @@ export function inspectWhatsAppDirectEnvironment(env:Readonly<Record<string,stri
  check('meta_configuration',true,present(['WHATSAPP_CLOUD_APP_SECRET','WHATSAPP_CLOUD_WEBHOOK_VERIFY_TOKEN','WHATSAPP_CLOUD_ACCESS_TOKEN'])
    &&/^\d+$/u.test(env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID??'')&&/^\d+$/u.test(env.WHATSAPP_CLOUD_PHONE_NUMBER_ID??''),'META_CONFIGURATION_INVALID');
  const scope=loadWhatsAppPilotScope(env),stabilization=loadWhatsAppStabilizationScope(env);
- check('channel_scope',true,!!scope&&scope.wabaId===env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID&&scope.phoneNumberId===env.WHATSAPP_CLOUD_PHONE_NUMBER_ID,'CHANNEL_SCOPE_MISMATCH');
+ const scopeConfig=inspectWhatsAppPilotScope(env);
+ check('channel_scope',true,!!scope&&scope.wabaId===env.WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID&&scope.phoneNumberId===env.WHATSAPP_CLOUD_PHONE_NUMBER_ID,
+  scopeConfig.status==='invalid'?`CHANNEL_SCOPE_INVALID_${scopeConfig.reason}`:'CHANNEL_SCOPE_MISMATCH');
  check('stabilization_scope',false,!!scope&&!!stabilization&&stabilization.workspaceId===scope.workspaceId&&stabilization.wabaId===scope.wabaId
    &&stabilization.phoneNumberId===scope.phoneNumberId&&Date.parse(stabilization.enabledAt)<=Date.now(),'STABILIZATION_CONTINUATIONS_CLOSED',!!stabilization);
  const audio=[env.AUDIO_TRANSCRIPTION_PRIMARY_PROVIDER,env.AUDIO_TRANSCRIPTION_FALLBACK_PROVIDER].filter(Boolean);

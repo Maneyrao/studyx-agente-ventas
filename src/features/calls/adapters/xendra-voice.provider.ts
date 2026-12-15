@@ -104,6 +104,9 @@ export class XendraVoiceProvider implements VoiceProvider {
     return { providerCallId, acceptedAt: this.now().toISOString() };
   }
 
+  /** Xendra exposes no lookup endpoint: `findCallByInternalId` is a stub that never reaches the network. */
+  readonly supportsLookupByInternalId = false;
+
   async findCallByInternalId(callId: string): Promise<null> {
     void callId;
     return null;

@@ -1,7 +1,11 @@
+import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
+import { loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
 import { isPilotFinancialReservationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
+import { loadOpenSupportHoldV1, lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { jsonbParam } from '@/lib/db/json';
 import {
   PAYMENT_PLAN_PRESENTATIONS,
@@ -13,6 +17,7 @@ import {
 import {
   loadCentralCargaBonusConfig,
 } from '@/features/fulfillment/central-carga/config';
+import { zelleEnvironment } from '../domain/zelle';
 import { isCentralCargaBonusEnabledForStoredContact } from '@/features/fulfillment/central-carga/bonus-contact-permission';
 
 export class PaymentLinkReservationError extends Error {
@@ -56,7 +61,10 @@ export interface ReservePaymentLinkInput {
   readonly offering_id: string;
   readonly plan_code: PaymentPlanCode;
   readonly idempotency_key: string;
-  readonly payment_link_url: string;
+  /** Required for Stripe; a Zelle reservation has no URL. */
+  readonly payment_link_url?: string;
+  /** Default 'stripe'. 'zelle' reserves the manual one-time USD 360 payment. */
+  readonly provider?: 'stripe' | 'zelle';
   readonly conversation_id?: string;
   readonly promotion_code?: string;
   readonly promotion_cycle_id?: string;
@@ -121,7 +129,11 @@ export async function reservePaymentLink(
   if (!isPaymentPlanCode(input.plan_code)) {
     throw new PaymentLinkReservationError('PLAN_INVALID');
   }
-  const environment = stripePaymentLinkEnvironment(input.payment_link_url);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
+  const provider = input.provider ?? 'stripe';
+  if (provider === 'zelle' && input.plan_code !== 'one_time') throw new PaymentLinkReservationError('PLAN_INVALID');
+  const environment = provider === 'zelle' ? zelleEnvironment() : stripePaymentLinkEnvironment(input.payment_link_url ?? '');
+
   if (!environment) throw new PaymentLinkReservationError('PAYMENT_LINK_INVALID');
   const assertPilotAllowed = async (): Promise<void> => {
     if(!await isPilotFinancialReservationAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null,offeringId:input.offering_id})) {
@@ -158,6 +170,16 @@ export async function reservePaymentLink(
   }
   if (typeof begin === 'function') {
     return (await begin.call(db, (transaction) => reservePaymentLink(transaction, input))) as ReservedPaymentLink;
+  }
+
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
+  const registrationIdentity = await loadContactRegistrationIdentityV1(input.contact_id, db);
+  // Legacy internal imports keep their compatibility path. An owned identity
+  // must retain written proof and no unresolved corrections through reservation.
+  if (await loadContactProfileV1(input.contact_id, db)
+    && (await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) {
+    throw new PaymentLinkReservationError('PAYMENT_CONTACT_REQUIRED');
   }
 
   // The replay read must happen after the shared promotion lock. Otherwise a
@@ -202,6 +224,7 @@ export async function reservePaymentLink(
     offering_id: string;
     plan_code: PaymentPlanCode | null;
     checkout_url: string | null;
+    provider: string;
     environment: 'test' | 'live';
     promotion_codes: string[];
     bonus_snapshot_sealed_at: Date | null;
@@ -209,12 +232,14 @@ export async function reservePaymentLink(
     accepted_offer_version: number | null;
     source_conversation_id: string | null;
     voice_checkout_package_id: string | null;
+    registration_email: string | null;
+    registration_name: string | null;
   }>>`
     SELECT payment.id, payment.status, payment.workspace_id, payment.contact_id,
-      payment.offering_id, payment.plan_code, payment.checkout_url, payment.environment,
+      payment.offering_id, payment.plan_code, payment.checkout_url, payment.environment, payment.provider,
       payment.bonus_snapshot_sealed_at, payment.promotion_cycle_id,
       payment.accepted_offer_version, payment.source_conversation_id,
-      payment.voice_checkout_package_id,
+      payment.voice_checkout_package_id, payment.registration_email, payment.registration_name,
       COALESCE((
         SELECT array_agg(DISTINCT snapshot.promotion_code_snapshot ORDER BY snapshot.promotion_code_snapshot)
         FROM payment_bonus_offerings snapshot WHERE snapshot.payment_id = payment.id
@@ -233,7 +258,8 @@ export async function reservePaymentLink(
       || found.offering_id !== input.offering_id
       || found.plan_code !== input.plan_code
       || found.environment !== environment
-      || !found.checkout_url
+      || found.provider !== provider
+      || (provider === 'stripe' && !found.checkout_url)
       || found.promotion_cycle_id !== (input.promotion_cycle_id ?? null)
       || found.accepted_offer_version !== (input.accepted_offer_version ?? null)
       || found.source_conversation_id !== (input.conversation_id ?? null)
@@ -244,16 +270,32 @@ export async function reservePaymentLink(
     ) {
       throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_CONFLICT');
     }
+    if (found.registration_email !== registrationIdentity.email || found.registration_name !== registrationIdentity.name) {
+      throw new PaymentLinkReservationError('PAYMENT_CONTACT_CHANGED');
+    }
     await assertPilotAllowed();
     if (!found.bonus_snapshot_sealed_at) await db`
       UPDATE payments SET bonus_snapshot_sealed_at = now()
       WHERE id = ${found.id}::uuid AND bonus_snapshot_sealed_at IS NULL
     `;
-    return { payment_id: found.id, status: found.status, url: found.checkout_url };
+    return { payment_id: found.id, status: found.status, url: found.checkout_url ?? '' };
   }
 
   // Processing, paid, reconciling or uncertain: the conversation continues but no new checkout is created.
   if (paymentState.blocked) throw new PaymentLinkReservationError('PAYMENT_RECONCILIATION_REQUIRED');
+
+  // Never two payments of one sale that can both end paid: an open checkout of
+  // the OTHER provider must be switched through replacePendingCheckoutV1.
+  const [otherProviderOpen] = await db<Array<{ id: string }>>`
+    SELECT p.id FROM payments p
+    WHERE p.workspace_id=${input.workspace_id}::uuid AND p.contact_id=${input.contact_id}::uuid
+      AND p.offering_id=${input.offering_id}::uuid AND p.provider IN ('stripe','zelle') AND p.provider<>${provider}
+      AND p.plan_code IS NOT NULL AND p.status='reserved'
+      AND sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
+        IS NOT DISTINCT FROM sale_family_root_v1(${input.workspace_id}::uuid,${input.contact_id}::uuid,${input.conversation_id ?? null}::uuid)
+      AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id=p.id)
+    LIMIT 1`;
+  if (otherProviderOpen) throw new PaymentLinkReservationError('CHECKOUT_PROVIDER_SWITCH_REQUIRED');
 
   // A fresh ordinary request cannot bypass an attached package's manual path
   // by omitting promotion_code. Historical exact replays above stay durable.
@@ -363,8 +405,8 @@ export async function reservePaymentLink(
   const paymentId = randomUUID();
   const presentation = PAYMENT_PLAN_PRESENTATIONS[input.plan_code];
   const checkoutMode = input.plan_code === 'one_time' ? 'payment' : 'subscription';
-  const checkoutUrl = addPaymentReference(input.payment_link_url, paymentId);
-  const inserted = await db<Array<{ id: string; status: string; checkout_url: string }>>`
+  const checkoutUrl = provider === 'zelle' ? null : addPaymentReference(input.payment_link_url ?? '', paymentId);
+  const inserted = await db<Array<{ id: string; status: string; checkout_url: string | null }>>`
     WITH inserted_payment AS (
       INSERT INTO payments (
         id, workspace_id, contact_id, offering_id, amount, currency, status,
@@ -374,10 +416,9 @@ export async function reservePaymentLink(
       ) VALUES (
         ${paymentId}::uuid, ${input.workspace_id}::uuid, ${input.contact_id}::uuid,
         ${input.offering_id}::uuid, ${presentation.installment_amount},
-        ${presentation.currency}, 'reserved', 'stripe', ${environment}, ${checkoutMode},
+        ${presentation.currency}, 'reserved', ${provider}, ${environment}, ${checkoutMode},
         ${input.idempotency_key}, ${checkoutUrl}, ${input.plan_code},
-        (SELECT lower(trim(email)) FROM contacts WHERE id = ${input.contact_id}::uuid),
-        (SELECT name FROM contacts WHERE id = ${input.contact_id}::uuid),
+        ${registrationIdentity.email}, ${registrationIdentity.name},
         ${input.conversation_id ?? null}::uuid,
         ${authorizedPromotion?.package_mode === 'direct' ? authorizedPromotion.offer_id : null}::uuid,
         ${authorizedPromotion?.package_mode === 'direct' ? input.promotion_cycle_id ?? null : null}::uuid,
@@ -393,7 +434,7 @@ export async function reservePaymentLink(
         'reserved', ${jsonbParam(db, {
           idempotency_key: input.idempotency_key,
           plan_code: input.plan_code,
-          source: 'stripe_payment_link',
+          source: provider === 'zelle' ? 'zelle_manual' : 'stripe_payment_link',
           ...(input.promotion_code ? { promotion_code: input.promotion_code } : {}),
           ...(authorizedPromotion?.package_mode === 'direct' ? {
             promotion_cycle_id:input.promotion_cycle_id,accepted_offer_version:input.accepted_offer_version,
@@ -477,7 +518,7 @@ export async function reservePaymentLink(
   `;
   if (!sealed[0]) throw new PaymentLinkReservationError('PROMOTION_SNAPSHOT_NOT_SEALED');
 
-  return { payment_id: paymentId, status: inserted[0].status, url: inserted[0].checkout_url };
+  return { payment_id: paymentId, status: inserted[0].status, url: inserted[0].checkout_url ?? '' };
 }
 
 /**
@@ -489,6 +530,10 @@ export async function reserveStripeVerificationLink(
   db: DbClient,
   input: ReserveStripeVerificationLinkInput,
 ): Promise<ReservedPaymentLink> {
+  const begin = (db as DbClient & { begin?: <T>(work: (tx: DbClient) => Promise<T>) => Promise<T> }).begin;
+  if (typeof begin === 'function') return await begin.call(db, tx => reserveStripeVerificationLink(tx, input)) as ReservedPaymentLink;
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
   if (!input.idempotency_key.trim()) {
     throw new PaymentLinkReservationError('IDEMPOTENCY_KEY_REQUIRED');
   }

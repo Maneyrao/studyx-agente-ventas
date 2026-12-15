@@ -85,7 +85,7 @@ describe('la especificación aprobada vive en el repositorio', () => {
     );
     expect(spec).toContain(
       'Recibí tu mensaje, pero tuve una demora para procesarlo. '
-      + 'Probá nuevamente en unos segundos.',
+      + 'Prueba nuevamente en unos segundos.',
     );
     expect(spec).toContain(
       'Sigo teniendo un inconveniente para procesar tu consulta. '

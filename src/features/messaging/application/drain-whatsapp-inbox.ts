@@ -15,6 +15,10 @@ const SYSTEM_LEASE_MARGIN_MS = 10_000;
 const SYSTEM_LEASE_MAX_MS = 60_000;
 const SETTLER_ATTEMPTS = 3;
 const SETTLER_SWEEP_LIMIT = 20;
+/** Our own deadline and a database outage say nothing about the job: it waits instead of burning one of its 8 failures.
+ * The database bounds this by capture age (whatsapp_inbox_settle_result), after which it counts like any failure. */
+const TRANSIENT_WAIT_REASONS = new Set(['WHATSAPP_JOB_DEADLINE', 'ORCHESTRATOR_DATABASE_UNAVAILABLE']);
+const TRANSIENT_WAIT_MS = 5_000;
 
 type Options = { limit?: number; deadlineMs?: number; workerId?: string; enabled?: boolean;
   jobs?: WhatsAppInboxJobs & Partial<WhatsAppSystemLane>; settlers?: Partial<Record<WhatsAppSystemJobKind, SystemJobSettler>>; now?: () => number; sleep?: (ms: number) => Promise<void> } & Partial<WhatsAppInboxProcessors> & Partial<WhatsAppSystemProcessors>;
@@ -40,7 +44,15 @@ export async function drainWhatsAppInbox(options: Options = {}) {
     for (let iteration = 0; iteration < MAX_ITERATIONS && worked < limit && now() < deadline; iteration++) {
       // Lease exceeds the function's bounded lifetime. A killed invocation can be reclaimed.
       const systemLeaseMs = Math.min(SYSTEM_LEASE_MAX_MS, Math.max(1_000, deadline - now() + SYSTEM_LEASE_MARGIN_MS));
-      const job = await (jobs.claimWork ? jobs.claimWork(workerId, 120_000, systemLeaseMs) : jobs.claim(workerId, 120_000));
+      let job: Awaited<ReturnType<typeof jobs.claim>> | WhatsAppSystemJob;
+      try { job = await (jobs.claimWork ? jobs.claimWork(workerId, 120_000, systemLeaseMs) : jobs.claim(workerId, 120_000)); }
+      catch (error) {
+        // Nothing was leased: end this drain and let the next wake-up or sweep retry, instead of throwing it away unannounced.
+        counts.failed++;
+        logger.error({ event: 'whatsapp.inbox.claim_failed', reason: error instanceof Error && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(error.message)
+          ? error.message : 'WHATSAPP_CLAIM_FAILED' });
+        break;
+      }
       if (!job) {
         // Nothing claimable now. Without this wait a lone message whose batch window closes in
         // a few seconds would stay pending until another webhook or the sweep arrived.
@@ -88,10 +100,11 @@ export async function drainWhatsAppInbox(options: Options = {}) {
         if (!changed) counts.stale++; else if (result.outcome === 'done') counts.completed++;
       } catch (error) {
         worked++;
-        counts.failed++;
         const code = error instanceof Error && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(error.message)
           ? error.message : 'WHATSAPP_PROCESSING_FAILED';
-        const changed = await jobs.retry({ ...job, resultReason: code });
+        const transient = TRANSIENT_WAIT_REASONS.has(code);
+        if (!transient) counts.failed++;
+        const changed = await jobs.retry({ ...job, resultReason: code }, transient ? TRANSIENT_WAIT_MS : undefined);
         if (!changed) counts.stale++;
         observeDirectWhatsApp(job, 'inbox_settlement', { reason: changed ? code : 'WHATSAPP_JOB_SETTLEMENT_STALE', settlementChanged: changed, outcome: 'failed' });
         logger.warn({ event: 'whatsapp.inbox.job_failed', capture_id: job.captureId, reason: code });

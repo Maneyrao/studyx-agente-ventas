@@ -1,3 +1,5 @@
+import { loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import type { ContactIntakeV1 } from '@/features/conversation/domain/conversation-planner';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
@@ -143,8 +145,7 @@ export function deriveSharedLeadContext(input: {
   const courseOfInterest = input.courseOfInterest?.trim() ?? '';
   const missingFields: Array<'nombre' | 'apellido' | 'mail' | 'tipo_de_curso'> = [];
   if (!identity?.nombre?.trim()) missingFields.push('nombre');
-  if (!apellidoLead) missingFields.push('apellido');
-  if (!emailLead) missingFields.push('mail');
+  // Surname and written email belong to checkout, not call intake.
   if (!courseOfInterest) missingFields.push('tipo_de_curso');
   return { nombreLead, apellidoLead, emailLead, courseOfInterest, missingFields };
 }
@@ -282,6 +283,9 @@ export async function reserveCallForDecision(
   if (callPhone === null || !E164.test(callPhone)) {
     throw new CallRequestRejectedError('CALL_PHONE_INVALID');
   }
+
+  // A student with an open problem is routed to support, never to a sales call (owner rule 2026-12-15).
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new CallRequestRejectedError('SUPPORT_HOLD_OPEN');
 
   let destinationPhone = callPhone;
   let destinationSourceMessageId: string | null = null;
@@ -543,7 +547,7 @@ export async function reserveCallForDecision(
   const resumenWhatsapp = buildPersistedWhatsappSummary({
     persistedSummary: input.persisted_summary,
     consentMessages: [
-      ...recentLogicalTurns.map((turn, index) => ({ id: `logical:${index}`, content: turn.content })),
+      ...recentLogicalTurns.map((turn, index) => ({ id: `logical:${index}`, content: redactModelSecrets(turn.content) })),
       ...input.consent_messages,
     ],
   });

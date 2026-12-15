@@ -1,3 +1,5 @@
+import { loadOpenSupportHoldV1, lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import { laneOn } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isPilotConversationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { loadWhatsAppPilotScope } from '@/features/messaging/domain/whatsapp-pilot-policy';
@@ -196,6 +198,10 @@ export async function commitCommercialActionV1(
     readonly now?: Date;
   },
 ): Promise<CommitCommercialActionResultV1> {
+  const begin = (db as DbClient & { begin?: <T>(work: (tx: DbClient) => Promise<T>) => Promise<T> }).begin;
+  if (typeof begin === 'function') return await begin.call(db, tx => commitCommercialActionV1(tx, input)) as CommitCommercialActionResultV1;
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) return { offer_id: null, followup: null };
   if (!await isCentralCargaBonusEnabledForStoredContact(
     loadCentralCargaBonusConfig(),
     { contactId: input.contact_id, workspaceId: input.workspace_id }, db,
@@ -631,6 +637,7 @@ async function cancellationReason(db: DbClient, source: FollowupSource): Promise
     newer_inbound: boolean;
     paid: boolean;
     redeemed: number;
+    support_hold: boolean;
   }>>`
     SELECT
       COALESCE((SELECT max(conversation_seq) FROM messages WHERE conversation_id = ${source.conversation_id}::uuid), 0)::bigint AS latest_seq,
@@ -648,10 +655,13 @@ async function cancellationReason(db: DbClient, source: FollowupSource): Promise
       (SELECT count(*)::integer FROM promotion_offers prior
         WHERE prior.promotion_id = ${source.promotion_id}::uuid
           AND prior.contact_id = ${source.contact_id}::uuid
-          AND prior.status IN ('attached')) AS redeemed
+          AND prior.status IN ('attached')) AS redeemed,
+      EXISTS(SELECT 1 FROM contact_support_holds h WHERE h.contact_id = ${source.contact_id}::uuid AND h.status = 'open') AS support_hold
   `;
   const fact = facts[0];
   if (!fact) return 'FOLLOWUP_CONTEXT_MISSING';
+  // A student with an open problem gets no commercial follow-up or price check-in (owner rule 2026-12-15).
+  if (fact.support_hold) return 'SUPPORT_HOLD_OPEN';
   if (fact.newer_inbound || (source.expected_conversation_seq !== null
     && Number(fact.latest_seq) > source.expected_conversation_seq)) {
     return 'NEWER_CONVERSATION_ACTIVITY';
@@ -780,7 +790,7 @@ export async function claimCommercialFollowupV1(
       paid_offering_name: source.paid_offering_name,
       bonus_offerings: bonuses,
       customer_goal: memories[0]?.text ?? null,
-      history: history.reverse(),
+      history: history.reverse().map(turn => ({ ...turn, content: redactModelSecrets(turn.content) })),
     };
   });
 }

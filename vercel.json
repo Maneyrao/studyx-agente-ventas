@@ -3,7 +3,8 @@
   "git": {
     "deploymentEnabled": {
       "codex/studyx-bonus-staged-release": false,
-      "codex/meta-integracion-4375": false
+      "codex/meta-integracion-4375": false,
+      "claude/consolidacion-emma-auditoria": false
     }
   },
   "regions": ["iad1"],
@@ -51,6 +52,14 @@
     {
       "path": "/api/cron/whatsapp-commercial-followups",
       "schedule": "* * * * *"
+    },
+    {
+      "path": "/api/cron/ops-alerts",
+      "schedule": "*/2 * * * *"
+    },
+    {
+      "path": "/api/cron/zelle-notifications",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

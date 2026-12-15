@@ -1,3 +1,4 @@
+import { ingestPaymentFixtureV1 } from '../helpers/payment-contact-evidence';
 import { answerTurn } from '../helpers/answer-turn';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -1083,6 +1084,8 @@ run('Fase 4 — pago y cierre de batch', () => {
     }
   });
 
+  const processPaymentInbound = (input: InboundEnvelope) => ingestPaymentFixtureV1(input, sql);
+
   function paymentInbound() {
     return envelope({
       message: {
@@ -1135,7 +1138,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   }
 
   it('persists the initial commercial state as exploring', async () => {
-    const accepted = await processInboundMessage(envelope({
+    const accepted = await processPaymentInbound(envelope({
       message: {
         type: 'text',
         text: 'Quiero estudiar algo',
@@ -1160,7 +1163,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('closes only a genuinely deferred commercial conversation', async () => {
-    const accepted = await processInboundMessage(envelope({
+    const accepted = await processPaymentInbound(envelope({
       message: {
         type: 'text',
         text: 'Por ahora no me voy a anotar, lo voy a pensar.',
@@ -1199,7 +1202,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('re-derives and persists a plan selection without sending a payment link', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
 
     const committed = await commitAgentDecision({
       turn_id: accepted.turn_id,
@@ -1242,7 +1245,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('rejects a claim-authorized plan that the current batch did not select', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
     const forged = {
       ...reply(accepted.turn_id),
       authorized_offering_code: 'course_test',
@@ -1260,7 +1263,7 @@ run('Fase 4 — pago y cierre de batch', () => {
     ['classes', 'El curso de Curso Test tiene 16 clases.', { kind: 'duration', value: '16 clases' }],
     ['modality', 'La modalidad de Curso Test es online.', { kind: 'modality', value: 'online' }],
   ])('authorizes the canonical %s fact for the exact active offering', async (_case, content, fact) => {
-    const accepted = await processInboundMessage(envelope());
+    const accepted = await processPaymentInbound(envelope());
 
     const committed = await commitAgentDecision(groundedReply(
       accepted.turn_id,
@@ -1281,7 +1284,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('authorizes a deterministic list only when every offering exists in the canonical catalog', async () => {
-    const accepted = await processInboundMessage(envelope());
+    const accepted = await processPaymentInbound(envelope());
     const content = 'Tenemos Curso Test, Curso Distinto.';
     const committed = await commitAgentDecision(groundedReply(
       accepted.turn_id,
@@ -1297,7 +1300,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('preserves a canonical academy name in an otherwise harmless Gemini answer', async () => {
-    const accepted = await processInboundMessage(envelope());
+    const accepted = await processPaymentInbound(envelope());
     const content = 'Tenemos cursos de Tecnología. ¿Qué te gustaría aprender?';
     const committed = await commitAgentDecision(groundedReply(
       accepted.turn_id,
@@ -1330,7 +1333,7 @@ run('Fase 4 — pago y cierre de batch', () => {
     offeringCode,
     content,
   ) => {
-    const accepted = await processInboundMessage(envelope());
+    const accepted = await processPaymentInbound(envelope());
     const committed = await commitAgentDecision(groundedReply(
       accepted.turn_id,
       content,
@@ -1357,7 +1360,7 @@ run('Fase 4 — pago y cierre de batch', () => {
    * turno visible que es el piso técnico y no dice nada comercial.
    */
   it('suppresses a fully unauthorized offering claim without sending canned copy', async () => {
-    const accepted = await processInboundMessage(envelope());
+    const accepted = await processPaymentInbound(envelope());
     const committed = await commitAgentDecision(groundedReply(
       accepted.turn_id,
       'Sí, ofrecemos Programación en Python.',
@@ -1402,7 +1405,7 @@ run('Fase 4 — pago y cierre de batch', () => {
     content,
     authorizedOfferingCode
   ) => {
-    const accepted = await processInboundMessage(envelope());
+    const accepted = await processPaymentInbound(envelope());
 
     const committed = await commitAgentDecision(groundedReply(
       accepted.turn_id,
@@ -1419,7 +1422,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   it('allows a canonical catalog price during exploration without selecting a course', async () => {
     // Commercial truth is scoped to the active catalog until a course is
     // selected; quoting its real price is not an authorization to send a link.
-    const accepted = await processInboundMessage(envelope());
+    const accepted = await processPaymentInbound(envelope());
     const committed = await commitAgentDecision(groundedReply(
       accepted.turn_id, 'El precio es USD 360.', undefined,
     ));
@@ -1432,7 +1435,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('materializes only the configured URL and strips any model-authored one', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
     const auditCanary = `private-${randomUUID()}@example.test`;
     const rogueUrl = `https://evil.example.com/steal?email=${encodeURIComponent(auditCanary)}`;
 
@@ -1490,7 +1493,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('rejects a catalog-valid payment SKU that differs from the claim-authorized SKU', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
     const mismatched = {
       ...paymentDecision(accepted.turn_id),
       authorized_offering_code: 'course_other',
@@ -1521,7 +1524,7 @@ run('Fase 4 — pago y cierre de batch', () => {
         reply_to_external_message_id: null,
       },
     });
-    const first = await processInboundMessage(firstEnvelope);
+    const first = await processPaymentInbound(firstEnvelope);
     const deferredDecision = {
       ...paymentDecision(first.turn_id),
       authorized_offering_code: 'decoracion_interiores',
@@ -1545,7 +1548,7 @@ run('Fase 4 — pago y cierre de batch', () => {
       WHERE id = ${first.batch.id}::uuid
     `;
 
-    const resumed = await processInboundMessage({
+    const resumed = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
@@ -1575,7 +1578,7 @@ run('Fase 4 — pago y cierre de batch', () => {
 
   it('resumes the durable selected plan on a later explicit link request', async () => {
     const firstEnvelope = paymentInbound();
-    const first = await processInboundMessage(firstEnvelope);
+    const first = await processPaymentInbound(firstEnvelope);
     await commitAgentDecision({
       turn_id: first.turn_id,
       trace_id: randomUUID(),
@@ -1603,7 +1606,7 @@ run('Fase 4 — pago y cierre de batch', () => {
       WHERE id = ${first.batch.id}::uuid
     `;
 
-    const resumed = await processInboundMessage({
+    const resumed = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
@@ -1631,14 +1634,14 @@ run('Fase 4 — pago y cierre de batch', () => {
     ['current intent veto', 'Confirmo 12 cuotas, pero solo consultaba.', 'course_test'],
   ])('revalidates %s without authorizing a false payment fact', async (testCase, text, authorizedSku) => {
     const firstEnvelope = paymentInbound();
-    const first = await processInboundMessage(firstEnvelope);
+    const first = await processPaymentInbound(firstEnvelope);
     await commitAgentDecision(paymentDecision(first.turn_id));
     await db!`
       UPDATE inbound_batches
       SET state = 'completed', completed_at = now(), updated_at = now()
       WHERE id = ${first.batch.id}::uuid
     `;
-    const second = await processInboundMessage({
+    const second = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
@@ -1674,7 +1677,7 @@ run('Fase 4 — pago y cierre de batch', () => {
 
   it('does not emit the same payment link twice in one conversation', async () => {
     const firstEnvelope = paymentInbound();
-    const first = await processInboundMessage(firstEnvelope);
+    const first = await processPaymentInbound(firstEnvelope);
     const firstCommit = await commitAgentDecision(paymentDecision(first.turn_id));
     await db!`
       UPDATE inbound_batches
@@ -1682,7 +1685,7 @@ run('Fase 4 — pago y cierre de batch', () => {
       WHERE id = ${first.batch.id}::uuid
     `;
 
-    const second = await processInboundMessage({
+    const second = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
@@ -1738,7 +1741,7 @@ run('Fase 4 — pago y cierre de batch', () => {
     try {
       process.env.PAYMENT_LINK_ENVIRONMENT = 'live';
       process.env.PAYMENT_LINK_12M = liveUrl;
-      const first = await processInboundMessage(firstEnvelope);
+      const first = await processPaymentInbound(firstEnvelope);
       const firstCommit = await commitAgentDecision(paymentDecision(first.turn_id));
       expect(firstCommit.outbound?.content).toContain(liveUrl);
       await db!`
@@ -1747,7 +1750,7 @@ run('Fase 4 — pago y cierre de batch', () => {
       `;
       process.env.PAYMENT_LINK_ENVIRONMENT = 'test';
       process.env.PAYMENT_LINK_SANDBOX_12M = sandboxUrl;
-      const second = await processInboundMessage({
+      const second = await processPaymentInbound({
         ...firstEnvelope, external_message_id: `message-${randomUUID()}`, trace_id: randomUUID(),
         message: { type: 'text', text: 'Confirmo nuevamente las 12 cuotas',
           occurred_at: new Date(Date.now() + 1000).toISOString(),
@@ -1774,13 +1777,13 @@ run('Fase 4 — pago y cierre de batch', () => {
 
   it('records a technical degradation when a duplicate link has no useful model prose', async () => {
     const firstEnvelope = paymentInbound();
-    const first = await processInboundMessage(firstEnvelope);
+    const first = await processPaymentInbound(firstEnvelope);
     await commitAgentDecision(paymentDecision(first.turn_id));
     await db!`
       UPDATE inbound_batches SET state = 'completed', completed_at = now(), updated_at = now()
       WHERE id = ${first.batch.id}::uuid
     `;
-    const second = await processInboundMessage({
+    const second = await processPaymentInbound({
       ...firstEnvelope,
       external_message_id: `message-${randomUUID()}`,
       trace_id: randomUUID(),
@@ -1803,7 +1806,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('produces one decision and one outbound under replay of the same inbound', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
     const input = paymentDecision(accepted.turn_id);
 
     const first = await commitAgentDecision(input);
@@ -1824,7 +1827,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('closes the batch to completed on commit, and never duplicates it on replay', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
     await db!`UPDATE inbound_batches SET due_at = now() - interval '1 second' WHERE id = ${accepted.batch.id}::uuid`;
 
     const claimed = await claimBatch(
@@ -1881,7 +1884,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   }
 
   it('a completeBatch stale_claim pauses without duplicating the decision or outbound', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
     await db!`UPDATE inbound_batches SET due_at = now() - interval '1 second' WHERE id = ${accepted.batch.id}::uuid`;
 
     const claimed = await claimBatch(
@@ -1935,7 +1938,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('a thrown completeBatch error pauses without duplicating, and is logged instead of surfaced', async () => {
-    const accepted = await processInboundMessage(paymentInbound());
+    const accepted = await ingestPaymentFixtureV1(paymentInbound(), sql);
     await db!`UPDATE inbound_batches SET due_at = now() - interval '1 second' WHERE id = ${accepted.batch.id}::uuid`;
 
     const claimed = await claimBatch(
@@ -1972,7 +1975,7 @@ run('Fase 4 — pago y cierre de batch', () => {
   });
 
   it('a send_payment_link refusal (422) leaves the batch claimed and persists nothing; a corrected clarification afterwards commits and completes it', async () => {
-    const accepted = await processInboundMessage(ambiguousInbound());
+    const accepted = await processPaymentInbound(ambiguousInbound());
     await db!`UPDATE inbound_batches SET due_at = now() - interval '1 second' WHERE id = ${accepted.batch.id}::uuid`;
 
     const claimed = await claimBatch(

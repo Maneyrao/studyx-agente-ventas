@@ -1,3 +1,4 @@
+import {recordCronHeartbeat} from '@/features/observability/application/cron-heartbeat';
 import {spawnSync} from 'node:child_process';
 import path from 'node:path';
 import {randomUUID,randomInt} from 'node:crypto';
@@ -38,6 +39,7 @@ run('scoped direct operations without provider traffic',()=>{
  });
  afterAll(async()=>{vi.unstubAllGlobals();vi.unstubAllEnvs();await db?.end();await sql.end();});
  it('probes actual direct schema, privileges and exact route without exposing configuration',async()=>{
+  await recordCronHeartbeat('whatsapp-recovery',db!);
   const report=await inspectWhatsAppDirectReadiness(db!);
   expect(report.checks.filter(c=>c.required&&!c.ready)).toEqual([]);expect(report.ready).toBe(true);expect(report).toMatchObject({owner:'meta',revision:1});
   expect(report.checks.find(c=>c.name==='direct_database_permissions')).toMatchObject({ready:true});

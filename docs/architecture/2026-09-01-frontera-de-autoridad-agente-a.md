@@ -277,7 +277,7 @@ Se intenta N1 primero. Se acepta su resultado sólo si conserva al menos un pár
 
 N3 es **exclusivamente un fallback técnico**. No vende, no interpreta y no pide datos adicionales.
 
-> Recibí tu mensaje, pero tuve una demora para procesarlo. Probá nuevamente en unos segundos.
+> Recibí tu mensaje, pero tuve una demora para procesarlo. Prueba nuevamente en unos segundos.
 
 Reemplaza a `LAST_RESORT_OPENING`, que hoy dice «Seguimos por acá. Contame cómo puedo ayudarte.» — una frase que después de «ya pagué» simula conversación y le pide al cliente que repita lo que ya dijo. La nueva no simula: nombra la falla.
 

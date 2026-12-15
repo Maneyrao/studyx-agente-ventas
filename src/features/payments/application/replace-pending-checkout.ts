@@ -1,3 +1,7 @@
+import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
+import { loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
+import { loadOpenSupportHoldV1, lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
@@ -9,6 +13,7 @@ import {
   type PaymentPlanCode,
 } from '../domain/payment-link';
 import { PaymentLinkReservationError, addPaymentReference } from './reserve-payment-link';
+import { zelleEnvironment } from '../domain/zelle';
 
 export type CheckoutRevisionReasonV1 = 'PLAN_CHANGED' | 'CONTACT_DATA_CHANGED';
 
@@ -19,7 +24,10 @@ export interface ReplacePendingCheckoutInputV1 {
   readonly offering_id: string;
   readonly previous_payment_id: string;
   readonly plan_code: PaymentPlanCode;
-  readonly payment_link_url: string;
+  /** Required when the replacement is a Stripe checkout. */
+  readonly payment_link_url?: string;
+  /** Provider of the REPLACEMENT. Default 'stripe'. Switching provider is a PLAN_CHANGED revision. */
+  readonly target_provider?: 'stripe' | 'zelle';
   readonly idempotency_key: string;
   readonly source_turn_id: string;
   /** The model-authorized promotion, if any; it must be the previous package's. */
@@ -46,6 +54,7 @@ interface PaymentRow {
   readonly plan_code: PaymentPlanCode | null;
   readonly checkout_url: string | null;
   readonly registration_email: string | null;
+  readonly registration_name: string | null;
   readonly promotion_offer_id: string | null;
   readonly promotion_cycle_id: string | null;
   readonly accepted_offer_version: number | null;
@@ -76,14 +85,22 @@ export async function replacePendingCheckoutV1(
 ): Promise<ReplacePendingCheckoutResultV1> {
   if (!input.idempotency_key.trim()) reject('IDEMPOTENCY_KEY_REQUIRED');
   if (!isPaymentPlanCode(input.plan_code)) reject('PLAN_INVALID');
-  const environment = stripePaymentLinkEnvironment(input.payment_link_url);
+  const targetProvider = input.target_provider ?? 'stripe';
+  if (targetProvider === 'zelle' && input.plan_code !== 'one_time') reject('PLAN_INVALID');
+  const environment = targetProvider === 'zelle' ? zelleEnvironment() : stripePaymentLinkEnvironment(input.payment_link_url ?? '');
   if (!environment) reject('PAYMENT_LINK_INVALID');
   const begin = (db as DbClient & { begin?: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T> }).begin;
   if (typeof begin === 'function') {
     return await begin.call(db, (tx) => replacePendingCheckoutV1(tx, input)) as ReplacePendingCheckoutResultV1;
   }
 
-  // Same lock order as reservePaymentLink: conversation, redemption, payment.
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) reject('SUPPORT_HOLD_OPEN');
+  const registrationIdentity = await loadContactRegistrationIdentityV1(input.contact_id, db);
+  if (await loadContactProfileV1(input.contact_id, db)
+    && (await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) reject('PAYMENT_CONTACT_REQUIRED');
+
+  // Same lock order as reservePaymentLink: contact, conversation, redemption, payment.
   await db`SELECT conversation_id FROM conversation_sales_context_states_v1
     WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid
       AND conversation_id=${input.conversation_id}::uuid FOR UPDATE`;
@@ -101,7 +118,7 @@ export async function replacePendingCheckoutV1(
       sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
         IS NOT DISTINCT FROM sale_family_root_v1(${input.workspace_id}::uuid,${input.contact_id}::uuid,${input.conversation_id}::uuid) AS in_family,
       p.status,p.provider,
-      p.provider_session_id,p.environment,p.plan_code,p.checkout_url,p.registration_email,
+      p.provider_session_id,p.environment,p.plan_code,p.checkout_url,p.registration_email,p.registration_name,
       p.promotion_offer_id,p.promotion_cycle_id,p.accepted_offer_version,p.voice_checkout_package_id,
       p.bonus_snapshot_sealed_at,
       COALESCE((SELECT array_agg(DISTINCT s.promotion_code_snapshot ORDER BY s.promotion_code_snapshot)
@@ -124,7 +141,8 @@ export async function replacePendingCheckoutV1(
   const previous = await loadPayment({ id: input.previous_payment_id }, true);
   if (!previous || previous.workspace_id !== input.workspace_id || previous.contact_id !== input.contact_id
     || !previous.in_family || previous.offering_id !== input.offering_id
-    || previous.provider !== 'stripe' || previous.environment !== environment || !previous.checkout_url) {
+    || !['stripe', 'zelle'].includes(previous.provider) || previous.environment !== environment
+    || (previous.provider === 'stripe' && !previous.checkout_url)) {
     return reject('CHECKOUT_REPLACEMENT_IDENTITY_MISMATCH');
   }
 
@@ -134,8 +152,10 @@ export async function replacePendingCheckoutV1(
     const [link] = await db<Array<{ reason: CheckoutRevisionReasonV1 }>>`
       SELECT reason FROM payment_intent_supersessions
       WHERE payment_id=${previous.id}::uuid AND replacement_payment_id=${replay.id}::uuid`;
-    if (!link || replay.plan_code !== input.plan_code || !replay.checkout_url) reject('IDEMPOTENCY_KEY_CONFLICT');
-    return { outcome: 'replaced', payment_id: replay.id, status: replay.status, url: replay.checkout_url!,
+    if (replay.registration_email !== registrationIdentity.email || replay.registration_name !== registrationIdentity.name) reject('PAYMENT_CONTACT_CHANGED');
+    if (!link || replay.plan_code !== input.plan_code || replay.provider !== targetProvider
+      || (targetProvider === 'stripe' && !replay.checkout_url)) reject('IDEMPOTENCY_KEY_CONFLICT');
+    return { outcome: 'replaced', payment_id: replay.id, status: replay.status, url: replay.checkout_url ?? '',
       replaced_payment_id: previous.id, reason: link!.reason };
   }
 
@@ -145,7 +165,7 @@ export async function replacePendingCheckoutV1(
     // An equivalent substitution already happened (another turn won the race,
     // or the turn is retried): hand back the CURRENT successor instead of
     // failing. Only revision chains are followed; a course change never is.
-    const [successor] = await db<Array<{ id: string; status: string; checkout_url: string | null; equivalent: boolean }>>`
+    const [successor] = await db<Array<{ id: string; status: string; checkout_url: string | null; provider: string; equivalent: boolean }>>`
       WITH RECURSIVE chain(payment_id, depth) AS (
         SELECT replacement_payment_id, 1 FROM payment_intent_supersessions
         WHERE payment_id=${previous.id}::uuid AND replacement_payment_id IS NOT NULL
@@ -154,25 +174,26 @@ export async function replacePendingCheckoutV1(
         JOIN chain ON s.payment_id=chain.payment_id
         WHERE s.replacement_payment_id IS NOT NULL AND chain.depth<10
       )
-      SELECT p.id, p.status, p.checkout_url,
-        (p.plan_code=${input.plan_code} AND p.registration_email IS NOT DISTINCT FROM (
-          SELECT lower(trim(email)) FROM contacts WHERE id=${input.contact_id}::uuid)) AS equivalent
+      SELECT p.id, p.status, p.checkout_url, p.provider,
+        (p.provider=${targetProvider} AND p.plan_code=${input.plan_code} AND p.registration_email IS NOT DISTINCT FROM ${registrationIdentity.email}::text
+          AND p.registration_name IS NOT DISTINCT FROM ${registrationIdentity.name}::text) AS equivalent
       FROM chain JOIN payments p ON p.id=chain.payment_id
       WHERE NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id=p.id)
       ORDER BY chain.depth DESC LIMIT 1`;
-    if (successor?.equivalent && successor.checkout_url && ['reserved', 'pending'].includes(successor.status)) {
-      return { outcome: 'reused', payment_id: successor.id, status: successor.status, url: successor.checkout_url };
+    if (successor?.equivalent && (successor.checkout_url || successor.provider === 'zelle')
+      && ['reserved', 'pending'].includes(successor.status)) {
+      return { outcome: 'reused', payment_id: successor.id, status: successor.status, url: successor.checkout_url ?? '' };
     }
     return reject('CHECKOUT_ALREADY_SUPERSEDED');
   }
 
-  const [contact] = await db<Array<{ email: string | null }>>`
-    SELECT lower(trim(email)) AS email FROM contacts WHERE id=${input.contact_id}::uuid`;
-  const currentEmail = contact?.email ?? null;
-  const reason: CheckoutRevisionReasonV1 | null = previous.plan_code !== input.plan_code ? 'PLAN_CHANGED'
-    : (previous.registration_email ?? null) !== currentEmail ? 'CONTACT_DATA_CHANGED' : null;
+  const currentEmail = registrationIdentity.email;
+  const currentName = registrationIdentity.name;
+  const reason: CheckoutRevisionReasonV1 | null = previous.plan_code !== input.plan_code
+    || previous.provider !== targetProvider ? 'PLAN_CHANGED'
+    : (previous.registration_email ?? null) !== currentEmail || (previous.registration_name ?? null) !== currentName ? 'CONTACT_DATA_CHANGED' : null;
   if (reason === null) {
-    return { outcome: 'reused', payment_id: previous.id, status: previous.status, url: previous.checkout_url };
+    return { outcome: 'reused', payment_id: previous.id, status: previous.status, url: previous.checkout_url ?? '' };
   }
   if (currentEmail === null) reject('CHECKOUT_REPLACEMENT_CONTACT_MISSING');
 
@@ -198,12 +219,12 @@ export async function replacePendingCheckoutV1(
 
   const paymentId = randomUUID();
   const presentation = PAYMENT_PLAN_PRESENTATIONS[input.plan_code];
-  const checkoutUrl = addPaymentReference(input.payment_link_url, paymentId);
+  const checkoutUrl = targetProvider === 'zelle' ? null : addPaymentReference(input.payment_link_url ?? '', paymentId);
   await db`INSERT INTO payment_intent_supersessions(payment_id,workspace_id,contact_id,conversation_id,
       original_offering_id,replacement_offering_id,source_turn_id,reason,replacement_payment_id)
     VALUES (${previous.id}::uuid,${input.workspace_id}::uuid,${input.contact_id}::uuid,${previous.source_conversation_id}::uuid,
       ${input.offering_id}::uuid,${input.offering_id}::uuid,${input.source_turn_id}::uuid,${reason},${paymentId}::uuid)`;
-  const inserted = await db<Array<{ id: string; status: string; checkout_url: string }>>`
+  const inserted = await db<Array<{ id: string; status: string; checkout_url: string | null }>>`
     WITH inserted_payment AS (
       INSERT INTO payments (
         id, workspace_id, contact_id, offering_id, amount, currency, status,
@@ -213,9 +234,9 @@ export async function replacePendingCheckoutV1(
       ) VALUES (
         ${paymentId}::uuid, ${input.workspace_id}::uuid, ${input.contact_id}::uuid,
         ${input.offering_id}::uuid, ${presentation.installment_amount}, ${presentation.currency},
-        'reserved', 'stripe', ${environment}, ${input.plan_code === 'one_time' ? 'payment' : 'subscription'},
+        'reserved', ${targetProvider}, ${environment}, ${input.plan_code === 'one_time' ? 'payment' : 'subscription'},
         ${input.idempotency_key}, ${checkoutUrl}, ${input.plan_code}, ${currentEmail},
-        (SELECT name FROM contacts WHERE id=${input.contact_id}::uuid), ${input.conversation_id}::uuid,
+        ${currentName}, ${input.conversation_id}::uuid,
         ${previous.promotion_offer_id}::uuid, ${previous.promotion_cycle_id}::uuid,
         ${previous.accepted_offer_version}::integer, ${previous.voice_checkout_package_id}::uuid
       )
@@ -224,7 +245,8 @@ export async function replacePendingCheckoutV1(
       INSERT INTO payment_events (payment_id, provider, provider_event_id, event_type, payload)
       SELECT inserted_payment.id, 'internal', 'internal:reserved:' || inserted_payment.id::text, 'reserved',
         ${jsonbParam(db, {
-          idempotency_key: input.idempotency_key, plan_code: input.plan_code, source: 'stripe_payment_link',
+          idempotency_key: input.idempotency_key, plan_code: input.plan_code,
+          source: targetProvider === 'zelle' ? 'zelle_manual' : 'stripe_payment_link',
           replaces_payment_id: previous.id, revision_reason: reason,
           ...(promotionCode ? { promotion_code: promotionCode, promotion_cycle_id: previous.promotion_cycle_id,
             accepted_offer_version: previous.accepted_offer_version } : {}),
@@ -273,6 +295,6 @@ export async function replacePendingCheckoutV1(
     UPDATE payments SET bonus_snapshot_sealed_at=now()
     WHERE id=${paymentId}::uuid AND status='reserved' AND bonus_snapshot_sealed_at IS NULL RETURNING id`;
   if (!sealed[0]) reject('PROMOTION_SNAPSHOT_NOT_SEALED');
-  return { outcome: 'replaced', payment_id: paymentId, status: inserted[0]!.status, url: inserted[0]!.checkout_url,
+  return { outcome: 'replaced', payment_id: paymentId, status: inserted[0]!.status, url: inserted[0]!.checkout_url ?? '',
     replaced_payment_id: previous.id, reason: reason! };
 }

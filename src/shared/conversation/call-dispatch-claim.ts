@@ -5,6 +5,17 @@
  */
 
 const CALL_DISPATCH_CLAIM_V1 = /\b(?:quedo\s+atenta\s+para\s+llamarte\s+en\s+un\s+momento|te\s+(?:voy|vamos)\s+a\s+llamar|te\s+llam(?:o|amos)\b|(?:la\s+)?llamada\s+(?:ya\s+)?(?:qued[oó]|fue)\s+(?:registrad|solicitad|coordinad)\w*|(?:ya\s+)?(?:registr[eé]|solicit[eé]|coordin[eé])\s+(?:la\s+)?llamada)\b/iu;
+// Owner rule (15-dic): no future-dated call can be promised, since no scheduler
+// exists. These claims never rely on an active call to be substantiated.
+const FUTURE_CALL_DAY_V1 = '(?:el\\s+)?(?:pr[oó]ximo\\s+)?(?:lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo|ma[nñ]ana|hoy)';
+const FUTURE_CALL_SCHEDULE_V1 = new RegExp(
+  '\\b(?:'
+  + 'qued[ao]\\s+(?:agendad|programad|reservad)[ao]'
+  + `|qued(?:a|amos)\\s+para\\s+${FUTURE_CALL_DAY_V1}\\s+a\\s+las?\\s+\\d`
+  + '|(?:te\\s+)?(?:agend[eé]|agendo|agendamos|program[eé]|programo|programamos)\\s+(?:la|una|tu)\\s+llamada'
+  + ')\\b',
+  'iu',
+);
 // Scope negation and conditions to each matched claim. A reassurance such as
 // “no te preocupes” or another sentence's question cannot cancel a dispatch.
 const CALL_DISPATCH_NEGATION_PREFIX_V1 = /\b(?:no|nunca|tampoco)\s+(?:ya\s+)?$/iu;
@@ -15,6 +26,8 @@ const CLAUSE_V1 = /[^.!?;¿\n]+[.!?;]?/gu;
 
 function clauseClaimsCallDispatchV1(clause: string, activeCallStatus?: string | null): boolean {
   if (clause.trimEnd().endsWith('?')) return false;
+  if (!clause.trimEnd().endsWith('?') && FUTURE_CALL_SCHEDULE_V1.test(clause)
+    && !CALL_DISPATCH_NEGATION_PREFIX_V1.test(clause.slice(0, clause.search(FUTURE_CALL_SCHEDULE_V1)))) return true;
   return [...clause.matchAll(new RegExp(CALL_DISPATCH_CLAIM_V1.source, 'giu'))].some((claim) => {
     // A known request can substantiate its registration. It cannot support
     // a fresh “te llamo” promise, nor an ambiguous or terminal call outcome.

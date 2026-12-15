@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "applied_remotely": false,
+  "local_fresh_cluster": "PostgreSQL17 UTF8, loopback 55434",
+  "preflight": "scripts/sql/prepare-whatsapp-indexes-concurrently.sql",
+  "migrations": [
+    {
+      "order": 1,
+      "path": "supabase/migrations/20261215010001_payment_requires_reconciliation.sql",
+      "sha256": "1483ff6229194a411976c12526c700903232052d13f91eb5a81ffeb274a7bce0",
+      "autocommit_required": false
+    },
+    {
+      "order": 2,
+      "path": "supabase/migrations/20261215020001_post_sale_ambiguous_reconcile.sql",
+      "sha256": "430832a9176782585b5f53ca55b85c49415def933cfd717d25e03ad56220fc43",
+      "autocommit_required": false
+    },
+    {
+      "order": 3,
+      "path": "supabase/migrations/20261215030001_whatsapp_claim_unjobbed_index.sql",
+      "sha256": "46626f92f47e53c796091bddf7b3e146b7af15bcf3dcf7e2dfea531382065766",
+      "autocommit_required": false
+    },
+    {
+      "order": 4,
+      "path": "supabase/migrations/20261215030002_whatsapp_uncertain_waiting_cap.sql",
+      "sha256": "3dfa8d13583c3cb60e4fec8a9448b328daed6f49262a2b23ae41c64d81cfcea8",
+      "autocommit_required": false
+    },
+    {
+      "order": 5,
+      "path": "supabase/migrations/20261215040001_whatsapp_release_quarantine.sql",
+      "sha256": "e66ac5cff6bfeff9824b0df00b3a8b7ac10a7a62717c663e56faa9272fef2b4e",
+      "autocommit_required": false
+    },
+    {
+      "order": 6,
+      "path": "supabase/migrations/20261215040002_ops_obligations.sql",
+      "sha256": "05aa0554357d16d1f32d562bae062d47967e5da83743423a40d0e163ed505740",
+      "autocommit_required": false
+    },
+    {
+      "order": 7,
+      "path": "supabase/migrations/20261215050001_ops_obligations_v2.sql",
+      "sha256": "6366ecf3916ad45f7f3292c52eff2388f143a5e4ea68f0d1647c457069a6c1cc",
+      "autocommit_required": false
+    },
+    {
+      "order": 8,
+      "path": "supabase/migrations/20261215050002_bound_public_quarantine.sql",
+      "sha256": "fd24e685366c9be31ccdaba6c52d91b60795001b64423c4309a3b4b395228107",
+      "autocommit_required": false
+    },
+    {
+      "order": 9,
+      "path": "supabase/migrations/20261216070001_contact_support_holds.sql",
+      "sha256": "00c99d5096256cf9aa1a74643c1b13758e7054094022fc0e2989a2af482b4e3f",
+      "autocommit_required": false
+    },
+    {
+      "order": 10,
+      "path": "supabase/migrations/20261216080001_effects_quarantine_ops.sql",
+      "sha256": "2a9e59b5ef61e20e409f7c06fa5b7f42202fd64932d68d4f85a2e380df4073c2",
+      "autocommit_required": false
+    },
+    {
+      "order": 11,
+      "path": "supabase/migrations/20261216080002_payment_projection_sweep_attempts.sql",
+      "sha256": "aaf71bd9da1a7b6a504beb4c1e779fe42649045177b537e1e1758ad143d814f7",
+      "autocommit_required": false
+    },
+    {
+      "order": 12,
+      "path": "supabase/migrations/20261216080003_bound_pilot_quarantine.sql",
+      "sha256": "675a65a3db7735c8a4af14e17546cba4117a411893b7cb9eef704de56a175c09",
+      "autocommit_required": false
+    },
+    {
+      "order": 13,
+      "path": "supabase/migrations/20261216080004_whatsapp_direct_batch_index.sql",
+      "sha256": "1d8831b84a5e4758b06180fe59fc7b7da1fc3307e44da9226ca5b347dc664656",
+      "autocommit_required": true
+    },
+    {
+      "order": 14,
+      "path": "supabase/migrations/20261216080005_fence_denied_pilot_backlog.sql",
+      "sha256": "187ba706ca239f4fe80bdad1282044cca876f6bf54c675999a27d184599e1568",
+      "autocommit_required": false
+    },
+    {
+      "order": 15,
+      "path": "supabase/migrations/20261216090001_zelle_manual_payments.sql",
+      "sha256": "9539788f593788dc55452f0a212f89b76be6aeb4dd296bebc3a16133e0a92d72",
+      "autocommit_required": false
+    },
+    {
+      "order": 16,
+      "path": "supabase/migrations/20261216090002_zelle_durable_notifications.sql",
+      "sha256": "4712c9e8c2efd3ced3daac13baf0d48cad3ae5dec0a3fa764bbbf123b09e2405",
+      "autocommit_required": false
+    },
+    {
+      "order": 17,
+      "path": "supabase/migrations/20261216090003_zelle_conversation_action.sql",
+      "sha256": "ad97c6daa4692f6f0984223278c745403d9b8a70cae506142ee0c4a211a7e431",
+      "autocommit_required": false
+    },
+    {
+      "order": 18,
+      "path": "supabase/migrations/20261216100001_consolidated_ops_obligations.sql",
+      "sha256": "6967e932691f561f2c98459f775a840e1c8d6b46f36ac0392dcd8e1afe5cc58d",
+      "autocommit_required": false
+    },
+    {
+      "order": 19,
+      "path": "supabase/migrations/20261216110001_checkout_revision_registration_name.sql",
+      "sha256": "468842036782400bb3b2d1fec949ef66934b5e3f80855be9f03854e4a8aeca18",
+      "autocommit_required": false
+    }
+  ]
+}

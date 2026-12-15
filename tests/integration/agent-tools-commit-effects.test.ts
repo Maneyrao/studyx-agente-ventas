@@ -1,3 +1,5 @@
+import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
+import { withDeliveredReconfirmationV1 } from '../helpers/contact-profile-reconfirmation';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { NextRequest } from 'next/server';
@@ -147,15 +149,35 @@ run('Agent Loop preparation materialization', () => {
     expect(unlistedMemory.success).toBe(true);
     expect(payment.success).toBe(true);
 
-    const acceptedIds = [contact.preparation_id!, payment.preparation_id!];
-    const commitInput = {
-      preparation_ids: acceptedIds,
-      artifact_ids: [payment.preparation_id!],
-      state_patch: { stage: 'payment_link_sent' },
-    };
-    const first = await commit(seeded, commitInput);
-    const replay = await commit(seeded, commitInput);
-    expect(replay).toEqual(first);
+    // Identity collection and payment consent are distinct turns. The legacy
+    // normalization reservation still commits/replays exactly once; it cannot
+    // manufacture the written WhatsApp evidence needed by the later checkout.
+    const identityInput = { preparation_ids: [contact.preparation_id!] };
+    const identityCommit = await commit(seeded, identityInput);
+    expect(await commit(seeded, identityInput)).toEqual(identityCommit);
+    const [normalizedContact] = await sql<Array<{phone:string}>>`SELECT phone FROM contacts WHERE id=${seeded.contact_id}::uuid`;
+    const evidence = await seedWrittenCallIntakeV1({phone:normalizedContact.phone,nombre:'Ana',apellido:'Pérez',correo:'ana.perez@example.test'},sql);
+    expect(evidence.contact.id).toBe(seeded.contact_id);
+    const [transport] = await sql<Array<{ payload: InboundEnvelope }>>`
+      SELECT event.payload FROM messages message JOIN channel_events event ON event.id=message.source_event_id
+      WHERE message.id=${evidence.turn_id}::uuid`;
+    const checkoutTurn = await processInboundMessage({ ...transport.payload, identity_owner:'agent_a_v1',
+      external_message_id:randomUUID(), provider_message_id:randomUUID(), trace_id:randomUUID(),
+      message:{...transport.payload.message,text:'Sí, mis datos son correctos. Quiero pagar.',occurred_at:new Date().toISOString()} });
+    const [checkoutState] = await sql<Array<{version:number}>>`
+      INSERT INTO conversation_sales_context_states_v1(workspace_id,contact_id,conversation_id,selected_offering_code,selected_payment_plan,stage,awaiting_reply)
+      VALUES(${seeded.workspace_id}::uuid,${seeded.contact_id}::uuid,${checkoutTurn.conversation_id}::uuid,'entrenamiento_funcional','one_time','plan_selected','payment_confirmation')
+      ON CONFLICT(workspace_id,conversation_id) DO UPDATE SET selected_offering_code='entrenamiento_funcional',selected_payment_plan='one_time'
+      RETURNING version`;
+    const authorizedPayment = await preparePaymentLinkToolV1({db:sql,turn_id:checkoutTurn.turn_id,
+      conversation_id:checkoutTurn.conversation_id}, {offering_code:'entrenamiento_funcional',payment_plan:'one_time'},
+      {resolver:{resolve:()=> 'https://buy.stripe.com/test_contact_and_payment'}});
+    expect(authorizedPayment.success).toBe(true);
+    const checkoutFixture = {...seeded,turn_id:checkoutTurn.turn_id,conversation_id:checkoutTurn.conversation_id,state_version:Number(checkoutState.version)};
+    const commitInput = { preparation_ids:[authorizedPayment.preparation_id!], artifact_ids:[authorizedPayment.preparation_id!],
+      state_patch:{stage:'payment_link_sent'} };
+    const first = await commit(checkoutFixture, commitInput);
+    expect(await commit(checkoutFixture, commitInput)).toEqual(first);
 
     const [proof] = await sql<Array<{
       name: string | null;
@@ -185,6 +207,7 @@ run('Agent Loop preparation materialization', () => {
             unlistedLead.preparation_id!,
             unlistedCall.preparation_id!,
             unlistedMemory.preparation_id!,
+            payment.preparation_id!,
           ]}::uuid[]) AND committed_at IS NOT NULL) AS unlisted_committed,
         (SELECT count(*)::int FROM call_sessions
           WHERE source_turn_id = ${seeded.turn_id}::uuid) AS calls,
@@ -1144,21 +1167,27 @@ run('Agent Loop preparation materialization', () => {
     if (!secondClaim) throw new Error('SECOND_BATCH_CLAIM_FAILED');
     const profile = await loadContactProfileV1(seeded.contact_id, sql);
     if (!profile) throw new Error('CONTACT_PROFILE_MISSING');
-    await withSerializableTransactionOn(sql, tx => applyContactProfileUpdatesV1(tx, {
+    const correctionRequest = {
       turn_id: seeded.second_turn_id,
       batch_id: seeded.second_batch_id,
       claim_token: secondClaim.claim_token,
       expected_version: profile.version,
       updates: [{
-        field: 'apellido',
+        field: 'apellido' as const,
         value: 'García',
-        operation: 'correct',
+        operation: 'correct' as const,
         source_message_id: seeded.second_turn_id,
         source_quote: 'García',
       }],
-    }));
+    };
+    const reconfirmed = await withDeliveredReconfirmationV1(sql, correctionRequest);
+    expect((await withSerializableTransactionOn(sql, tx => applyContactProfileUpdatesV1(tx, reconfirmed))).accepted_fields).toEqual(['apellido']);
+    const [ingressProjection] = await sql<Array<{fecha_ingreso:string;hora_inicio:string}>>`SELECT payload->>'fecha_ingreso' AS fecha_ingreso,payload->>'hora_inicio' AS hora_inicio
+      FROM sheet_projection_rows WHERE projection_key=${`lead:${seeded.workspace_id}:${seeded.contact_id}`}`;
+    expect(ingressProjection.fecha_ingreso).toMatch(/^\d{2}\/\d{2}\/\d{4}$/u);
+    expect(ingressProjection.hora_inicio).toMatch(/^\d{2}:\d{2}$/u);
     const newer = await commit(seeded, {
-      turn_id: seeded.second_turn_id,
+      turn_id: reconfirmed.turn_id,
       preparation_ids: [],
     });
 
@@ -1185,10 +1214,10 @@ run('Agent Loop preparation materialization', () => {
       SELECT payload, source_order FROM sheet_projection_rows
       WHERE projection_key = ${`lead:${seeded.workspace_id}:${seeded.contact_id}`}
     `).resolves.toEqual([{
-      source_order: '4',
+      source_order: '6',
       payload: {
-        fecha_ingreso: '',
-        hora_inicio: '',
+        fecha_ingreso: ingressProjection.fecha_ingreso,
+        hora_inicio: ingressProjection.hora_inicio,
         nombre: 'Ana',
         apellido: 'García',
         mail: expect.stringMatching(/^ana\..+@example\.test$/u),

@@ -1,5 +1,6 @@
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
 import { sql } from '@/lib/db/orchestrator';
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import type { DbClient } from '@/lib/db/types';
 import type {
   BatchClaim,
@@ -553,14 +554,14 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
           pending_turns: Number(row.pending_turns),
         },
         summary: {
-          text: row.summary,
+          text: redactModelSecrets(row.summary),
           version: Number(row.summary_version),
           updated_at: jsonIso(row.summary_updated_at),
         },
         recent_turns: (row.recent_turns ?? []).map((turn) => ({
           ...(turn.id ? { id: turn.id } : {}),
           direction: turn.direction,
-          content: turn.content,
+          content: redactModelSecrets(turn.content),
           created_at: jsonIso(turn.created_at)!,
           batch_id: turn.batch_id,
           in_reply_to: turn.in_reply_to,
@@ -616,7 +617,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
       silence_offer_reserved: row.silence_offer_reserved,
       logical_recent_turns: (row.logical_recent_turns ?? []).map((turn) => ({
         direction: turn.direction,
-        content: turn.content,
+        content: redactModelSecrets(turn.content),
         created_at: jsonIso(turn.created_at)!,
       })),
     };
@@ -732,14 +733,14 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
         pending_turns: Number(row.pending_turns),
       },
       summary: {
-        text: row.summary,
+        text: redactModelSecrets(row.summary),
         version: Number(row.summary_version),
         updated_at: row.summary_updated_at ? row.summary_updated_at.toISOString() : null,
       },
       recent_turns: recent.map((turn) => ({
         id: turn.id,
         direction: turn.direction,
-        content: turn.content,
+        content: redactModelSecrets(turn.content),
         created_at: turn.created_at.toISOString(),
       })),
       representative_turn_id: row.representative_turn_id,

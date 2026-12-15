@@ -1,4 +1,4 @@
-import { ChatFollowupCapabilitySchema, ContactProfileContextV1Schema, RecordedNegotiationFactsV1Schema, CourseBonusLadderV1Schema, SalesProfileMemoriesV1Schema, ClaimFichaV1Schema } from './agent-a-brain'
+import { ChatFollowupCapabilitySchema, ContactProfileContextV1Schema, SupportHoldContextV1Schema, RecordedNegotiationFactsV1Schema, CourseBonusLadderV1Schema, SalesProfileMemoriesV1Schema, ClaimFichaV1Schema } from './agent-a-brain'
 import { z } from '@bpinternal/zui'
 import { ConversationPipelineCommitV1Schema } from './conversation-pipeline'
 import { AgentATurnCommitV2Schema } from './agent-turn-v2'
@@ -213,6 +213,10 @@ export const DecisionBusinessActionSchema = z.discriminatedUnion('type', [
   }).strict(),
   RequestCallNowActionSchema,
   SendPaymentLinkActionSchema,
+  SendPaymentLinkActionSchema.extend({ type: z.literal('send_zelle_instructions'), plan_code: z.literal('one_time'),
+    offering_sku: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,127}$/),
+    channel_selection: z.object({ source_message_id: z.string().uuid(), source_quote: z.string().trim().min(1).max(2048) }).strict(),
+  }).strict(),
   SchedulePriceObjectionCheckinActionSchema,
   RequestPromotionReviewActionSchema,
   AcceptPromotionActionObjectSchema,
@@ -676,14 +680,20 @@ export const ClaimedTurnSchema = z.object({
     correo: z.string().nullable(),
     telefono: z.string().nullable(),
   }).strict().optional(),
+  zelle_payment_enabled: z.boolean().optional(),
   call_intake_readiness: z.object({
     status: z.enum(['ready', 'needs_input', 'unknown']),
     requirements: z.array(z.object({
       field: z.enum(['nombre', 'apellido', 'correo', 'telefono']),
       reason: z.enum(['missing', 'written_whatsapp_confirmation_required']),
     }).strict()),
+    payment_requirements: z.array(z.object({
+      field: z.enum(['nombre', 'apellido', 'correo', 'telefono']),
+      reason: z.enum(['missing', 'written_whatsapp_email_required', 'reconfirmation_required']),
+    }).strict()).optional(),
   }).strict().optional(),
   contact_profile: ContactProfileContextV1Schema.nullable().optional(),
+  support_hold: SupportHoldContextV1Schema.nullable().optional(),
   payment_verification: z.object({
     unpaid_link_for_call: z.literal(true).optional(),
     status: z.enum([

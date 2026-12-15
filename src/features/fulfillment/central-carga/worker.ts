@@ -1,4 +1,4 @@
-import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotPaymentEffectAllowed, isPilotScopeConfigInvalid, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { lockPaymentSaleV1, paymentSaleScopeV1 } from '@/features/payments/application/negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
@@ -128,6 +128,8 @@ export async function runEnrollmentWorker(
 
   while (result.claimed < limit) {
     if (deadlineMs - (now() - startedAt) < MIN_JOB_BUDGET_MS) break;
+    // C-01: with a broken pilot scope config nothing is claimed (a claim would burn an attempt per cycle); jobs stay pending.
+    if (isPilotScopeConfigInvalid()) break;
     await quarantinePilotEffectQueue(sql,'enrollment');
     const line = loadDeploymentLine();
     const claimed = input.scoped ? await sql<ClaimedJob[]>`
@@ -186,7 +188,8 @@ async function loadSource(sql: postgres.Sql, paymentId: string): Promise<SourceR
   const rows = await sql<SourceRow[]>`
     SELECT
       p.id AS payment_id, p.workspace_id, p.contact_id, p.source_conversation_id, p.environment, p.provider,
-      p.provider_session_id, p.paid_at, p.amount::text AS amount, p.currency,
+      -- Zelle has no provider session: its claim id is the stable external reference.
+      CASE WHEN p.provider = 'zelle' THEN zc.id::text ELSE p.provider_session_id END AS provider_session_id, p.paid_at, p.amount::text AS amount, p.currency,
       p.plan_code, p.status AS payment_status,
       EXISTS(SELECT 1 FROM payment_intent_supersessions s WHERE s.workspace_id=p.workspace_id
         AND s.contact_id=p.contact_id AND sale_family_root_v1(s.workspace_id,s.contact_id,s.conversation_id) IS NOT DISTINCT FROM sale_family_root_v1(p.workspace_id,p.contact_id,p.source_conversation_id)
@@ -222,6 +225,7 @@ async function loadSource(sql: postgres.Sql, paymentId: string): Promise<SourceR
     JOIN contacts c ON c.id = p.contact_id
     LEFT JOIN offerings o ON o.id = p.offering_id
     LEFT JOIN central_enrollments e ON e.payment_id=p.id
+    LEFT JOIN zelle_payment_claims zc ON zc.payment_id=p.id
     WHERE p.id = ${paymentId}::uuid
   `;
   return rows[0] ?? null;

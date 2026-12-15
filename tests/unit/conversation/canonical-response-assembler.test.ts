@@ -293,7 +293,7 @@ describe('canonical response assembler V1', () => {
     });
 
     expect(withOffer.content).toContain(naturalOffer);
-    expect(withOffer.content).not.toContain('¿Preferís que sigamos por chat');
+    expect(withOffer.content).not.toContain('¿Prefieres que sigamos por chat');
     expect(withoutOffer.content).not.toContain(naturalOffer);
   });
 
@@ -347,14 +347,14 @@ describe('canonical response assembler V1', () => {
           explanation: null,
           next_question: '¿Qué parte querés conocer mejor?',
         },
-        call_offer: '¿Preferís que sigamos por chat o querés solicitar una llamada?',
+        call_offer: '¿Prefieres que sigamos por chat o quieres solicitar una llamada?',
         used_fact_ids: courseRefs.map((fact) => fact.id),
       },
     });
 
     expect(result.content.match(/16 clases/gu)).toHaveLength(1);
     expect(result.content).not.toContain('Academia de Negocios. 16 clases.');
-    expect(result.content).toContain('también podés solicitar una llamada');
+    expect(result.content).toContain('también puedes solicitar una llamada');
     expect(result.content.match(/\?/gu)).toHaveLength(1);
   });
 

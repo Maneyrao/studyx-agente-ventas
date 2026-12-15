@@ -1,4 +1,5 @@
 import type { ChatFollowupCapability, ChatFollowupProposal } from '@/shared/conversation/chat-followup';
+import type { SupportIssueProposalV1 } from '@/shared/conversation/support-hold';
 import type { CourseMentionV1 } from '@/shared/conversation/course-mentions';
 import type { CallDestinationV1 } from '@/shared/conversation/call-destination';
 import type { CourseBonusLadderV1 } from '../../../shared/conversation/bonus-ladder';
@@ -146,6 +147,7 @@ export interface AgentAContextV1 {
     readonly may_request_call_now: boolean;
     readonly may_present_payment_options: boolean;
     readonly may_send_payment_link: boolean;
+    readonly may_send_zelle_instructions?: boolean;
     readonly authorized_payment_plan: AgentAPaymentPlanV1 | null;
     readonly course_bonus?: {
       readonly enabled?: boolean;
@@ -178,6 +180,10 @@ export interface AgentAContextV1 {
     readonly call_contact_requirements?: ReadonlyArray<{
       readonly field: 'nombre' | 'apellido' | 'correo' | 'telefono';
       readonly reason: 'missing' | 'written_whatsapp_confirmation_required';
+    }>;
+    readonly payment_contact_requirements?: ReadonlyArray<{
+      readonly field: 'nombre' | 'apellido' | 'correo' | 'telefono';
+      readonly reason: 'missing' | 'written_whatsapp_email_required' | 'reconfirmation_required';
     }>;
     readonly call_execution?: {
       readonly next_step: 'none' | 'collect_contact_details' | 'confirm_availability' | 'interpret_availability' | 'interpret_immediate' | 'dispatch_authorized';
@@ -223,6 +229,13 @@ export type AgentAProposedActionV1 =
       readonly offering_code: string;
     }
   | {
+      readonly type: 'send_zelle_instructions';
+      readonly offering_code: string;
+      readonly payment_plan: 'one_time';
+      readonly promotion_code?: string;
+      readonly channel_selection: { readonly source_message_id: string; readonly source_quote: string };
+    }
+  | {
       readonly type: 'send_payment_link';
       readonly offering_code: string;
       readonly payment_plan: AgentAPaymentPlanV1;
@@ -248,6 +261,8 @@ export interface AgentATurnProposalV1 {
   readonly confirmed_phone?: string | null;
   readonly profile_updates?: readonly ContactProfileUpdateV1[];
   readonly profile_requests?: readonly ContactProfileRequestV1[];
+  /** The student's own support problem, quoted from the current batch. Backend validates; never grants an effect. */
+  readonly support_issue?: SupportIssueProposalV1 | null;
   readonly used_fact_ids: readonly string[];
   readonly used_memory_ids: readonly string[];
   readonly stage_hypothesis?: 'exploring' | 'qualified' | 'course_selected' | 'plan_selected'

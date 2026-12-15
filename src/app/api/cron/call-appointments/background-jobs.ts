@@ -20,8 +20,22 @@ export interface BackgroundJobDeps {
   enrollment?: (budget: { deadline_ms: number }) => Promise<EnrollmentWorkerResult>;
   /** Null when STRIPE_SANDBOX_SECRET_KEY is absent or not a test key. */
   sandboxReconciler?: (budget: { hasBudget: () => boolean }) => Promise<SandboxReconcileResult | null>;
+  /** Re-projects recent verified sales whose `after()` projection never landed (C-22). */
+  paymentProjectionSweep?: (budget: { hasBudget: () => boolean }) => Promise<unknown>;
   /** Null when post-sale is disabled. */
   postSaleDispatch?: (budget: { hasBudget: () => boolean }) => Promise<unknown>;
+}
+
+async function defaultPaymentProjectionSweep({ hasBudget }: { hasBudget: () => boolean }) {
+  const [{ sweepPaymentProjections }, { sql }, { upsertVerifiedPaymentProjection }, { flushSheetProjectionsAfterMutation }] = await Promise.all([
+    import('@/features/payments/application/sweep-payment-projections'),
+    import('@/lib/db/orchestrator'),
+    import('@/lib/services/projection.service'),
+    import('@/lib/services/sheet-projection-trigger'),
+  ]);
+  const result = await sweepPaymentProjections({ db: sql, hasBudget, project: upsertVerifiedPaymentProjection });
+  if (result.projected > 0) await flushSheetProjectionsAfterMutation({ traceId: crypto.randomUUID(), source: 'payment' });
+  return result;
 }
 
 // Held notifications (e.g. CONTACT_INBOUND_PENDING) and payments recovered by the reconciler
@@ -91,6 +105,16 @@ export async function runBackgroundJobs(deps: BackgroundJobDeps = {}): Promise<R
     }
   } catch (error) {
     logger.error({ event: 'cron.call_appointments.sandbox_reconciler_failed', error_name: error instanceof Error ? error.name : 'unknown' });
+  }
+  try {
+    if (!hasBudget()) {
+      logger.warn({ event: 'cron.call_appointments.background_skipped', job: 'payment_projection_sweep' });
+    } else {
+      const swept = await (deps.paymentProjectionSweep ?? defaultPaymentProjectionSweep)({ hasBudget });
+      if (swept) out.payment_projection_sweep = swept;
+    }
+  } catch (error) {
+    logger.error({ event: 'cron.call_appointments.payment_projection_sweep_failed', error_name: error instanceof Error ? error.name : 'unknown' });
   }
   try {
     if (remaining() < POST_SALE_DISPATCH_RESERVE_MS) {

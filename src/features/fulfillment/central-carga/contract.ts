@@ -24,7 +24,8 @@ export const EnrollmentRequestV1 = z.object({
     plan_code: z.enum(['monthly_12', 'monthly_6', 'one_time']).nullable(),
     amount: z.string().regex(/^\d{1,12}\.\d{2}$/),
     currency: z.string().regex(/^[A-Z]{3}$/),
-    provider: z.literal('stripe'),
+    // 'zelle' needs the Central owner's confirmation (provider_session_id = Zelle claim id).
+    provider: z.enum(['stripe', 'zelle']),
     provider_session_id: z.string().min(1),
     paid_at: z.string().datetime(),
   }),

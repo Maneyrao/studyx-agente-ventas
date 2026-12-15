@@ -4,6 +4,7 @@ import {
   isTerminalEmbeddingConfigurationError,
   type EmbeddingRequestOptions,
 } from '@/lib/embeddings/gemini';
+import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
 import {
   runDeadlineQuery,
@@ -124,7 +125,7 @@ export async function runMessageEmbeddingWorker(
 
     try {
       const embedding = await deadline.run('embed-message', (signal) => embed(
-        { title: 'message', text: messages[0].content, kind: 'message' },
+        { title: 'message', text: redactModelSecrets(messages[0].content), kind: 'message' },
         { signal, timeout_ms: deadline.remainingMs() },
       ));
       const completed = await runDeadlineQuery(deadline, 'complete-message-embedding', () => sql<Array<{ completed: boolean }>>`

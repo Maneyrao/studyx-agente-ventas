@@ -1,4 +1,4 @@
-import { loadWhatsAppPilotScope } from '../domain/whatsapp-pilot-policy';
+import { inspectWhatsAppPilotScope, loadWhatsAppPilotScope } from '../domain/whatsapp-pilot-policy';
 import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppWebhookAccount, WhatsAppWebhookEvent } from './whatsapp-webhook';
@@ -13,6 +13,8 @@ export async function captureWhatsAppWebhookBatch(
   if (events.length === 0) return;
   const db = client ?? (await import('@/lib/db/orchestrator')).sql;
   const pilot = loadWhatsAppPilotScope();
+  // A broken scope is our fault, not the sender's: quarantine under a reason that whatsapp_release_quarantine can undo.
+  const denialReason = inspectWhatsAppPilotScope().status === 'invalid' ? 'CONFIG_INVALID' : 'PILOT_CAPTURE_SCOPE';
   const enabled = process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true' && !!pilot?.allowedEffects.includes('turn');
   const publicChannel = !!pilot && 'mode' in pilot;
   const participant = pilot && 'participantPhoneE164' in pilot ? pilot.participantPhoneE164.slice(1) : null;
@@ -32,7 +34,7 @@ export async function captureWhatsAppWebhookBatch(
              ${publicChannel},
              CASE WHEN eligibility.allowed THEN clock_timestamp() END,
              CASE WHEN event.kind='message' AND NOT eligibility.allowed THEN clock_timestamp() END,
-             CASE WHEN event.kind='message' AND NOT eligibility.allowed THEN 'PILOT_CAPTURE_SCOPE' END
+             CASE WHEN event.kind='message' AND NOT eligibility.allowed THEN ${denialReason}::text END
       FROM workspace
       CROSS JOIN (SELECT count(*) FROM route_guard) AS ownership_fence
       CROSS JOIN jsonb_to_recordset(${jsonbParam(db, events)}) AS event (

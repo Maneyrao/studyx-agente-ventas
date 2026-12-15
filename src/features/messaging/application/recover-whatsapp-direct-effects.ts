@@ -19,7 +19,7 @@ export async function recoverDirectWhatsAppEffects(options: { deadlineAt?: numbe
   // After the receipt had its chance, an unconfirmed send older than 10 minutes stops fencing its contact.
   const [timedOut]=await sql<Array<{delivery_ids:string[]}>>`SELECT studyx_private.whatsapp_timeout_uncertain_sends(${scope.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId}) AS delivery_ids`;
   for(const deliveryId of timedOut?.delivery_ids??[])
-    logger.warn({event:'whatsapp.send.unconfirmed_timeout',delivery_id:deliveryId,reason:'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'});
+    logger.error({event:'whatsapp.send.unconfirmed_timeout',delivery_id:deliveryId,reason:'WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'});
   const route=await new PostgresWhatsAppRouteStore(sql).resolve(scope);
   if(route?.owner!=='meta')return counts;
   const materials=await sql<Array<{decision_id:string}>>`SELECT material.decision_id

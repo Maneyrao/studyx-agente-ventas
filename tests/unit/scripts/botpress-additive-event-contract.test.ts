@@ -570,3 +570,108 @@ describe('Botpress additive event publication contract', () => {
     });
   });
 });
+
+// Redacted contract-only snapshot from the 2026-12-15 live GET; no bot
+// configuration, credentials, identifiers or customer data are retained.
+const postSaleUuid = {
+  type: 'string', format: 'uuid',
+  pattern: '^[0-9a-fA-F]{8}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{4}\\b-[0-9a-fA-F]{12}$',
+};
+type PostSaleEvent = {
+  description: string;
+  schema: { type: string; properties: Record<string, { type: string; format?: string; pattern?: string }>;
+    required: string[]; additionalProperties: boolean };
+  attributes?: Record<string, unknown>;
+};
+const observedPostSale: PostSaleEvent = {
+  description: 'Verified payment/enrollment follow-up, claimed from StudyX backend.',
+  schema: { type:'object',properties:{notification_id:{...postSaleUuid}},required:['notification_id'],additionalProperties:false },
+  attributes: {},
+};
+// Exact output of ADK 2.0.8 prepareCreateBotBody for the reviewed generated
+// definition: dispatch_token is optional, with the same UUID format/pattern.
+const candidatePostSale: PostSaleEvent = {
+  description: observedPostSale.description,
+  schema: { type:'object',properties:{notification_id:{...postSaleUuid},dispatch_token:{...postSaleUuid}},
+    required:['notification_id'],additionalProperties:false },
+};
+const postSaleOnly = (event: PostSaleEvent) => ({studyxPostSale:event});
+
+describe('reviewed optional post-sale dispatch token transition', () => {
+  it('plans only the observed legacy-to-candidate transition and preserves an unrelated event', () => {
+    const remote={...existingEvents,...postSaleOnly(observedPostSale)};
+    const generated={...existingEvents,...postSaleOnly(candidatePostSale)};
+    expect(planBotpressAdditiveEventPatch({remoteEvents:remote,generatedEvents:generated})).toEqual(postSaleOnly(candidatePostSale));
+    expect(buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:postSaleOnly(candidatePostSale)}))
+      .toEqual({id:'bot_123',code:'compiled-code',events:postSaleOnly(candidatePostSale)});
+  });
+
+  it('is idempotent for the exact candidate, including empty top-level Botpress attributes', () => {
+    expect(planBotpressAdditiveEventPatch({remoteEvents:postSaleOnly({...candidatePostSale,attributes:{}}),
+      generatedEvents:postSaleOnly(candidatePostSale)})).toEqual({});
+    expect(buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:{}}))
+      .toEqual({id:'bot_123',code:'compiled-code'});
+  });
+
+  it('emits both exact event patches and preserves the merged publication contracts', () => {
+    const before={events:{...existingEvents,...postSaleOnly(observedPostSale)},states:{keep:{type:'bot'}},actions:{keep:{input:{}}}};
+    const generated={...before.events,...postSaleOnly(candidatePostSale),studyxCommercialFollowup:commercialFollowupEvent};
+    const patch=planBotpressAdditiveEventPatch({remoteEvents:before.events,generatedEvents:generated});
+    expect(patch).toEqual({...postSaleOnly(candidatePostSale),studyxCommercialFollowup:commercialFollowupEvent});
+    expect(buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:patch}))
+      .toEqual({id:'bot_123',code:'compiled-code',events:patch});
+    const after={...before,events:{...before.events,...patch}};
+    expect(inspectBotpressPreservedPublicationContracts({before,after,eventPatch:patch})).toBe(true);
+    expect(inspectBotpressPreservedPublicationContracts({before,after:{...after,events:{...after.events,
+      studyxPostSale:{...candidatePostSale,description:'Unexpected'}}},eventPatch:patch})).toBe(false);
+    expect(planBotpressAdditiveEventPatch({remoteEvents:after.events,generatedEvents:generated})).toEqual({});
+  });
+
+  const commonMutations: Array<[string,(event:PostSaleEvent)=>void]> = [
+    ['notification type',e=>{e.schema.properties.notification_id.type='number';}],
+    ['notification pattern',e=>{e.schema.properties.notification_id.pattern='.*';}],
+    ['notification format',e=>{e.schema.properties.notification_id.format='text';}],
+    ['notification removed',e=>{delete e.schema.properties.notification_id;}],
+    ['description',e=>{e.description='Unreviewed';}],
+    ['attributes',e=>{e.attributes={unreviewed:true};}],
+    ['non-object attributes',e=>{Object.assign(e,{attributes:[]});}],
+    ['required',e=>{e.schema.required=[];}],
+    ['additional properties',e=>{e.schema.additionalProperties=true;}],
+    ['extra property',e=>{e.schema.properties.unreviewed={type:'string'};}],
+    ['nested empty attributes',e=>{Object.assign(e.schema,{attributes:{}});}],
+  ];
+  const tokenMutations: Array<[string,(event:PostSaleEvent)=>void]> = [
+    ['token required',e=>{e.schema.required.push('dispatch_token');}],
+    ['token type',e=>{e.schema.properties.dispatch_token.type='number';}],
+    ['token pattern',e=>{e.schema.properties.dispatch_token.pattern='.*';}],
+    ['token format',e=>{e.schema.properties.dispatch_token.format='text';}],
+    ['token pattern omitted',e=>{delete e.schema.properties.dispatch_token.pattern;}],
+  ];
+  it.each([...commonMutations,...tokenMutations])('rejects candidate drift in planner and builder: %s',(_label,mutate)=>{
+    const candidate=structuredClone(candidatePostSale);mutate(candidate);
+    expect(()=>planBotpressAdditiveEventPatch({remoteEvents:postSaleOnly(observedPostSale),generatedEvents:postSaleOnly(candidate)})).toThrow();
+    expect(()=>buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:postSaleOnly(candidate)})).toThrow();
+    expect(()=>buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:{
+      ...postSaleOnly(candidate),studyxCommercialFollowup:commercialFollowupEvent}})).toThrow();
+  });
+  it.each(commonMutations)('rejects an unreviewed remote origin: %s',(_label,mutate)=>{
+    const remote=structuredClone(observedPostSale);mutate(remote);
+    expect(()=>planBotpressAdditiveEventPatch({remoteEvents:postSaleOnly(remote),generatedEvents:postSaleOnly(candidatePostSale)})).toThrow();
+  });
+  it('does not let the post-sale exception widen the simultaneous follow-up patch',()=>{
+    const changed={...commercialFollowupEvent,schema:{...commercialFollowupEvent.schema,required:[]}};
+    expect(()=>planBotpressAdditiveEventPatch({remoteEvents:postSaleOnly(observedPostSale),generatedEvents:{
+      ...postSaleOnly(candidatePostSale),studyxCommercialFollowup:changed}})).toThrow('CONTRACT_CHANGED:events.studyxCommercialFollowup');
+    expect(()=>buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:{
+      ...postSaleOnly(candidatePostSale),studyxCommercialFollowup:changed}})).toThrow('CONTRACT_CHANGED:events.studyxCommercialFollowup');
+  });
+  it('rejects reverse migration, new post-sale events, unknown events, and unrelated simultaneous changes',()=>{
+    expect(()=>planBotpressAdditiveEventPatch({remoteEvents:postSaleOnly(candidatePostSale),generatedEvents:postSaleOnly(observedPostSale)})).toThrow();
+    expect(()=>buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:postSaleOnly(observedPostSale)})).toThrow();
+    expect(()=>planBotpressAdditiveEventPatch({remoteEvents:{},generatedEvents:postSaleOnly(candidatePostSale)})).toThrow();
+    expect(()=>buildBotpressAdditiveEventUpdate({botId:'bot_123',code:'compiled-code',eventPatch:{
+      ...postSaleOnly(candidatePostSale),studyxCommercialFollowup:commercialFollowupEvent,unexpected:commercialFollowupEvent}})).toThrow();
+    expect(()=>planBotpressAdditiveEventPatch({remoteEvents:{...existingEvents,...postSaleOnly(observedPostSale)},generatedEvents:{
+      ...existingEvents,...postSaleOnly(candidatePostSale),workflowSchedule:{description:'Changed',schema:{}}}})).toThrow();
+  });
+});

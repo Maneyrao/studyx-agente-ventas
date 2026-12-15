@@ -1,3 +1,4 @@
+import { loadOpenSupportHoldV1, lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { readPendingDirectAcceptanceProof } from './pending-direct-bonus-acceptance';
 import { lockPaymentSaleV1, readNegotiationPaymentStateV1, retirePaymentForNegotiationV1 } from '@/features/payments/application/negotiation-payment-state';
 import { readCourseBonusLadderV1 } from './read-course-bonus-ladder';
@@ -11,7 +12,7 @@ import { loadCourseBonusFlowConfig } from './course-bonus-flow-config';
 import { authorizedBonusCodesV1, courseCodesNamedInBatchV1, isBonusCheckoutStateV1 } from '@/shared/conversation/deterministic-sales-rules';
 import { TERMINAL_CALL_STATUSES } from '@/features/calls/domain/call-state';
 
-export type DirectCourseBonusRejectionV1 = 'bonus_disabled' | 'no_price_objection' | 'invalid_offering'
+export type DirectCourseBonusRejectionV1 = 'support_hold_open' | 'bonus_disabled' | 'no_price_objection' | 'invalid_offering'
   | 'same_as_paid_course' | 'duplicate_bonus' | 'bonus_limit_reached' | 'multiple_bonus_in_turn'
   | 'bonus_without_reply' | 'sale_already_closed' | 'stale_offer_version' | 'ladder_step_pending';
 interface Identity {
@@ -256,6 +257,8 @@ export async function offerDirectCourseBonusV1(db: DbClient, input: OfferDirectC
   const limit=await authorizedLimit(input, db);
   if (!limit) return {ok:false,reason:'bonus_disabled'};
   return execute(db, async tx => {
+    await lockSupportContactV1(tx, input.contact_id);
+    if (await loadOpenSupportHoldV1(tx, input.contact_id)) reject('support_hold_open');
     if (await authorizedLimit(input, tx) !== limit) reject('bonus_disabled');
     if (input.bonus_offering_codes.length!==1) reject('multiple_bonus_in_turn');
     if (!input.outbound.content.trim()) reject('bonus_without_reply');
@@ -443,6 +446,8 @@ export async function offerDirectCourseBonusV1(db: DbClient, input: OfferDirectC
 export async function acceptDirectCourseBonusV1(db: DbClient, input: AcceptDirectCourseBonusInputV1): Promise<AcceptDirectCourseBonusResultV1> {
   if (!await mayAcceptExistingPackage(input, db)) return {ok:false,reason:'bonus_disabled'};
   return execute(db,async tx=>{
+    await lockSupportContactV1(tx, input.contact_id);
+    if (await loadOpenSupportHoldV1(tx, input.contact_id)) reject('support_hold_open');
     if (!await mayAcceptExistingPackage(input, tx)) reject('bonus_disabled');
     if (!input.promotion_code || !input.promotion_cycle_id || !Number.isInteger(input.expected_offer_version) || input.expected_offer_version<1) reject('stale_offer_version');
     const context=await lockIdentity(tx,input);
@@ -482,6 +487,8 @@ export async function acceptDirectCourseBonusByVoiceV1(db: DbClient, input: Acce
   readonly call_id: string;
 }): Promise<AcceptDirectCourseBonusResultV1> {
   return execute(db,async tx=>{
+    await lockSupportContactV1(tx, input.contact_id);
+    if (await loadOpenSupportHoldV1(tx, input.contact_id)) reject('support_hold_open');
     if (!input.promotion_code || !input.promotion_cycle_id || !Number.isInteger(input.expected_offer_version)
       || input.expected_offer_version<1) reject('stale_offer_version');
     const context=await lockIdentity(tx,input);

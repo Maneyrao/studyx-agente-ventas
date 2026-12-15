@@ -194,7 +194,7 @@ function fallbackOpening(responseGoal: TurnPlanV1['response_goal']): string | nu
       return 'Gracias por avisar. Queda registrado para que una persona lo revise.';
     case 'confirm_current_state': return 'Te confirmo en qué punto quedamos.';
     case 'request_contact_details': return 'Para dejarlo listo necesito unos datos tuyos.';
-    case 'confirm_call_availability': return '¿Podés atender si te llamamos ahora?';
+    case 'confirm_call_availability': return '¿Puedes atender si te llamamos ahora?';
     default: return null;
   }
 }
@@ -278,7 +278,7 @@ function choiceQuestion(plan: TurnPlanV1, narrative: readonly string[]): string 
   if (narrative.some((part) => part.includes('?'))) return null;
   switch (plan.response_goal) {
     case 'guide_area_choice': return '¿Cuál de estas áreas te interesa más?';
-    case 'guide_course_choice': return '¿Cuál de estas opciones querés conocer mejor?';
+    case 'guide_course_choice': return '¿Cuál de estas opciones quieres conocer mejor?';
     case 'present_payment_options': return '¿Cuál de estas opciones te resulta más conveniente?';
     default: return null;
   }
@@ -446,8 +446,8 @@ export function assembleCanonicalConversationResponseV1(input: {
     .filter((part): part is string => part !== null && part.trim().length > 0)
     .join(' ');
 
-  const defaultCallQuestion = '¿Preferís que sigamos por chat o querés solicitar una llamada?';
-  const callStatement = 'Si querés, también podés solicitar una llamada o seguir por chat.';
+  const defaultCallQuestion = '¿Prefieres que sigamos por chat o quieres solicitar una llamada?';
+  const callStatement = 'Si quieres, también puedes solicitar una llamada o seguir por chat.';
   const proposedCallOffer = effectiveComposition.call_offer ?? defaultCallQuestion;
   const callOffer = input.plan.should_offer_call
     ? input.plan.response_goal === 'present_payment_options'

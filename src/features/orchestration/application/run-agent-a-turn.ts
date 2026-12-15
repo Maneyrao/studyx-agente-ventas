@@ -293,7 +293,7 @@ function rejectionConcernsPaymentLinkV1(
   proposals: ReadonlyArray<AgentATurnProposalV1>,
 ): boolean {
   if (rejection === null) return false
-  const linkProposal = proposals.some((proposal) => proposal.proposed_action.type === 'send_payment_link'
+  const linkProposal = proposals.some((proposal) => (proposal.proposed_action.type === 'send_payment_link' || proposal.proposed_action.type === 'send_zelle_instructions')
     || proposal.move.move === 'request_payment_link'
     || proposal.move.secondary_moves.includes('request_payment_link'))
   return rejection.rejections.some((reason) => reason.subject === 'send_payment_link'
@@ -316,7 +316,7 @@ function backendCommitTurnRejectionV1(input: {
   const requirements = input.context.capabilities.required_contact_fields
   const callRequest = input.proposal.proposed_action.type === 'request_call_now'
     || input.proposal.move.move === 'request_call'
-  const paymentRequest = input.proposal.proposed_action.type === 'send_payment_link'
+  const paymentRequest = (input.proposal.proposed_action.type === 'send_payment_link' || input.proposal.proposed_action.type === 'send_zelle_instructions')
     || input.proposal.proposed_action.type === 'send_test_payment_link'
     || input.proposal.move.move === 'request_payment_link'
   const relevantMissing = callRequest
@@ -389,6 +389,12 @@ function backendCommitTurnRejectionV1(input: {
     push('ACTION_NOT_AUTHORIZED', 'phone_confirmation_pending')
   } else if (reason === 'CALL_PHONE_INVALID') {
     push('MISSING_INTAKE', 'telefono')
+  } else if (reason.startsWith('ZELLE_')) {
+    push('ACTION_NOT_AUTHORIZED', 'send_zelle_instructions')
+    push('ACTION_NOT_AUTHORIZED', reason.toLowerCase())
+  } else if (reason === 'PAYMENT_CONTACT_REQUIRED') {
+    // Link without a customer-written email (owner 2026-12-15): ask for it in this chat.
+    push('MISSING_INTAKE', missingSubject)
   } else if (reason.startsWith('CALL_') || reason === 'ACTIVE_CALL_IN_PROGRESS') {
     push('ACTION_NOT_AUTHORIZED', 'request_call_now')
   }
@@ -407,6 +413,10 @@ function backendCommitTurnRejectionV1(input: {
   const promotionAcceptancePending = input.context.capabilities.course_bonus?.may_accept_offer === true
   if (input.context.capabilities.may_send_payment_link && !promotionAcceptancePending) {
     actions.push('send_payment_link')
+  }
+  if (input.context.capabilities.may_send_zelle_instructions && !reason.startsWith('ZELLE_')) actions.push('send_zelle_instructions')
+  if (reason.startsWith('ZELLE_')) {
+    const stripe = actions.indexOf('send_payment_link'); if (stripe >= 0) actions.splice(stripe, 1)
   }
   if ((input.context.catalog.test_payment_options?.length ?? 0) > 0) actions.push('send_test_payment_link')
   if (sendableProgramCodesV1(input.context).length > 0) actions.push('send_course_program')
@@ -506,6 +516,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     const generateGroqDecision: typeof generateGroqUnobserved = args => journal.generate(
       observe => generateGroqUnobserved({ ...args, observe }), { route: 'legacy_groq' },
     )
+    let supportIssueEvidence: AgentATurnProposalV1['support_issue'] = null
     const commitDecision = { execute: async (args: Parameters<typeof commitDecisionUnobserved.execute>[0]) => {
       // Every plannerless proposal crosses this same final boundary, including
       // backend repairs, final continuations and recovered conversation floors.
@@ -514,6 +525,13 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         model: { provider: GeneratedAgentATurnProposalV1['provider'] | 'botpress'; model: string }; [key: string]: unknown };
         [key: string]: unknown }
       let candidate = request.input.agent_turn_v2
+      // Rewrites repair the reply/effect, not the customer's quoted problem. Carry the
+      // original declaration through this turn; the backend revalidates it each time.
+      if (candidate?.proposal.support_issue && supportIssueEvidence == null) supportIssueEvidence = candidate.proposal.support_issue
+      if (candidate && supportIssueEvidence && !candidate.proposal.support_issue) {
+        candidate = { ...candidate, proposal: { ...candidate.proposal, support_issue: supportIssueEvidence } }
+        args = { ...request, input: { ...request.input, agent_turn_v2: candidate } }
+      }
       if (plannerlessV2Enabled && agentABrainContext && candidate && request.input.model.provider !== 'botpress') {
         const receiptForbidsBonus = latestRejection != null
           && !latestRejection.authorized_alternatives.actions.includes('offer_course_bonus')
@@ -674,6 +692,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
       || owned.features?.agent_a_repair_enabled === true
     const conversationalBaseEligible = configuration.automationEnabled
       && owned.policy.may_respond
+      && commercialRoute.origin !== 'inbound_auto_reply'
       && (owned.policy.allowed_response_types.includes('commercial_reply')
         || (brainAuthoritative && owned.policy.allowed_response_types.includes('social_reply')))
     const legacyPipelineEligible = isLegacyConversationPipelineEligibleV1({
@@ -725,7 +744,8 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         updates: proposal.profile_updates ?? [],
         confirmedPhone: proposal.confirmed_phone,
       })
-      if (updates.length > 0 || confirmedPhone) {
+      if (updates.length > 0 || confirmedPhone
+        || owned.call_intake_readiness?.payment_requirements?.some(item => item.reason === 'reconfirmation_required')) {
         const expectedVersion = owned.contact_profile.version
         const phase = profileCapturePhase++
         const receipt = ContactProfileReceiptSchema.parse(await step(
@@ -740,12 +760,15 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         const currentValues = currentProfile?.values ?? receipt.values
         const currentVersion = currentProfile?.version ?? receipt.version
         owned.contact_intake = currentValues
+        const paymentRequirements = currentProfile?.call_intake_readiness?.payment_requirements
         owned.contact_intake_missing = (['nombre', 'apellido', 'correo', 'telefono'] as const)
-          .filter(field => currentValues[field] === null)
+          .filter(field => currentValues[field] === null
+            || (paymentRequirements ?? []).some(item => item.field === field))
         owned.call_intake_readiness = currentProfile?.call_intake_readiness
           ? {
               status: currentProfile.call_intake_readiness.status,
               requirements: currentProfile.call_intake_readiness.requirements,
+              ...(paymentRequirements ? { payment_requirements: paymentRequirements } : {}),
             }
           : { status: 'unknown', requirements: [] }
         owned.contact.name = currentValues.nombre
@@ -1442,7 +1465,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             // Owner D2 (2026-11-18): when the turn was a payment-link request that still lacks level
             // or plan, the question with the canonical options replaces the generic clarification.
             const linkIntent = precommitModelAuthoredCandidates.some(({ proposal }) => (
-              proposal.proposed_action.type === 'send_payment_link'
+              (proposal.proposed_action.type === 'send_payment_link' || proposal.proposed_action.type === 'send_zelle_instructions')
               || proposal.move.move === 'request_payment_link'
               || proposal.move.secondary_moves.includes('request_payment_link')))
             pipelineFailureDecision = (linkIntent ? paymentRequirementsQuestionDecision(owned) : null)

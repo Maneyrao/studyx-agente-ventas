@@ -1,3 +1,6 @@
+import type { SupportIssueKindV1 } from '@/shared/conversation/support-hold'
+import { isZelleEnabled } from '@/features/payments/domain/zelle';
+
 import type { ChatFollowupCapability } from '@/shared/conversation/chat-followup';
 import { resolveCatalogFromSnapshot, latestAgentTurnMessages, deriveCourseSelection, activeSessionRecentTurns,
   currentFactualCourseReferencesV1, deriveCourseFamilyOfferingsV1 } from '../domain/course-focus';
@@ -11,7 +14,6 @@ import type { SalesContextState } from '@/features/sales/domain/sales-context';
 import type { ConversationStateV1 } from '@/features/conversation/domain/conversation-pipeline';
 import {
   effectiveConversationStateV1,
-  missingContactIntakeFieldsV1,
   type ContactIntakeFieldV1,
   type ContactIntakeV1,
 } from '@/features/conversation/domain/conversation-planner';
@@ -60,6 +62,7 @@ import type { SaleContinuityV1 } from '@/features/payments/application/resolve-s
 import type { PaymentVerificationV1 } from '@/features/payments/application/read-payment-verification';
 import type { OpenPurchaseV1 } from '@/features/payments/application/read-open-purchases';
 import {
+  paymentMissingFieldsV1,
   unknownCallIntakeReadinessV1,
   type CallIntakeReadinessV1,
 } from '@/features/calls/domain/call-intake-readiness';
@@ -126,6 +129,8 @@ export interface ClaimBatchDependencies {
   /** Inyectable para test; por defecto lee `contacts` con el cliente compartido. */
   readonly contactProfileContext?: (input: { contactId: string; conversationId: string; batchId: string }) => Promise<ContactProfileContextV1 | null>;
   readonly contactIntake?: (contactId: string) => Promise<ContactIntakeV1>;
+  /** The contact's open support hold (student with an unresolved problem), or null. */
+  readonly supportHold?: (contactId: string) => Promise<{ readonly kind: SupportIssueKindV1; readonly opened_at: string } | null>;
   /** Canonical call gate. Unknown never means ready. */
   readonly callIntakeReadiness?: (
     contactId: string,
@@ -239,12 +244,15 @@ export interface ClaimedTurn {
   readonly turn_id: string;
   readonly policy: TurnPolicy;
   /** Qué falta del intake de cuatro campos. */
+  readonly zelle_payment_enabled?: boolean;
   readonly contact_intake_missing: readonly ContactIntakeFieldV1[];
   /** Valores canónicos necesarios para que el agente confirme los datos sin
    * reconstruirlos desde texto viejo ni volver a pedirlos. */
   readonly contact_intake: ContactIntakeV1;
-  readonly call_intake_readiness: Pick<CallIntakeReadinessV1, 'status' | 'requirements'>;
+  readonly call_intake_readiness: Pick<CallIntakeReadinessV1, 'status' | 'requirements' | 'payment_requirements'>;
   readonly contact_profile?: ContactProfileContextV1 | null;
+  /** Open support problem of a student. While present no sale, link, promotion or call is authorized. */
+  readonly support_hold?: { readonly status: 'open'; readonly kind: SupportIssueKindV1; readonly opened_at: string } | null;
   readonly payment_verification: PaymentVerificationV1 | null;
   /** Additive and informational (no URL): never selects a course or plan nor authorizes anything. */
   readonly open_purchases?: readonly OpenPurchaseV1[];
@@ -1226,6 +1234,8 @@ export async function claimBatch(
   }) ?? Promise.resolve(null);
   const courseProgramsTask = deps.courseProgramsCapability?.({ conversation_id: claim.conversation_id! })
     .catch(() => null) ?? Promise.resolve(null);
+  // A failed lookup must not break the claim: the backend gates re-check the hold on every effect.
+  const supportHold = await deps.supportHold?.(facts.contact.id).catch(() => null) ?? null;
   const [callIntakeReadiness, paymentVerification, contactProfile, courseBonusCapability, negotiationFacts, salesProfile, courseProgramsCapability, priorAlreadySaid, openPurchases] = await Promise.all([
     readCallIntakeReadiness(facts.contact.id, claim.conversation_id!),
     readPaymentVerification(facts.contact.id, {
@@ -1254,7 +1264,7 @@ export async function claimBatch(
     boundedOpenPurchases(deps.openPurchases?.({ contactId: facts.contact.id, conversationId: claim.conversation_id! }), input.trace_id, log),
   ]);
   const contactIntake = callIntakeReadiness.intake;
-  const contactIntakeMissing = missingContactIntakeFieldsV1(contactIntake);
+  const contactIntakeMissing = paymentMissingFieldsV1(contactIntake, callIntakeReadiness.payment_requirements);
   const resumesCustomerRequestedCall =
     currentSalesSignal.type === 'call_acceptance'
     && conversationStateV1?.call_preference === 'call'
@@ -1305,13 +1315,17 @@ export async function claimBatch(
     },
     turn_id: facts.representative_turn_id,
     policy,
+    zelle_payment_enabled: !supportHold && isZelleEnabled(),
     contact_intake_missing: contactIntakeMissing,
     contact_intake: contactIntake,
     call_intake_readiness: {
       status: callIntakeReadiness.status,
       requirements: callIntakeReadiness.requirements,
+      ...(callIntakeReadiness.payment_requirements
+        ? { payment_requirements: callIntakeReadiness.payment_requirements } : {}),
     },
     ...(contactProfile ? { contact_profile: contactProfile } : {}),
+    ...(supportHold ? { support_hold: { status: 'open' as const, kind: supportHold.kind, opened_at: supportHold.opened_at } } : {}),
     payment_verification: paymentVerification,
     ...(openPurchases.length > 0 ? { open_purchases: openPurchases } : {}),
     course_bonus_capability: courseBonusCapability,

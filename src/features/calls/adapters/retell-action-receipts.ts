@@ -90,9 +90,9 @@ export async function hasRetellStripePayment(
       WHERE cs.id = ${callId}::uuid AND cs.provider = 'retell'
         AND (${scope?.workspaceId ?? null}::uuid IS NULL OR cs.workspace_id = ${scope?.workspaceId ?? null}::uuid)
         AND (${scope?.contactId ?? null}::uuid IS NULL OR cs.contact_id = ${scope?.contactId ?? null}::uuid)
-        AND p.provider = 'stripe' AND p.status = 'paid'
+        AND p.provider IN ('stripe','zelle') AND p.status = 'paid'
         AND EXISTS (
-          SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.provider = 'stripe'
+          SELECT 1 FROM payment_events e WHERE e.payment_id = p.id AND e.provider IN ('stripe','zelle')
             AND e.event_type IN ('checkout_completed_paid', 'async_payment_succeeded')
         )
         AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions retired WHERE retired.payment_id = p.id)

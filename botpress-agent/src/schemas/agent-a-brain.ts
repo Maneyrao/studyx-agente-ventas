@@ -1,5 +1,6 @@
 import { CHAT_FOLLOWUP_TOPIC_MAX } from '../../../src/shared/conversation/chat-followup';
 import { COURSE_MENTION_ROLES_V1 } from '../../../src/shared/conversation/course-mentions';
+import { SUPPORT_ISSUE_KINDS_V1 } from '../../../src/shared/conversation/support-hold';
 import { z } from '@bpinternal/zui';
 import { ConversationMoveV1Schema } from './conversation-pipeline';
 import { TurnRejectionV1Schema } from './turn-rejection';
@@ -90,6 +91,19 @@ export const ContactProfileContextV1Schema = z.object({
     value: z.string().min(1).max(320),
     code: z.string().min(1).max(64),
   }).strict()).max(8).optional(),
+}).strict();
+
+/** A student's open support problem (owner rule 2026-12-15). Evidence is validated by the backend against the current batch. */
+export const SupportIssueV1Schema = z.object({
+  status: z.enum(['open', 'resolved']),
+  kind: z.enum(SUPPORT_ISSUE_KINDS_V1).optional(),
+  source_message_id: z.string().uuid(),
+  source_quote: z.string().min(1).max(4_096),
+}).strict();
+export const SupportHoldContextV1Schema = z.object({
+  status: z.literal('open'),
+  kind: z.enum(SUPPORT_ISSUE_KINDS_V1),
+  opened_at: z.string(),
 }).strict();
 
 const PaymentPlanSchema = z.enum(['monthly_12', 'monthly_6', 'one_time']);
@@ -230,6 +244,8 @@ export const AgentAContextV1Schema = z.object({
       updated_at: z.string().nullable(),
     }).strict().nullable().optional(),
     contact_profile: ContactProfileContextV1Schema.optional(),
+    /** Present only while the student's support problem is open: no sales, promotions, links or calls. */
+    support_hold: SupportHoldContextV1Schema.nullable().optional(),
     contact_intake: z.object({
       nombre: z.string().trim().min(1).max(160).nullable(),
       apellido: z.string().trim().min(1).max(160).nullable(),
@@ -419,6 +435,7 @@ export const AgentAContextV1Schema = z.object({
     may_request_call_now: z.boolean(),
     may_present_payment_options: z.boolean(),
     may_send_payment_link: z.boolean(),
+    may_send_zelle_instructions: z.boolean().optional(),
     authorized_payment_plan: PaymentPlanSchema.nullable(),
     chat_followup: ChatFollowupCapabilitySchema.optional(),
     course_programs: z.object({
@@ -484,6 +501,11 @@ export const AgentAContextV1Schema = z.object({
       field: ProfileFieldSchema,
       reason: z.enum(['missing', 'written_whatsapp_confirmation_required']),
     }).strict()).optional(),
+    /** Payment-link contact requirements (A4): the email must be WRITTEN by the customer in this WhatsApp chat. */
+    payment_contact_requirements: z.array(z.object({
+      field: z.enum(['nombre', 'apellido', 'correo', 'telefono']),
+      reason: z.enum(['missing', 'written_whatsapp_email_required', 'reconfirmation_required']),
+    }).strict()).optional(),
     call_execution: z.object({
       next_step: z.enum(['none', 'collect_contact_details', 'confirm_availability', 'interpret_availability', 'interpret_immediate', 'dispatch_authorized']),
       request_call_now_authorized: z.boolean(),
@@ -543,6 +565,12 @@ export const AgentAProposedActionSchema = z.discriminatedUnion('type', [
     offering_code: IdentifierSchema,
   }).strict(),
   z.object({
+    type: z.literal('send_zelle_instructions'),
+    offering_code: IdentifierSchema, payment_plan: z.literal('one_time'),
+    promotion_code: IdentifierSchema.optional(),
+    channel_selection: z.object({ source_message_id: z.string().uuid(), source_quote: z.string().trim().min(1).max(2048) }).strict(),
+  }).strict(),
+  z.object({
     type: z.literal('send_payment_link'),
     offering_code: IdentifierSchema,
     payment_plan: PaymentPlanSchema,
@@ -599,6 +627,7 @@ export const AgentATurnProposalV1Schema = z.object({
   confirmed_phone: z.string().regex(/^\+[1-9]\d{7,14}$/u).nullable().optional(),
   profile_updates: z.array(ContactProfileUpdateV1Schema).max(CONTACT_PROFILE_MAX_UPDATES_V1).optional(),
   profile_requests: z.array(ContactProfileRequestV1Schema).max(CONTACT_PROFILE_MAX_REQUESTS_V1).optional(),
+  support_issue: SupportIssueV1Schema.nullable().optional(),
   used_fact_ids: z.array(IdentifierSchema).max(60),
   used_memory_ids: z.array(IdentifierSchema).max(5),
   // Asesor. No persiste y no autoriza nada (§ 09): el backend conserva

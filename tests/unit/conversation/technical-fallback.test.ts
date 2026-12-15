@@ -16,7 +16,7 @@ describe('N3 y la derivación', () => {
   it('usa el texto técnico aprobado, palabra por palabra', () => {
     expect(TECHNICAL_FALLBACK_TEXT_V1).toBe(
       'Recibí tu mensaje, pero tuve una demora para procesarlo. '
-      + 'Probá nuevamente en unos segundos.',
+      + 'Prueba nuevamente en unos segundos.',
     );
   });
 

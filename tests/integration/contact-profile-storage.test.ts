@@ -1,7 +1,9 @@
+import { withDeliveredReconfirmationV1 } from '../helpers/contact-profile-reconfirmation';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { openIndependentLocalTestDatabases, openLocalTestDatabase } from '../helpers/db';
-import { applyContactProfileUpdatesV1, loadContactProfileV1, type ContactProfileApplyInputV1 } from '@/lib/repositories/contact-profile.repository';
+import { applyContactProfileUpdatesV1, isContactProfileSourceStaleV1, loadContactProfileV1, type ContactProfileApplyInputV1 } from '@/lib/repositories/contact-profile.repository';
+import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
 import { loadContactIntakeV1 } from '@/lib/repositories/contact-intake.repository';
 import { processInboundMessage, type InboundEnvelope } from '@/lib/services/ingestion.service';
 import { sql } from '@/lib/db/orchestrator';
@@ -19,7 +21,7 @@ function envelope(text = 'Hola', owned = true): InboundEnvelope {
   return { schema_version: 1, source: 'botpress', channel: 'whatsapp',
     integration_id: 'vitest-profile-storage', sandbox_provider: 'telegram_sandbox',
     ...(owned ? { identity_owner: 'agent_a_v1' as const } : {}),
-    external_message_id: id, external_conversation_id: `profile-${id}`, external_user_id: id,
+    external_message_id: id, provider_message_id: id, external_conversation_id: `profile-${id}`, external_user_id: id,
     phone_e164: `+999${id.replace(/\D/gu, '').slice(0, 10).padEnd(10, '1')}`, trace_id: randomUUID(),
     message: { type: 'text', text, occurred_at: new Date().toISOString(), reply_to_external_message_id: null } };
 }
@@ -40,6 +42,18 @@ const update = (field: ContactProfileUpdateV1['field'], value: string | null, me
   ({ field, value, operation, source_message_id: message, source_quote: quote });
 
 async function apply(request: ContactProfileApplyInputV1) {
+  // These pre-existing storage cases test successful corrections, with A5 proof.
+  if (request.updates.some(update => update.operation === 'correct')) {
+    const [turn] = await db!`SELECT contact_id FROM messages WHERE id = ${request.turn_id}::uuid`;
+    const profile = await loadContactProfileV1(turn.contact_id, db!);
+    let eligible = request.expected_version === profile!.version;
+    for (const update of request.updates) {
+      const [source] = await db!`SELECT id, conversation_id, conversation_seq FROM messages WHERE id = ${update.source_message_id}::uuid`;
+      eligible &&= !await isContactProfileSourceStaleV1(db!, { contactId: turn.contact_id,
+        current: profile!.fields[update.field], source: source as { id: string; conversation_id: string; conversation_seq: number } });
+    }
+    if (eligible) request = await withDeliveredReconfirmationV1(db!, request);
+  }
   return withSerializableTransactionOn(db!, tx => applyContactProfileUpdatesV1(tx, request));
 }
 
@@ -56,6 +70,41 @@ async function followUp(f: Awaited<ReturnType<typeof fixture>>, text: string, ex
 }
 
 run('canonical Agent A contact profile persistence', () => {
+  it.each([
+    ['nombre', 'Ana', 'María'], ['apellido', 'Paz', 'River'],
+    ['correo', 'old@example.test', 'new@example.test'],
+    ['telefono', '+5491155551234', '+5491144449999'],
+  ] as const)('requires a later delivered reconfirmation for %s and expires an unanswered replacement', async (field, oldValue, newValue) => {
+    const f = await fixture(`${oldValue} ${newValue}`);
+    await apply({ ...f.request, updates: [update(field, oldValue, f.opened.turn_id, oldValue)] });
+    const correction = { ...f.request, expected_version: 1,
+      updates: [update(field, newValue, f.opened.turn_id, newValue, 'correct')] };
+    const refused = await withSerializableTransactionOn(db!, tx => applyContactProfileUpdatesV1(tx, correction));
+    expect(refused.rejections).toEqual([{ field, code: 'RECONFIRMATION_REQUIRED' }]);
+    expect(refused.values[field]).toBe(oldValue);
+    expect(await loadPaymentContactRequirementsV1(f.opened.contact.id, db!))
+      .toContainEqual({ field, reason: 'reconfirmation_required' });
+    const answer = await followUp(f, 'Prefiero seguir consultando el programa', 1);
+    await withSerializableTransactionOn(db!, tx => applyContactProfileUpdatesV1(tx, answer.request));
+    expect((await loadContactProfileV1(f.opened.contact.id, db!))?.pending_corrections).toBeUndefined();
+    expect(await loadPaymentContactRequirementsV1(f.opened.contact.id, db!))
+      .not.toContainEqual({ field, reason: 'reconfirmation_required' });
+    const confirmed = await apply(correction);
+    expect(confirmed.rejections).toEqual([]);
+    expect(confirmed.accepted_fields).toEqual([field]);
+    expect(confirmed.values[field]).toBe(newValue);
+  });
+
+  it('requires a real provider id for payment email proof and rejects synthetic message metadata', async () => {
+    const f = await fixture('Ana Paz ana@example.test');
+    await apply({ ...f.request, updates: [update('nombre', 'Ana', f.opened.turn_id, 'Ana'),
+      update('apellido', 'Paz', f.opened.turn_id, 'Paz'), update('correo', 'ana@example.test', f.opened.turn_id, 'ana@example.test')] });
+    expect(await loadPaymentContactRequirementsV1(f.opened.contact.id, db!)).toEqual([]);
+    await db!`UPDATE messages SET metadata = metadata - 'provider_message_id' WHERE id = ${f.opened.turn_id}::uuid`;
+    expect(await loadPaymentContactRequirementsV1(f.opened.contact.id, db!))
+      .toEqual([{ field: 'correo', reason: 'written_whatsapp_email_required' }]);
+  });
+
   it('persists a surname alone, then keeps a compound first name independent', async () => {
     const f = await fixture('de la Croix\nAna María');
     const surname = await apply({ ...f.request,

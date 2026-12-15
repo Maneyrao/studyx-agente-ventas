@@ -1,5 +1,6 @@
 import { lockPaymentSaleV1, paymentSaleScopeV1 } from './negotiation-payment-state';
 import type postgres from 'postgres';
+import type { DbClient } from '@/lib/db/types';
 import { jsonbParam } from '@/lib/db/json';
 import { reducePaymentState, type PaymentStateEvent, type PaymentStatus } from '../domain/payment-state';
 
@@ -44,7 +45,14 @@ export async function recordPaymentEvent(
   db: postgres.Sql,
   input: RecordPaymentEventInput
 ): Promise<RecordPaymentEventResult> {
-  return db.begin(async (tx) => {
+  return db.begin(tx => recordPaymentEventInTransaction(tx as unknown as DbClient, input));
+}
+
+/** Uses the caller's transaction so manual authorization and ledger effects commit together. */
+export async function recordPaymentEventInTransaction(
+  tx: DbClient,
+  input: RecordPaymentEventInput,
+): Promise<RecordPaymentEventResult> {
     const scope = await paymentSaleScopeV1(tx as unknown as postgres.Sql,input.payment_id);
     if (scope) await lockPaymentSaleV1(tx as unknown as postgres.Sql,scope);
     const payments = await tx<Array<{ id: string; status: PaymentStatus }>>`
@@ -69,7 +77,7 @@ export async function recordPaymentEvent(
       ON CONFLICT (provider, provider_event_id) DO NOTHING
       RETURNING id
     `;
-    const trustedPaidEvent=input.provider==='stripe'
+    const trustedPaidEvent=(input.provider==='stripe' || input.provider==='zelle')
       && (input.event.type==='checkout_completed_paid' || input.event.type==='async_payment_succeeded');
     if(supersessions[0] && trustedPaidEvent) {
       // Look up exact durable evidence on replay too; a reused provider ID for
@@ -120,5 +128,4 @@ export async function recordPaymentEvent(
     }
 
     return { outcome: 'applied' as const, status: transition.next,...reconciliation };
-  });
 }

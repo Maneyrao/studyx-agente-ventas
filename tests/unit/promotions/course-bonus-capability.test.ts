@@ -192,7 +192,8 @@ describe('course bonus capability', () => {
     process.env.CENTRAL_CARGA_BONUS_ENABLED = 'false';
     process.env.CENTRAL_CARGA_BONUS_CANARY_CONTACT_IDS = canary;
     let queryCount = 0;
-    const db = (async () => {
+    const db = (async (strings: TemplateStringsArray) => {
+      if (strings.join('?').includes('contact_support_holds')) return [];
       queryCount += 1;
       if (queryCount === 1) return [{ interest_offering_code: 'ingles_1', price_objection_count: 1 }];
       return [{
@@ -240,6 +241,7 @@ describe('course bonus capability', () => {
     let queryCount = 0;
     let capabilitySql = '';
     const db = (async (strings: TemplateStringsArray) => {
+      if (strings.join('?').includes('contact_support_holds')) return [];
       queryCount += 1;
       if (queryCount === 1) return [{ interest_offering_code: 'excel_integral', price_objection_count: 0 }];
       capabilitySql = strings.join('?');

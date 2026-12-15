@@ -1,3 +1,8 @@
+import { seedWrittenPaymentIdentityV1 } from '../helpers/payment-contact-evidence';
+import { withDeliveredReconfirmationV1 } from '../helpers/contact-profile-reconfirmation';
+import { applyContactProfileUpdatesV1, loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
+import { withSerializableTransactionOn } from '@/lib/db/transaction';
+import { processInboundMessage } from '@/lib/services/ingestion.service';
 import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
@@ -34,6 +39,8 @@ async function fixture(gifts = 0) {
   const [c] = await db!`INSERT INTO contacts(phone,email,name,channel_origin,status) VALUES
     (${'+' + String(Math.floor(100000000000 + Math.random() * 800000000000))},'prueba@example.com','Alumno Prueba','whatsapp','prospecto') RETURNING id`;
   await db!`INSERT INTO workspace_contacts(workspace_id,contact_id,source_channel) VALUES (${w.id},${c.id},'whatsapp')`;
+  vi.stubEnv('BUSINESS_WORKSPACE_SLUG',slug);
+  await seedWrittenPaymentIdentityV1(c.id as string,db!);
   const [v] = await db!`INSERT INTO conversations(contact_id,channel) VALUES (${c.id},'whatsapp') RETURNING id`;
   const courses = await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
     SELECT ${w.id},(ARRAY['introduccion_ecommerce','fotografia_celulares_tiendas_online','publicidad_redes_sociales','instagram_emprendedores','ingles_1'])[n+1],
@@ -569,10 +576,44 @@ run('negociación con venta continuada en una conversación enlazada', () => {
   it.each(['PLAN_CHANGED', 'CONTACT_DATA_CHANGED', 'REUSE'] as const)('j. %s sobre el enlace del origen', async kind => {
     const f = await linkedFixture(1);
     await materializeSaleContinuityV1(db!, f.input);
-    if (kind === 'CONTACT_DATA_CHANGED') await db!`UPDATE contacts SET email='corregido@example.com' WHERE id=${f.identity.contact_id}::uuid`;
+    let sourceTurnId: string;
+    const [originalIdentity] = await db!`SELECT registration_name,registration_email FROM payments WHERE id=${f.payment.payment_id}::uuid`;
+    if (kind === 'CONTACT_DATA_CHANGED') {
+      // The corrected identity must pass the real WhatsApp ingress/profile
+      // boundary in the linked canonical chat before a later checkout request.
+      const [transport] = await db!`SELECT contact.phone,thread.integration_id,thread.external_conversation_id,
+        thread.metadata->>'bot_phone_number_id' AS bot_phone_number_id
+        FROM conversations conversation JOIN contacts contact ON contact.id=conversation.contact_id
+        JOIN channel_threads thread ON thread.id=conversation.channel_thread_id WHERE conversation.id=${f.canon.conversation_id}::uuid`;
+      const correctedEmail = 'corregido@example.test';
+      const next = (text: string) => processInboundMessage({schema_version:1,source:'botpress',channel:'whatsapp',
+        integration_id:transport.integration_id,external_conversation_id:transport.external_conversation_id,
+        external_user_id:`linked-contact-${f.identity.contact_id}`,phone_e164:transport.phone,
+        external_message_id:randomUUID(),provider_message_id:randomUUID(),trace_id:randomUUID(),identity_owner:'agent_a_v1',
+        message:{type:'text',text,occurred_at:new Date().toISOString(),reply_to_external_message_id:null,
+          metadata:{bot_phone_number_id:transport.bot_phone_number_id}}});
+      const correction = await next(`Mi correo correcto es ${correctedEmail}`);
+      expect(correction.conversation_id).toBe(f.canon.conversation_id);
+      const token = randomUUID();
+      await db!`UPDATE inbound_batches SET state='claimed',claim_token=${token}::uuid,claimed_by='linked-origin-correction',
+        claimed_at=now(),lease_until=now()+interval '5 minutes',representative_turn_id=${correction.turn_id}::uuid WHERE id=${correction.batch.id}::uuid`;
+      const input = {turn_id:correction.turn_id,batch_id:correction.batch.id,claim_token:token,
+        expected_version:(await loadContactProfileV1(f.identity.contact_id,db!))!.version,
+        updates:[{field:'correo' as const,value:correctedEmail,operation:'correct' as const,
+          source_message_id:correction.turn_id,source_quote:correctedEmail}]};
+      expect((await withSerializableTransactionOn(db!,tx=>applyContactProfileUpdatesV1(tx,input))).rejections)
+        .toEqual([{field:'correo',code:'RECONFIRMATION_REQUIRED'}]);
+      expect((await loadContactProfileV1(f.identity.contact_id,db!))!.fields.correo.value).toBe(originalIdentity.registration_email);
+      const confirmed = await withDeliveredReconfirmationV1(db!,input);
+      expect((await withSerializableTransactionOn(db!,tx=>applyContactProfileUpdatesV1(tx,confirmed))).accepted_fields).toEqual(['correo']);
+      await db!`SELECT * FROM complete_inbound_batch(${confirmed.batch_id}::uuid,${confirmed.claim_token}::uuid)`;
+      const checkout = await next('Enviame el enlace con mi correo corregido');
+      expect(checkout.conversation_id).toBe(f.canon.conversation_id);
+      sourceTurnId = checkout.turn_id;
+    } else sourceTurnId = await f.inboundC('mi correo cambió');
     const result = await replacePendingCheckoutV1(db!, { ...f.paymentInput, conversation_id: f.canon.conversation_id,
       previous_payment_id: f.payment.payment_id, promotion_code: f.previous!.promotion_code,
-      plan_code: kind === 'PLAN_CHANGED' ? 'monthly_12' : 'one_time', idempotency_key: randomUUID(), source_turn_id: await f.inboundC('mi correo cambió') });
+      plan_code: kind === 'PLAN_CHANGED' ? 'monthly_12' : 'one_time', idempotency_key: randomUUID(), source_turn_id: sourceTurnId });
     if (kind === 'REUSE') {
       expect(result).toMatchObject({ outcome: 'reused', payment_id: f.payment.payment_id });
       expect(await f.counts()).toMatchObject({ payments: 1, supersessions: 0 });
@@ -583,6 +624,11 @@ run('negociación con venta continuada en una conversación enlazada', () => {
       .toEqual([{ conversation_id: f.source, reason: kind }]);
     if (result.outcome !== 'replaced') return;
     expect((await db!`SELECT source_conversation_id FROM payments WHERE id=${result.payment_id}::uuid`)[0]).toEqual({ source_conversation_id: f.canon.conversation_id });
+    if (kind === 'CONTACT_DATA_CHANGED') {
+      expect((await db!`SELECT registration_email FROM payments WHERE id=${result.payment_id}::uuid`)[0])
+        .toEqual({registration_email:'corregido@example.test'});
+      expect((await db!`SELECT registration_name,registration_email FROM payments WHERE id=${f.payment.payment_id}::uuid`)[0]).toEqual(originalIdentity);
+    }
     expect(await db!`SELECT offering_code_snapshot FROM payment_bonus_offerings WHERE payment_id=${result.payment_id}::uuid ORDER BY position`)
       .toEqual(await db!`SELECT offering_code_snapshot FROM payment_bonus_offerings WHERE payment_id=${f.payment.payment_id}::uuid ORDER BY position`);
   });

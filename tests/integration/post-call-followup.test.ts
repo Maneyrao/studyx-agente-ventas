@@ -1234,6 +1234,12 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
     );
     expect(dispatch).toEqual({ status: 'provider_accepted', providerCallId: fixture.providerCallId });
 
+    const [verifiedCourse] = await sql<Array<{ display_name: string }>>`
+      SELECT offering.display_name FROM call_sessions session
+      JOIN offerings offering ON offering.workspace_id=session.workspace_id
+        AND offering.code=session.context_snapshot->>'curso_interes' AND offering.status='active'
+      WHERE session.id=${fixture.callId}::uuid`;
+    expect(verifiedCourse).toEqual({ display_name: 'Python' });
     await enqueueLeadProjection({
       workspaceId: fixture.workspaceId,
       contactId: fixture.contactId,
@@ -1245,7 +1251,7 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
       apellido: 'Paz',
       email: 'ariana.paz@example.test',
       telefono: contactIdentity.phone,
-      cursoInteres: 'Curso E2E',
+      cursoInteres: verifiedCourse.display_name,
       ultimaSenal: 'complete_lead',
       traceId: randomUUID(),
     }, { sql });
@@ -1398,7 +1404,13 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
     expect(await postCallOutboundDeliveryCount(fixture.callId)).toBe(1);
     await expect(sql<Array<{ email: string | null }>>`
       SELECT email FROM contacts WHERE id = ${fixture.contactId}::uuid
-    `).resolves.toEqual([{ email: 'e2e@example.test' }]);
+    `).resolves.toEqual([{ email: 'ariana.paz@example.test' }]);
+    // The analysis may record what was dictated, but cannot replace a
+    // customer-confirmed written identity without later reconfirmation.
+    const [protectedProfile] = await sql<Array<{ contact_profile_v1: { external_receipts_v1: Record<string, { rejections: Array<{ field: string; code: string }> }> } }>>`
+      SELECT contact_profile_v1 FROM contacts WHERE id=${fixture.contactId}::uuid`;
+    expect(Object.values(protectedProfile.contact_profile_v1.external_receipts_v1).flatMap(receipt => receipt.rejections))
+      .toContainEqual({ field: 'correo', code: 'RECONFIRMATION_REQUIRED' });
     await expect(sql<Array<{ payload: Record<string, string> }>>`
       SELECT payload FROM sheet_projection_rows
       WHERE projection_key = ${leadProjectionKey(fixture.workspaceId, fixture.contactId)}
@@ -1408,7 +1420,7 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
         hora_inicio: '',
         nombre: 'Ariana',
         apellido: 'Paz',
-        mail: 'e2e@example.test',
+        mail: 'ariana.paz@example.test',
         telefono: contactIdentity.phone,
         campana: '',
         anuncio: '',

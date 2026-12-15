@@ -6,8 +6,19 @@ import type { BusinessContextView, CatalogIndexView } from '@/features/orchestra
 import { createDefaultConversationStateV1 } from '@/features/conversation/domain/conversation-planner';
 import {
   AgentTurnV2RejectedError,
-  prepareAgentTurnV2,
+  prepareAgentTurnV2 as prepareAgentTurnV2Impl,
 } from '@/features/conversation/application/prepare-agent-turn-v2';
+
+// Complete-intake fixtures explicitly supply verified written-channel evidence.
+const prepareAgentTurnV2: typeof prepareAgentTurnV2Impl = async (input, deps) => {
+  if (deps.call_intake_readiness || !deps.contact_intake) return prepareAgentTurnV2Impl(input, deps);
+  const intake = await deps.contact_intake(input.turn.contact_id);
+  return prepareAgentTurnV2Impl(input, { ...deps, call_intake_readiness: async () => ({
+    intake, status: intake.nombre ? 'ready' : 'needs_input',
+    requirements: intake.nombre ? [] : [{ field: 'nombre', reason: 'missing' }],
+    payment_requirements: [],
+  }) });
+};
 
 const ids = {
   workspace: '10000000-0000-4000-8000-000000000001',
@@ -405,7 +416,7 @@ describe('prepareAgentTurnV2', () => {
     });
   });
 
-  it('preserves direct call consent while conversation-only continuation asks for the missing phone', async () => {
+  it('moves a direct call request with only the first name to the availability question (owner 2026-12-15)', async () => {
     const prepared = await prepareAgentTurnV2({ conversation_only: true,
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
@@ -415,7 +426,7 @@ describe('prepareAgentTurnV2', () => {
     }, { state_store: store(state()), now: () => Date.parse(index.as_of),
       contact_intake: async () => ({ nombre: 'Camila', apellido: null, correo: null, telefono: null }) });
     expect(prepared.decision.business_action).toBeNull();
-    expect(prepared.transition).toMatchObject({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'contact_details' });
+    expect(prepared.transition).toMatchObject({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' });
   });
 
   it.each(['requested', 'provider_accepted', 'in_progress'])(
@@ -507,13 +518,13 @@ describe('prepareAgentTurnV2', () => {
     }),
   }, {
     state_store: store(state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat', ...stateOverrides })),
-    contact_intake: async () => ({ ...(await completeIntake()), apellido: null }),
+    contact_intake: async () => ({ ...(await completeIntake()), nombre: null }),
     now: () => Date.parse(index.as_of),
   });
 
   it('prunes the call dispatch promise and keeps the data request while call intake is missing', async () => {
-    const prepared = await pendingCallPrepare(['Dale, te llamamos. Pasame tu apellido.']);
-    expect(prepared.decision.response).toBe('Pasame tu apellido.');
+    const prepared = await pendingCallPrepare(['Dale, te llamamos. Pasame tu nombre.']);
+    expect(prepared.decision.response).toBe('Pasame tu nombre.');
     expect(prepared.decision.response).not.toMatch(/llam/iu);
   });
 
@@ -523,48 +534,48 @@ describe('prepareAgentTurnV2', () => {
   });
 
   it('still rejects the dispatch promise when the conversation is closed', async () => {
-    await expect(pendingCallPrepare(['Dale, te llamamos. Pasame tu apellido.'], { stage: 'closed' }))
+    await expect(pendingCallPrepare(['Dale, te llamamos. Pasame tu nombre.'], { stage: 'closed' }))
       .rejects.toMatchObject({ code: 'AGENT_TURN_V2_REJECTED' });
   });
 
-  it('preserves a model-authored surname question and reports the missing call field', async () => {
+  it('preserves a model-authored first-name question and reports the only missing call field', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
       semantic_rejections: 'advisory', current_customer_messages: ['Sí'],
       proposal: proposal({
         move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
-        response: { messages: ['Antes de llamarte, dime tu apellido.'] },
+        response: { messages: ['Antes de llamarte, ¿cómo te llamas?'] },
         proposed_action: { type: 'request_call_now', reason: 'direct_request' },
       }),
     }, {
       state_store: store(state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' })),
-      contact_intake: async () => ({ ...(await completeIntake()), apellido: null }),
+      contact_intake: async () => ({ ...(await completeIntake()), nombre: null }),
       now: () => Date.parse(index.as_of),
     });
-    expect(prepared.decision).toMatchObject({ response: 'Antes de llamarte, dime tu apellido.', business_action: null });
-    expect(prepared.action_rejection).toMatchObject({ action: 'request_call_now', missing_fields: ['apellido'] });
+    expect(prepared.decision).toMatchObject({ response: 'Antes de llamarte, ¿cómo te llamas?', business_action: null });
+    expect(prepared.action_rejection).toMatchObject({ action: 'request_call_now', missing_fields: ['nombre'] });
   });
 
-  it('requires email before authorizing a confirmed call', async () => {
+  it('authorizes a confirmed call with only the first name: surname, email and phone are not call requirements', async () => {
     const prepared = await prepareAgentTurnV2({
       turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
       workspace_slug: 'studyx', business_context: business, catalog_index: index,
-      semantic_rejections: 'advisory', current_customer_messages: ['Sí'],
+      semantic_rejections: 'advisory', current_customer_ids: [ids.turn], current_customer_messages: ['Sí'],
+      delivered_availability_checkpoint: true, delivered_availability_question: true,
       proposal: proposal({
         move: { schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 1 },
-        response: { messages: ['Antes de llamarte, compartime tu correo por acá.'] },
-        proposed_action: { type: 'request_call_now', reason: 'direct_request' },
+        response: { messages: ['Perfecto, te llamo ahora.'] },
+        proposed_action: { type: 'request_call_now', reason: 'direct_request',
+          availability: { kind: 'availability_reply', source_message_id: ids.turn, source_quote: 'Sí' } },
       }),
     }, {
       state_store: store(state({ call_preference: 'call', call_offer_status: 'accepted', awaiting_reply: 'call_or_chat' })),
-      contact_intake: async () => ({ ...(await completeIntake()), correo: null }),
+      contact_intake: async () => ({ nombre: 'Camila', apellido: null, correo: null, telefono: '+13473566170' }),
       now: () => Date.parse(index.as_of),
     });
-    expect(prepared.decision.business_action).toBeNull();
-    expect(prepared.action_rejection).toMatchObject({
-      action: 'request_call_now', missing_fields: ['correo'],
-    });
+    expect(prepared.action_rejection).toBeNull();
+    expect(prepared.decision.business_action).toMatchObject({ type: 'request_call_now' });
   });
 
   it.each([
@@ -1126,7 +1137,7 @@ describe('prepareAgentTurnV2', () => {
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.98,
         },
-        response: { messages: ['Perfecto. ¿Podés atender si te llamamos ahora?'] },
+        response: { messages: ['Perfecto. ¿Puedes atender si te llamamos ahora?'] },
         proposed_action: { type: 'request_call_now', reason: 'accepted_offer' },
       }),
     }, {
@@ -1299,6 +1310,68 @@ describe('prepareAgentTurnV2', () => {
         awaiting_reply: 'contact_details',
         payment_link_request: { status: 'pending' },
       },
+    });
+  });
+
+  it('blocks the payment link when the stored email was never written by the customer in WhatsApp (A4)', async () => {
+    const prepared = await prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      current_customer_messages: ['Mandame el link de seis cuotas'],
+      proposal: proposal({
+        move: {
+          schema_version: 1, move: 'request_payment_link', secondary_moves: [], vetoes: [],
+          payment_plan: 'monthly_6', confidence: 0.98,
+        },
+        response: { messages: ['Claro. Escribime tu correo por acá y te lo mando.'] },
+        proposed_action: {
+          type: 'send_payment_link', offering_code: 'redes_informaticas', payment_plan: 'monthly_6',
+        },
+      }),
+    }, {
+      state_store: store(state({
+        selected_offering_code: 'redes_informaticas', selected_payment_plan: 'monthly_6', stage: 'plan_selected',
+      })),
+      contact_intake: completeIntake,
+      call_intake_readiness: async () => ({
+        status: 'ready', intake: await completeIntake(), requirements: [],
+        payment_requirements: [{ field: 'correo', reason: 'written_whatsapp_email_required' }],
+      }),
+      now: () => Date.parse(index.as_of),
+    });
+    expect(prepared.decision.business_action).toBeNull();
+    expect(prepared.action_rejection).toMatchObject({
+      action: 'send_payment_link', code: 'MISSING_INTAKE', missing_fields: ['correo'],
+    });
+  });
+
+  it('keeps authorizing the link once the email was written in WhatsApp (A4)', async () => {
+    const prepared = await prepareAgentTurnV2({
+      turn: { id: ids.turn, workspace_id: ids.workspace, conversation_id: ids.conversation, contact_id: ids.contact },
+      workspace_slug: 'studyx', business_context: business, catalog_index: index,
+      proposal: proposal({
+        move: {
+          schema_version: 1, move: 'request_payment_link', secondary_moves: [], vetoes: [],
+          payment_plan: 'monthly_6', confidence: 0.99,
+        },
+        response: { messages: ['Perfecto, te comparto el link seguro para que avances.'] },
+        proposed_action: {
+          type: 'send_payment_link', offering_code: 'redes_informaticas', payment_plan: 'monthly_6',
+        },
+      }),
+    }, {
+      state_store: store(state({
+        selected_offering_code: 'redes_informaticas', selected_payment_plan: 'monthly_6', stage: 'plan_selected',
+        awaiting_reply: 'payment_confirmation',
+      })),
+      contact_intake: completeIntake,
+      call_intake_readiness: async () => ({
+        status: 'ready', intake: await completeIntake(), requirements: [], payment_requirements: [],
+      }),
+      now: () => Date.parse(index.as_of),
+    });
+    expect(prepared.decision.business_action).toEqual({
+      type: 'send_payment_link', offering_sku: 'redes_informaticas', plan_code: 'monthly_6',
     });
   });
 

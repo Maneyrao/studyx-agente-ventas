@@ -60,7 +60,7 @@ export function renderAccessTemplate(source: AccessTemplateSource, config: Acces
   const credentials = source.student_was_created
     ? [`📌 USUARIO: ${source.login_email}`, `📌 CONTRASEÑA: ${config.initialPassword}`,
       ...(config.initialPassword.startsWith('E') ? ['RECUERDA LA «E» EN MAYÚSCULA'] : [])]
-    : [`📌 Ingresá con tu usuario y contraseña de siempre: ${source.login_email}`];
+    : [`📌 Ingresa con tu usuario y contraseña de siempre: ${source.login_email}`];
   const pendingNames = [...(active(source.enrollment_status) ? [] : [source.offering_name]),
     ...bonuses.filter(bonus => !isVerified(bonus)).map(bonus => bonus.display_name)];
   const pending = pendingNames.map(name => `El equipo está terminando de habilitar ${name}; te avisamos por acá.`);

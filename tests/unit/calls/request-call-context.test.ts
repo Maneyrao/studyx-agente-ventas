@@ -57,7 +57,7 @@ describe('inferCallCountryFromPhoneE164', () => {
 });
 
 describe('deriveSharedLeadContext', () => {
-  it('hands Agent B the same known lead values and only the four missing shared fields', () => {
+  it('hands Agent B the same known lead values and only missing call fields', () => {
     expect(deriveSharedLeadContext({
       contactName: 'Ana Pérez',
       contactEmail: null,
@@ -67,16 +67,16 @@ describe('deriveSharedLeadContext', () => {
       apellidoLead: 'Pérez',
       emailLead: '',
       courseOfInterest: 'reparacion_celulares',
-      missingFields: ['mail'],
+      missingFields: [],
     });
   });
 
-  it('marks a one-word identity as missing only its surname', () => {
+  it('does not ask Agent B to collect surname or email for a call', () => {
     expect(deriveSharedLeadContext({
       contactName: 'Ana',
       contactEmail: 'ana@example.test',
       courseOfInterest: 'python',
-    }).missingFields).toEqual(['apellido']);
+    }).missingFields).toEqual([]);
   });
 });
 

@@ -643,6 +643,7 @@ export async function upsertVerifiedPaymentProjection(
       hora_inicio: string;
       fecha_venta: string | null;
       membership_metadata: Record<string, unknown>;
+      requires_reconciliation?: boolean;
     }>>`
       SELECT
         payment.workspace_id,
@@ -661,6 +662,7 @@ export async function upsertVerifiedPaymentProjection(
         , to_char(COALESCE(membership.created_at, payment.created_at) AT TIME ZONE workspace.timezone, 'HH24:MI') AS hora_inicio
         , to_char(first_paid.paid_at AT TIME ZONE workspace.timezone, 'DD/MM/YYYY') AS fecha_venta
         , COALESCE(membership.metadata, '{}'::jsonb) AS membership_metadata
+        , public.payment_requires_reconciliation_v1(payment.id) AS requires_reconciliation
       FROM payments AS payment
       JOIN contacts AS contact ON contact.id = payment.contact_id
       JOIN offerings AS offering ON offering.id = payment.offering_id
@@ -685,7 +687,7 @@ export async function upsertVerifiedPaymentProjection(
       LIMIT 1
     `;
     const payment = rows[0];
-    if (!payment || payment.status !== 'paid') return 'skipped';
+    if (!payment || payment.status !== 'paid' || payment.requires_reconciliation) return 'skipped';
     const identity = payment.name ? splitFullName(payment.name) : null;
     const labels = attributionLabels(payment.membership_metadata);
     const projectionKey = leadProjectionKey(payment.workspace_id, payment.contact_id);
@@ -828,8 +830,12 @@ async function requeueLegacyLeadRows(sql: DbClient, limit: number): Promise<numb
            ) AS hora_inicio
     FROM sheet_projection_rows AS projection
     LEFT JOIN workspace_contacts AS membership
-      ON membership.workspace_id = split_part(projection.projection_key, ':', 2)::uuid
-     AND membership.contact_id = split_part(projection.projection_key, ':', 3)::uuid
+      ON membership.workspace_id = CASE
+       WHEN split_part(projection.projection_key, ':', 2) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       THEN split_part(projection.projection_key, ':', 2)::uuid END
+     AND membership.contact_id = CASE
+       WHEN split_part(projection.projection_key, ':', 3) ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+       THEN split_part(projection.projection_key, ':', 3)::uuid END
     LEFT JOIN workspaces AS workspace ON workspace.id = membership.workspace_id
     WHERE projection.projection_type = 'lead'
       AND projection.state <> 'leased'

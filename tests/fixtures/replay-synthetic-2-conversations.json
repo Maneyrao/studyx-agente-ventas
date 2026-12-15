@@ -1,0 +1,22 @@
+{
+  "generated_at": "2026-12-15T00:00:00.000Z",
+  "window": { "from": "2026-12-11", "to": "2026-12-13", "time_zone": "America/New_York" },
+  "conversations": [
+    {
+      "id": "aaaa0001", "telefono_final": "0001", "day": "2026-12-11",
+      "messages": [
+        { "direction": "inbound", "text": "Hola, quiero info del curso de fotografia", "created_at": "2026-12-11T15:00:00.000Z", "message_type": "text" },
+        { "direction": "outbound", "text": "Hola! Soy Emma, la asistente virtual de Studyx. Te cuento del curso.", "created_at": "2026-12-11T15:00:30.000Z", "message_type": "text" },
+        { "direction": "inbound", "text": "cuantas clases son?", "created_at": "2026-12-11T15:02:00.000Z", "message_type": "text" },
+        { "direction": "outbound", "text": "Son 14 clases.", "created_at": "2026-12-11T15:02:20.000Z", "message_type": "text" }
+      ]
+    },
+    {
+      "id": "bbbb0002", "telefono_final": "0002", "day": "2026-12-12",
+      "messages": [
+        { "direction": "inbound", "text": "Buenas, vi el plan de 25 dolares", "created_at": "2026-12-12T16:00:00.000Z", "message_type": "text" },
+        { "direction": "outbound", "text": "Perdon, no te entendi bien.", "created_at": "2026-12-12T16:00:20.000Z", "message_type": "text" }
+      ]
+    }
+  ]
+}

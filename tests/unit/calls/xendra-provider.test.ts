@@ -220,6 +220,7 @@ describe('XendraVoiceProvider.placeCall', () => {
 
   it('never looks up or cancels through an unsupported Xendra endpoint', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
+    expect(provider(fetchImpl).supportsLookupByInternalId).toBe(false);
     await expect(provider(fetchImpl).findCallByInternalId(randomUUID())).resolves.toBeNull();
     await expect(provider(fetchImpl).cancelCall('call_xendra_1'))
       .rejects.toMatchObject({ code: 'XENDRA_CANCEL_UNSUPPORTED', kind: 'confirmed' });

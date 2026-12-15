@@ -78,10 +78,12 @@ run('post-sale payment / central / Agent A pipeline', () => {
     return scope;
   }
   it.each([{created:true,partial:false},{created:false,partial:false},{created:false,partial:true}])(
-    'delivers direct verified paid+bonus access without Botpress ID ($created / $partial)', async ({created,partial}) => {
+    'delivers direct verified paid+bonus access with support open and without Botpress ID ($created / $partial)', async ({created,partial}) => {
     vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
     try {
       const f=await fixture('test',{bonus:true,rawStripe:true});await own(f);
+      await db!`INSERT INTO contact_support_holds(workspace_id,contact_id,conversation_id,kind)
+        VALUES (${f.workspaceId},${f.contactId},${f.conversationId},'access')`;
       await db!`UPDATE channel_threads SET metadata='{}'::jsonb WHERE id=${f.threadId}`;
       if(partial) await db!`UPDATE fulfillment_jobs SET max_attempts=1 WHERE payment_id=${f.paymentId}`;
       let centralRequests=0;
@@ -275,7 +277,7 @@ run('post-sale payment / central / Agent A pipeline', () => {
     expect(messages[0]).toContain('CURSOS HABILITADOS\n📚 CURSO PRINCIPAL: Curso Prueba');
     expect(messages[0]).not.toContain('🎁 CURSO BONIFICADO:');
     expect(messages[0]).toContain(`El equipo está terminando de habilitar ${f.bonusName}; te avisamos por acá.`);
-    expect(messages[0]).toContain('📌 Ingresá con tu usuario y contraseña de siempre: ana@example.com');
+    expect(messages[0]).toContain('📌 Ingresa con tu usuario y contraseña de siempre: ana@example.com');
     expect(await db!`SELECT payment_id FROM bonus_fulfillment_cases WHERE payment_id=${f.paymentId}`).toHaveLength(1);
     // Recovery reserves a distinct final notice; the partial cannot consume it.
     await db!`INSERT INTO central_bonus_enrollment_items(central_enrollment_id,payment_id,offering_code,enrollment_status,position)

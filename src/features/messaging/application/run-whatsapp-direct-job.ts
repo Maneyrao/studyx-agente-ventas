@@ -285,6 +285,10 @@ async function configuredPorts(): Promise<DirectJobPorts> {
         ...(job.decisionId?{reason:'RECOVERED_EVIDENCE'}:{})});
       const { reconcileWhatsAppCourseMaterialDelivery } = await import('@/features/programs/application/reconcile-course-material-delivery');
       await reconcileWhatsAppCourseMaterialDelivery({scope:job.scope,revision:job.expectedRevision},{decisionId:turn.decisionId},sql);
+      // Bounded in the database: past 15 minutes from capture the job is held with this reason.
+      if (results.some(result => result.reason === 'WHATSAPP_CONTACT_SEND_UNCERTAIN')) {
+        return { outcome: 'waiting', retryAfterMs: 15_000, decisionId: turn.decisionId, reason: 'WHATSAPP_CONTACT_SEND_UNCERTAIN' };
+      }
       if (results.some(result => result.reason === 'SEND_DEADLINE_PENDING' || result.reason === 'WHATSAPP_NUMBER_BUSY')) {
         return { outcome: 'waiting', retryAfterMs: 1000, decisionId: turn.decisionId,reason:'SEND_TEMPORARILY_PENDING' };
       }

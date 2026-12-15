@@ -362,6 +362,34 @@ describe('routeCommercialTurn', () => {
     expect(() => DecisionSchema.parse(route.decision)).not.toThrow();
   });
 
+  describe('inbound auto-reply of the customer business account', () => {
+    const AWAY = "Thank you for your message. We're unavailable right now, but will respond as soon as possible.";
+    const GREETING = 'Thank you for contacting Mary Maid Service LLC! Please let us know how we can help you.';
+
+    it('suppresses with INBOUND_AUTO_REPLY when every message is an auto-reply', () => {
+      const route = routeCommercialTurn({
+        automationEnabled: true,
+        claimed: claimedTurn({ texts: [AWAY, GREETING] }),
+      });
+
+      expect(route).toMatchObject({
+        kind: 'suppressed',
+        origin: 'inbound_auto_reply',
+        reason: 'INBOUND_AUTO_REPLY',
+        decision: { kind: 'suppress', reason_code: 'INBOUND_AUTO_REPLY' },
+      });
+    });
+
+    it('does not suppress a batch that mixes an auto-reply with a human message', () => {
+      const route = routeCommercialTurn({
+        automationEnabled: true,
+        claimed: claimedTurn({ texts: [AWAY, 'Hola, quiero info del curso'] }),
+      });
+
+      expect(route.kind).not.toBe('suppressed');
+    });
+  });
+
   it('never lets the opt-out acknowledgement bypass the automation kill switch', () => {
     const route = routeCommercialTurn({
       automationEnabled: false,

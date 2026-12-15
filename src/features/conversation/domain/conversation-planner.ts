@@ -37,6 +37,13 @@ export type ContactIntakeV1 = {
   readonly [Field in ContactIntakeFieldV1]: string | null;
 };
 
+/** Owner 2026-12-15: a call needs only the first name; the phone is the WhatsApp one. */
+function callIntakeNeedsInput(input: { call_intake_ready?: boolean; contact_intake?: ContactIntakeV1 }): boolean {
+  return input.call_intake_ready !== undefined
+    ? input.call_intake_ready === false
+    : !(input.contact_intake?.nombre ?? '').trim();
+}
+
 /** Blank-but-present is absent: a whitespace name bills nobody. */
 export function missingContactIntakeFieldsV1(
   intake: ContactIntakeV1 | undefined,
@@ -466,10 +473,7 @@ function planSingle(
   }
   if (kind === 'request_call') {
     if (vetoes.has('call')) return unchangedPlan(state, 'clarify_current_step', ['call_or_chat_choice']);
-    if (input.call_intake_ready === false
-      || missingContactIntakeFieldsV1(input.contact_intake).length > 0) {
-      return requestCallContactDetails(state);
-    }
+    if (callIntakeNeedsInput(input)) return requestCallContactDetails(state);
     const acceptedOffer = state.call_offer_status === 'offered'
       && state.awaiting_reply === 'call_or_chat';
     if (acceptedOffer) {
@@ -542,10 +546,12 @@ function planSingle(
     }
     const acceptedCallPending = state.call_preference === 'call'
       && state.call_offer_status === 'accepted';
-    if (acceptedCallPending && input.call_intake_ready === false) {
+    if (acceptedCallPending && callIntakeNeedsInput(input)) {
       return requestCallContactDetails(state);
     }
-    if (missingContactIntakeFieldsV1(input.contact_intake).length > 0) {
+    // A pending call needs only the call intake (first name); surname and email
+    // are enrolment data and never block the call.
+    if (!acceptedCallPending && missingContactIntakeFieldsV1(input.contact_intake).length > 0) {
       return requestContactDetails(state);
     }
     if (acceptedCallPending) {

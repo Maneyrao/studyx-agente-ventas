@@ -1,0 +1,82 @@
+{
+  "baseline_sha": "f9d618382f21ac0e1086da4f8b8988d781bd86cd",
+  "candidate_checkout_sha": "1a5a7ffcddcffafcf1f2af362cd8488aaf9004c8",
+  "scope": "Only three deterministic factual guards; synthetic sentences; no model or full runtime comparison",
+  "candidate_source_hashes": {
+    "src/shared/conversation/hard-claims.ts": "8297ea742a84c80c877da246a8f4adf99739fb44d0869ee030c91bfa42ddfb4c",
+    "src/features/conversation/domain/operational-promise-guard.ts": "be5ac11ab6f7fd3a516a4e0f3dce629dc6eb9738b046ce87b0a38b0e3db5569b",
+    "src/shared/conversation/call-dispatch-claim.ts": "f67be21a2dac08d2776d834a9144b2e435b051422f1d3d9ffe59aa3e52ef4cff"
+  },
+  "rows": [
+    {
+      "kind": "deadline",
+      "text": "Tienes hasta el lunes.",
+      "expected": true,
+      "baseline": false,
+      "candidate": true
+    },
+    {
+      "kind": "deadline",
+      "text": "La promoción vence el lunes.",
+      "expected": true,
+      "baseline": true,
+      "candidate": true
+    },
+    {
+      "kind": "deadline",
+      "text": "Puedes inscribirte antes del próximo lunes para empezar con el próximo inicio.",
+      "expected": false,
+      "baseline": false,
+      "candidate": false
+    },
+    {
+      "kind": "contact",
+      "text": "Te van a contactar.",
+      "expected": true,
+      "baseline": true,
+      "candidate": true
+    },
+    {
+      "kind": "contact",
+      "text": "Asistencia al alumno responde en 24 horas.",
+      "expected": true,
+      "baseline": false,
+      "candidate": true
+    },
+    {
+      "kind": "contact",
+      "text": "Te aviso por este chat cuando se confirme el pago.",
+      "expected": false,
+      "baseline": true,
+      "candidate": false
+    },
+    {
+      "kind": "contact",
+      "text": "Estoy disponible 24/7.",
+      "expected": false,
+      "baseline": false,
+      "candidate": false
+    },
+    {
+      "kind": "call",
+      "text": "Queda agendada.",
+      "expected": true,
+      "baseline": false,
+      "candidate": true
+    },
+    {
+      "kind": "call",
+      "text": "Queda para el lunes a las 6.",
+      "expected": true,
+      "baseline": false,
+      "candidate": true
+    },
+    {
+      "kind": "call",
+      "text": "El próximo inicio queda para el lunes.",
+      "expected": false,
+      "baseline": false,
+      "candidate": false
+    }
+  ]
+}

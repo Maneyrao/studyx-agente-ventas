@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 /**
  * Guard de aislamiento del evaluador local.
  *
@@ -54,6 +55,12 @@ export const EXTERNAL_EFFECT_CREDENTIALS_V1 = [
   'RETELL_API_KEY',
   'GOOGLE_SHEETS_PRIVATE_KEY',
   'GOOGLE_SHEETS_SPREADSHEET_ID',
+  'WHATSAPP_CLOUD_ACCESS_TOKEN', 'WHATSAPP_CLOUD_APP_SECRET', 'WHATSAPP_CLOUD_WEBHOOK_VERIFY_TOKEN',
+  'META_ACCESS_TOKEN', 'META_APP_SECRET', 'XENDRA_ORCHESTRATOR_SECRET', 'XENDRA_CALL_URL', 'RETELL_TOOLS_SECRET',
+  'RESEND_API_KEY', 'CENTRAL_CARGA_SIGNING_SECRET', 'STRIPE_SANDBOX_SECRET_KEY', 'STRIPE_SANDBOX_WEBHOOK_SECRET',
+  'OPS_ALERT_TELEGRAM_BOT_TOKEN', 'CENTRAL_CARGA_INITIAL_PASSWORD',
+  'XENDRA_API_KEY', 'XENDRA_API_TOKEN', 'CENTRAL_CARGA_API_KEY', 'GEMINI_API_KEY', 'GROQ_API_KEY', 'OPENAI_API_KEY',
+  'ZELLE_CONFIRM_SECRET', 'ZELLE_NOTIFY_TELEGRAM_BOT_TOKEN', 'GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY',
 ] as const;
 
 function present(environment: Readonly<Record<string, string | undefined>>, name: string): boolean {
@@ -116,9 +123,10 @@ export function assertIsolatedEvaluationEnvironmentV1(
   }
 
   const host = parsed.hostname.replace(/^\[|\]$/gu, '');
-  if (!LOOPBACK_HOSTS_V1.has(host)) {
+  if (!['postgres:', 'postgresql:'].includes(parsed.protocol) || parsed.search || parsed.hash
+    || !LOOPBACK_HOSTS_V1.has(host)) {
     throw new EvaluationIsolationError(
-      `EVAL_ISOLATION: DATABASE_URL apunta a "${host}", que no es loopback. `
+      'EVAL_ISOLATION: DATABASE_URL no es loopback. '
       + 'La evaluación sólo corre contra un cluster desechable local.',
     );
   }
@@ -193,4 +201,34 @@ export function assertEvaluationApiIdentityV1(input: {
   if (readiness?.status !== 'ready' || readiness.ready !== true) {
     throw new EvaluationIsolationError('EVAL_API_IDENTITY: /api/ready no está listo');
   }
+}
+
+/** Live calls require both deliberate opt-in and a process-wide small budget. */
+export function assertExternalModelPolicyV1(input: { enabled?: boolean; source?: string; maxCalls?: number }): void {
+  if (input.enabled !== true) throw new EvaluationIsolationError('REPLAY_EXTERNAL_MODEL_DISABLED');
+  if (input.source !== 'synthetic') throw new EvaluationIsolationError('REPLAY_PRIVACY_REVIEW_REQUIRED');
+  if (!Number.isInteger(input.maxCalls) || input.maxCalls! < 1 || input.maxCalls! > 16)
+    throw new EvaluationIsolationError('REPLAY_MODEL_BUDGET_REQUIRED_1_TO_16');
+}
+
+export class EvaluationModelBudgetV1 {
+  used = 0;
+  constructor(readonly maxCalls: number) {
+    assertExternalModelPolicyV1({ enabled: true, source: 'synthetic', maxCalls });
+  }
+  consume(): void {
+    if (this.used >= this.maxCalls) throw new EvaluationIsolationError('REPLAY_MODEL_BUDGET_EXHAUSTED');
+    this.used++;
+  }
+}
+
+// Exact contents of the two committed synthetic conversations, not a caller's label.
+const SYNTHETIC_CONVERSATION_DIGESTS = new Set([
+  'f61169c471003d1238eda02f5518835b2541da39c08e2cfbfa656d098bc8f468',
+  'a8d537593d9d8769f425e3ff82f6180c9743d6123cb235ab3f9381e7b5b8a945',
+]);
+export function assertCommittedSyntheticConversationsV1(conversations: readonly unknown[]): void {
+  if (!conversations.length || conversations.some(value => !SYNTHETIC_CONVERSATION_DIGESTS.has(
+    createHash('sha256').update(JSON.stringify(value)).digest('hex'),
+  ))) throw new EvaluationIsolationError('REPLAY_FIXTURE_NOT_COMMITTED_SYNTHETIC');
 }

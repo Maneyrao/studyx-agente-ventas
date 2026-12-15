@@ -1,3 +1,4 @@
+import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
 import { readCourseBonusCapabilityV1 } from '@/features/promotions/application/read-course-bonus-capability';
 import { recordPaymentEvent } from '@/features/payments/application/record-payment-event';
 import { offerBonusWithMotive } from '../helpers/offer-bonus';
@@ -24,7 +25,8 @@ async function fixture() {
   const slug = randomUUID();
   const [w] = await db!`INSERT INTO workspaces(slug,display_name) VALUES (${slug},'Voice') RETURNING id`;
   const [c] = await db!`INSERT INTO contacts(phone,channel_origin,name,email) VALUES
-    (${'+' + String(Math.floor(100000000000 + Math.random()*800000000000))},'whatsapp','Ana Perez','ana@example.com') RETURNING id`;
+    (${'+' + String(Math.floor(100000000000 + Math.random()*800000000000))},'whatsapp','Ana Perez','ana@example.com') RETURNING id,phone`;
+  await seedWrittenCallIntakeV1({ close_evidence_conversation: true, phone: c.phone, nombre: 'Ana', apellido: 'Perez', correo: 'ana@example.com' }, db!);
   await db!`INSERT INTO workspace_contacts(workspace_id,contact_id) VALUES (${w.id},${c.id})`;
   const [v] = await db!`INSERT INTO conversations(contact_id,channel) VALUES (${c.id},'whatsapp') RETURNING id`;
   const courses = await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
