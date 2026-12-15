@@ -235,13 +235,21 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
    * is closed as `failed` so the chat stops waiting on it. The call is NOT re-dialled; a late
    * provider event is recorded against the terminal row and never reopens it.
    */
-  async expireAmbiguousDispatch(callId: string, minutes: number): Promise<boolean> {
+  /**
+   * `requireNoEvents`: the provider cannot be asked whether the call exists, so the only evidence of absence is
+   * silence: no call_event at all for this call (re-checked in the same statement, so an event that lands after
+   * the caller's check still blocks the expiry). The closing code says which kind of evidence was used.
+   */
+  async expireAmbiguousDispatch(callId: string, minutes: number, options: { requireNoEvents?: boolean } = {}): Promise<boolean> {
+    const noEvents = options.requireNoEvents === true;
+    const code = noEvents ? 'AMBIGUOUS_NO_EVENTS_EXPIRED' : 'XENDRA_AMBIGUOUS_EXPIRED';
     const rows = await this.db`
       UPDATE call_sessions
-      SET status = 'failed', error_code = 'XENDRA_AMBIGUOUS_EXPIRED', completed_at = now(),
+      SET status = 'failed', error_code = ${code}, completed_at = now(),
           dispatch_lease_owner = NULL, dispatch_lease_until = NULL
       WHERE id = ${callId}::uuid AND status = 'dispatch_ambiguous' AND provider_call_id IS NULL
         AND updated_at < now() - make_interval(mins => ${minutes})
+        AND (NOT ${noEvents} OR NOT EXISTS (SELECT 1 FROM call_events e WHERE e.call_id = call_sessions.id))
       RETURNING id`;
     return rows.length === 1;
   }

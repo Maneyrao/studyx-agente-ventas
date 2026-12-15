@@ -23,7 +23,7 @@ Todo pasó por revisión de `architect` (plan y rama final). No se tocó producc
 | C-20 | Un ítem malformado tiraba todo el webhook | Se descarta solo el ítem (log con conteo) y se captura el resto |
 | C-08 | Envío incierto: el siguiente mensaje del lead se perdía | El turno espera (máx. 15 min) y después queda retenido con motivo; timeout marcado `WHATSAPP_SEND_UNCONFIRMED_TIMEOUT` + alerta. No reenvía |
 | C-09 | Un corte de DB de ~9 min mataba los mensajes | El deadline propio y la DB caída no cuentan como falla durante 30 min; error del claim queda logueado |
-| C-14 | Llamada Xendra ambigua congelaba el chat | A los 15 min, si el proveedor confirma que no existe, se cierra `failed` (`XENDRA_AMBIGUOUS_EXPIRED`). Nunca vuelve a llamar |
+| C-14 | Llamada Xendra ambigua congelaba el chat | A los 15 min se cierra `failed`, nunca vuelve a llamar. El proveedor declara si soporta consulta por id interno: Retell sí (debe confirmar que no existe → `XENDRA_AMBIGUOUS_EXPIRED`); Xendra **no** (su consulta siempre devuelve null y no prueba nada) → exige además que la llamada no tenga ningún `call_event` en la ventana (→ `AMBIGUOUS_NO_EVENTS_EXPIRED`, log «sin eventos en N min»). Un evento tardío que llegue después se registra pero no reabre la llamada: si la llamada existió igual, se pierde la correlación. Pendiente con Xendra: que consulten por `internal_call_id` o deduplicar por él |
 | C-21 | Seguimiento post-llamada dependía de `after()` | Reintento durable a los 3 min desde el cron |
 
 ### Operación

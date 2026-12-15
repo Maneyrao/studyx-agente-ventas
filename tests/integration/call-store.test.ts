@@ -108,6 +108,34 @@ run('PostgresCallStore', () => {
     expect(after).toMatchObject({ status: 'completed', later: true, soon: true });
   });
 
+  it('without provider lookup, any call_event blocks the expiry and silence closes it with its own code (C-14)', async () => {
+    const { callId } = await fixture();
+    const store = new PostgresCallStore(db!);
+    await db!.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE call_sessions SET status = 'dispatch_ambiguous', error_code = 'AMBIGUOUS',
+        updated_at = now() - interval '20 minutes' WHERE id = ${callId}::uuid`;
+    });
+    await store.appendEvent({ schema_version: 1, call_id: callId, provider: 'telegram_sandbox', event_id: `ev:${randomUUID()}`,
+      event_type: 'started', sequence: 1, occurred_at: '2026-08-16T12:00:00.000Z',
+      payload: { event_type: 'started', started_at: '2026-08-16T12:00:00.000Z' } });
+    await db!.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE call_sessions SET status = 'dispatch_ambiguous', provider_call_id = NULL, completed_at = NULL,
+        updated_at = now() - interval '20 minutes' WHERE id = ${callId}::uuid`;
+    });
+    await expect(store.expireAmbiguousDispatch(callId, 15, { requireNoEvents: true })).resolves.toBe(false);
+    const quiet = (await fixture()).callId;
+    await db!.begin(async (tx) => {
+      await tx`SET LOCAL session_replication_role = replica`;
+      await tx`UPDATE call_sessions SET status = 'dispatch_ambiguous', error_code = 'AMBIGUOUS',
+        updated_at = now() - interval '20 minutes' WHERE id = ${quiet}::uuid`;
+    });
+    await expect(store.expireAmbiguousDispatch(quiet, 15, { requireNoEvents: true })).resolves.toBe(true);
+    const [row] = await db!`SELECT status, error_code FROM call_sessions WHERE id = ${quiet}::uuid`;
+    expect(row).toEqual({ status: 'failed', error_code: 'AMBIGUOUS_NO_EVENTS_EXPIRED' });
+  });
+
   it('expires a dispatch_ambiguous call with no provider id after N minutes and frees the chat (C-14)', async () => {
     const { callId } = await fixture();
     const store = new PostgresCallStore(db!);

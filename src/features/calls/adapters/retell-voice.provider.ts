@@ -108,6 +108,8 @@ export class RetellVoiceProvider implements VoiceProvider {
     return { providerCallId, acceptedAt: this.now().toISOString() };
   }
 
+  readonly supportsLookupByInternalId = true;
+
   async findCallByInternalId(callId: string): Promise<{ providerCallId: string } | null> {
     let response: Response;
     try {
