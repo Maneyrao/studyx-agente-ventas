@@ -35,7 +35,7 @@ const outputPaths = [
 // v110: owner-approved natural sales midpoint; literal authority plus unchanged technical annex.
 // v109: v108 plus the 2026-11-04 bonus motive rules (motive from the current message; owner-authorized edit).
 // v108: v107 plus the owner's 03-04/11 price guidance moved from retired runtime rules to model guidance (owner-authorized edit)
-const expectedSha256 = 'def14694aee14e6eaefe55b03ae9b4f67993d27e4f786bd5a07d6916099d8f3f';
+const expectedSha256 = '36f8eff4cd6bb6500ef38e7dc471f125e8966671ff62eadf94fb85fa10a2c269';
 const prompt = readFileSync(sourcePath, 'utf8');
 const sha256 = createHash('sha256').update(prompt).digest('hex');
 const lineCount = prompt.match(/\n/g)?.length ?? 0;

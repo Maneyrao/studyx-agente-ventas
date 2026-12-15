@@ -1,12 +1,15 @@
 import {
   evaluateCallIntakeReadinessV1,
+  evaluatePaymentContactRequirementsV1,
   type CallIntakeEvidenceV1,
+  type PaymentContactRequirementV1,
   type CallIntakeReadinessV1,
 } from '@/features/calls/domain/call-intake-readiness';
 import type { ContactIntakeV1 } from '@/features/conversation/domain/conversation-planner';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
 import { isCallablePhoneE164V1 } from '@/lib/heuristics/contact-identity';
 import type { DbClient } from '@/lib/db/types';
+import { loadContactIntakeV1 } from './contact-intake.repository';
 import {
   ensureAgentOwnedContactProfileV1,
   loadContactProfileV1,
@@ -30,7 +33,7 @@ async function loadEmailEvidenceV1(
   if (!sourceMessageId) return null;
   const [row] = await db<Array<CallIntakeEvidenceV1>>`
     SELECT message.direction,
-      message.metadata->>'message_type' AS message_type,
+      COALESCE(message.metadata->>'message_type', 'text') AS message_type,
       conversation.channel
     FROM messages AS message
     JOIN conversations AS conversation ON conversation.id = message.conversation_id
@@ -95,5 +98,26 @@ export async function loadCallIntakeReadinessV1(
       profile.fields.correo.source_message_id,
       db,
     ),
+  });
+}
+
+/**
+ * Payment-link requirements read straight from the durable profile (no
+ * conversation fence): the final reservation, the integrity check and the voice
+ * link all call this. Empty means nombre, apellido and a customer-WRITTEN
+ * WhatsApp email are on file. Contacts without an agent-owned profile never
+ * have written proof, so a stored email still has to be written once.
+ */
+export async function loadPaymentContactRequirementsV1(
+  contactId: string,
+  db: DbClient = orchestratorSql,
+): Promise<PaymentContactRequirementV1[]> {
+  const profile = await loadContactProfileV1(contactId, db);
+  const intake = profile ? intakeFromProfile(profile) : await loadContactIntakeV1(contactId, db);
+  return evaluatePaymentContactRequirementsV1({
+    intake,
+    email_evidence: profile
+      ? await loadEmailEvidenceV1(contactId, profile.fields.correo.source_message_id, db)
+      : null,
   });
 }

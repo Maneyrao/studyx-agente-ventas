@@ -723,7 +723,7 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     if (!canonicalEmail) return;
     const identity = canonical ? { nombre: canonical.nombre ?? '', apellido: canonical.apellido ?? '' }
       : row.name ? splitFullName(row.name) : null;
-    if (!identity?.nombre.trim() || !identity.apellido.trim()) return;
+    if (!identity?.nombre.trim()) return; // surname is optional after a call (owner 2026-12-15)
     // Retell's declared course is bounded evidence only. A commercial Sheet
     // row requires an active offering resolved in the canonical workspace.
     const course = row.course_name;

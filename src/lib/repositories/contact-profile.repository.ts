@@ -166,7 +166,7 @@ async function isWrittenWhatsappSourceV1(
   const [source] = await db<Array<{ authorized: boolean }>>`
     SELECT (
       message.direction = 'inbound'
-      AND message.metadata->>'message_type' = 'text'
+      AND COALESCE(message.metadata->>'message_type', 'text') = 'text'
       AND conversation.channel = 'whatsapp'
     ) AS authorized
     FROM messages AS message
@@ -361,7 +361,7 @@ export async function applyContactProfileUpdatesV1(db: DbClient, input: ContactP
     ? contact.contact_profile_v1 : bootstrapContactProfileV1(contact));
   const sources = await db<AuthorizedSourceV1[]>`
     SELECT message.id, message.content, message.conversation_seq,
-      message.metadata->>'message_type' AS message_type,
+      COALESCE(message.metadata->>'message_type', 'text') AS message_type,
       conversation.channel
     FROM messages AS message
     JOIN conversations AS conversation ON conversation.id = message.conversation_id

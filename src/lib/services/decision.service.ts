@@ -1418,6 +1418,13 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         if (!payableOfferings[0]) {
           throw new DecisionPolicyError('OFFERING_NOT_FOUND');
         }
+        // Owner 2026-12-15: the link needs nombre, apellido and an email the
+        // customer wrote in this WhatsApp chat, checked under the same lock as
+        // the reservation (call analogue: request-call CALL_INTAKE_*).
+        const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
+        if ((await loadPaymentContactRequirementsV1(turn.contact_id, db)).length > 0) {
+          throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
+        }
         try {
           const reserved = await reservePaymentLink(db, {
             workspace_id: canonicalWorkspaceId,
