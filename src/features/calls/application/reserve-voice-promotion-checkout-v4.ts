@@ -1,3 +1,5 @@
+import { isPilotFinancialReservationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { lockSupportContactV1, loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { createHash, randomUUID } from 'node:crypto';
 import type { DbClient } from '@/lib/db/types';
 import { reservePaymentLink, PaymentLinkReservationError } from '@/features/payments/application/reserve-payment-link';
@@ -40,17 +42,26 @@ export async function reserveVoicePromotionCheckoutV4(
     return await begin.call(db, (tx) => reserveVoicePromotionCheckoutV4(tx, input)) as unknown as ReserveVoicePromotionCheckoutV4Result;
   }
 
+  // This entry point is also callable standalone: acquire the same contact →
+  // sales context → sale order as Agent A and the support-hold boundary.
+  await lockSupportContactV1(db, input.contact_id);
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new PaymentLinkReservationError('SUPPORT_HOLD_OPEN');
+  // Lazy: the repository builds the database client when loaded (unit tests import this module without one).
+  const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
+  if ((await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) {
+    throw new PaymentLinkReservationError('PAYMENT_CONTACT_REQUIRED');
+  }
+  if (!await isPilotFinancialReservationAllowed(db, { workspaceId: input.workspace_id, contactId: input.contact_id,
+    conversationId: input.conversation_id, offeringId: input.paid_offering_id })) throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
+  await db`SELECT conversation_id FROM conversation_sales_context_states_v1
+    WHERE workspace_id=${input.workspace_id}::uuid AND contact_id=${input.contact_id}::uuid
+      AND conversation_id=${input.conversation_id}::uuid FOR UPDATE`;
   await lockPaymentSaleV1(db, {
     workspace_id: input.workspace_id,
     contact_id: input.contact_id,
     conversation_id: input.conversation_id,
     offering_id: input.paid_offering_id,
   });
-  // Lazy: the repository builds the database client when loaded (unit tests import this module without one).
-  const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
-  if ((await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) {
-    throw new PaymentLinkReservationError('PAYMENT_CONTACT_REQUIRED');
-  }
   await db`SELECT pg_advisory_xact_lock(hashtextextended(${[
     'voice-promotion-v4', input.workspace_id, input.call_id, input.paid_offering_id,
   ].join(':')},0))`;
@@ -90,8 +101,9 @@ export async function reserveVoicePromotionCheckoutV4(
   const [current] = await db<Array<{
     id: string; status: string; plan_code: PaymentPlanCode | null; checkout_url: string | null;
     voice_checkout_package_id: string | null; package_signature: string | null;
+    registration_name: string | null; registration_email: string | null; pilot_quarantined_at: Date | null;
   }>>`SELECT payment.id,payment.status,payment.plan_code,payment.checkout_url,
-      payment.voice_checkout_package_id,package.package_signature
+      payment.voice_checkout_package_id,package.package_signature,payment.registration_name,payment.registration_email,payment.pilot_quarantined_at
     FROM payments payment
     LEFT JOIN voice_checkout_packages_v4 package ON package.id=payment.voice_checkout_package_id
     WHERE payment.workspace_id=${input.workspace_id}::uuid AND payment.contact_id=${input.contact_id}::uuid
@@ -102,6 +114,14 @@ export async function reserveVoicePromotionCheckoutV4(
     ORDER BY payment.created_at DESC LIMIT 1 FOR UPDATE OF payment`;
   if (current?.package_signature === signature && current.plan_code === input.plan_code
     && current.checkout_url && current.status === 'reserved' && current.voice_checkout_package_id) {
+    // Reusing a sealed voice package must cross the same current identity and
+    // permission boundary as a new reservation; never repair its snapshot.
+    if (current.pilot_quarantined_at) throw new PaymentLinkReservationError('PILOT_SCOPE_DENIED');
+    const { loadContactRegistrationIdentityV1 } = await import('@/lib/repositories/contact-intake.repository');
+    const identity = await loadContactRegistrationIdentityV1(input.contact_id, db);
+    if (current.registration_email !== identity.email || current.registration_name !== identity.name) {
+      throw new PaymentLinkReservationError('PAYMENT_CONTACT_CHANGED');
+    }
     const bonuses = catalog.filter((entry) => orderedCodes.includes(entry.code))
       .sort((left,right)=>orderedCodes.indexOf(left.code)-orderedCodes.indexOf(right.code));
     return { payment_id:current.id,status:current.status,url:current.checkout_url,

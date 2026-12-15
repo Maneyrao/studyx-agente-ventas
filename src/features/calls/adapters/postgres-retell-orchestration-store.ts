@@ -1,3 +1,4 @@
+import { lockSupportContactV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { officialVoiceMaterial } from '../domain/retell-material';
 import { loadBotpressManagedMessagingConfig, loadMessagingChannelsConfig } from '@/lib/config';
 import type postgres from 'postgres';
@@ -565,19 +566,21 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     if (workspace.conversation_id !== input.conversationId) {
       return { sent: false, reference: null, reason: 'CONVERSATION_MISMATCH' };
     }
-    const identity = workspace.contact_name ? splitFullName(workspace.contact_name) : null;
-    if (!identity?.nombre.trim() || !identity.apellido.trim()) {
-      return { sent: false, reference: null, reason: 'CONTACT_NAME_REQUIRED' };
-    }
-    if (!workspace.contact_email?.trim()) {
-      return { sent: false, reference: null, reason: 'CONTACT_EMAIL_REQUIRED' };
-    }
-    // Owner 2026-12-15: an email dictated by voice is not enough for the link;
-    // the customer must also have WRITTEN it in the WhatsApp chat.
-    const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
-    if ((await loadPaymentContactRequirementsV1(input.contactId, this.db)).length > 0) {
-      return { sent: false, reference: null, reason: 'CONTACT_EMAIL_WRITTEN_REQUIRED' };
-    }
+    const [{ loadContactRegistrationIdentityV1 }, { loadPaymentContactRequirementsV1 }] = await Promise.all([
+      import('@/lib/repositories/contact-intake.repository'),
+      import('@/lib/repositories/call-intake-readiness.repository'),
+    ]);
+    const contactRejection = async (db: SqlExecutor): Promise<string | null> => {
+      const registration = await loadContactRegistrationIdentityV1(input.contactId, db);
+      const identity = registration.name ? splitFullName(registration.name) : null;
+      if (!identity?.nombre.trim() || !identity.apellido.trim()) return 'CONTACT_NAME_REQUIRED';
+      if (!registration.email?.trim()) return 'CONTACT_EMAIL_REQUIRED';
+      // A dictated email alone never authorizes a payment link.
+      return (await loadPaymentContactRequirementsV1(input.contactId, db)).length > 0
+        ? 'CONTACT_EMAIL_WRITTEN_REQUIRED' : null;
+    };
+    const precheck = await contactRejection(this.db);
+    if (precheck) return { sent: false, reference: null, reason: precheck };
     const offerings = await this.db<Array<{ id: string; code: string; display_name: string }>>`
       SELECT o.id, o.code, o.display_name
       FROM offerings AS o
@@ -604,6 +607,10 @@ export class PostgresRetellOrchestrationStore implements RetellOrchestrationStor
     const idempotencyKey = `retell-payment-link:${workspace.id}:${input.callId}`;
     try {
       checkout = await this.db.begin(async (tx) => {
+        // Shared order with support and checkout: contact → sales context → sale.
+        await lockSupportContactV1(tx, input.contactId);
+        const contactReason = await contactRejection(tx);
+        if (contactReason) throw new PaymentLinkReservationError(contactReason);
         await tx`SELECT conversation_id FROM conversation_sales_context_states_v1
           WHERE workspace_id=${workspace.id}::uuid AND contact_id=${input.contactId}::uuid
             AND conversation_id=${input.conversationId}::uuid FOR UPDATE`;

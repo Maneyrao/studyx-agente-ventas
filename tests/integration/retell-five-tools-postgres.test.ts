@@ -1,6 +1,10 @@
+import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgres-whatsapp-route-store';
+import { stubWhatsAppPilotFixture } from '../helpers/whatsapp-pilot-fixture';
+import type { DbClient } from '@/lib/db/types';
+import { reserveVoicePromotionCheckoutV4 } from '@/features/calls/application/reserve-voice-promotion-checkout-v4';
 import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
 import { auditRetellTool, writeRetellReceipt } from '@/features/calls/adapters/retell-tool-audit';
-import { randomUUID } from 'node:crypto';
+import { randomInt, randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PostgresRetellOrchestrationStore } from '@/features/calls/adapters/postgres-retell-orchestration-store';
 import { hasRetellStripePayment } from '@/features/calls/adapters/retell-action-receipts';
@@ -11,7 +15,7 @@ import { reservePaymentLink } from '@/features/payments/application/reserve-paym
 import { retirePaymentForNegotiationV1 } from '@/features/payments/application/negotiation-payment-state';
 import { replacePendingCheckoutV1 } from '@/features/payments/application/replace-pending-checkout';
 import { recordPaymentEvent } from '@/features/payments/application/record-payment-event';
-import { openLocalTestDatabase } from '../helpers/db';
+import { openLocalTestDatabase, openIndependentLocalTestDatabases } from '../helpers/db';
 
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
@@ -140,6 +144,134 @@ async function callFixture(input: {
 }
 
 run('Retell five tools PostgreSQL adapter', () => {
+  it.each(['identity', 'support', 'quarantine', 'pilot'] as const)('revalidates a reserved voice package before reuse after %s changes', async change => {
+    const ids = await callFixture({ selectedPaymentPlan: 'one_time' });
+    const request = { call_id: ids.callId, workspace_id: ids.workspaceId, contact_id: ids.contactId,
+      conversation_id: ids.conversationId, paid_offering_id: ids.offeringId, paid_offering_code: 'retell_course',
+      plan_code: 'one_time' as const, payment_link_url: 'https://buy.stripe.com/voice-reuse-gates', promotional_course_codes: [] };
+    const first = await reserveVoicePromotionCheckoutV4(db!, request);
+    const [before] = await db!`SELECT registration_name,registration_email FROM payments WHERE id=${first.payment_id}::uuid`;
+    try {
+      if (change === 'identity') {
+        const [contact] = await db!`SELECT phone FROM contacts WHERE id=${ids.contactId}::uuid`;
+        vi.stubEnv('BUSINESS_WORKSPACE_SLUG', ids.workspaceSlug);
+        await seedWrittenCallIntakeV1({ phone: contact.phone, keep_existing_conversation: true,
+          nombre: 'Lead', apellido: 'Example', correo: 'changed@example.test' }, db!);
+      } else if (change === 'support') {
+        await db!`INSERT INTO contact_support_holds(workspace_id,contact_id,conversation_id,kind)
+          VALUES(${ids.workspaceId}::uuid,${ids.contactId}::uuid,${ids.conversationId}::uuid,'access')`;
+      } else if (change === 'quarantine') {
+        await db!`UPDATE payments SET pilot_quarantined_at=clock_timestamp(),pilot_quarantine_reason='PILOT_SCOPE_DENIED'
+          WHERE id=${first.payment_id}::uuid`;
+      } else {
+        const [contact] = await db!`SELECT phone FROM contacts WHERE id=${ids.contactId}::uuid`;
+        const scope = { workspaceId: ids.workspaceId, wabaId: String(randomInt(1_000_000, 9_999_999)), phoneNumberId: String(randomInt(1_000_000, 9_999_999)) };
+        const [thread] = await db!`INSERT INTO channel_threads(contact_id,provider,integration_id,channel,external_conversation_id,metadata)
+          VALUES(${ids.contactId}::uuid,'whatsapp_cloud',${scope.wabaId + ':' + scope.phoneNumberId},'whatsapp',${contact.phone.slice(1)},
+            ${db!.json({ workspace_id: ids.workspaceId, business_account_id: scope.wabaId, bot_phone_number_id: scope.phoneNumberId })}) RETURNING id`;
+        await db!`UPDATE conversations SET channel_thread_id=${thread.id}::uuid WHERE id=${ids.conversationId}::uuid`;
+        await new PostgresWhatsAppRouteStore(db!).create(scope, 'meta');
+        await db!`INSERT INTO studyx_private.whatsapp_scoped_identities(workspace_id,waba_id,phone_number_id,sender_id,contact_id,canonical_thread_id)
+          VALUES(${ids.workspaceId}::uuid,${scope.wabaId},${scope.phoneNumberId},${contact.phone.slice(1)},${ids.contactId}::uuid,${thread.id}::uuid)`;
+        vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED', 'true');
+        stubWhatsAppPilotFixture(scope, contact.phone, ['turn', 'message']); // payment permission withdrawn
+      }
+      await expect(reserveVoicePromotionCheckoutV4(db!, request)).rejects.toMatchObject({
+        code: change === 'identity' ? 'PAYMENT_CONTACT_CHANGED' : change === 'support' ? 'SUPPORT_HOLD_OPEN' : 'PILOT_SCOPE_DENIED',
+      });
+      expect(await db!`SELECT registration_name,registration_email FROM payments WHERE id=${first.payment_id}::uuid`).toEqual([before]);
+      expect(await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`).toHaveLength(1);
+    } finally { vi.unstubAllEnvs(); }
+  });
+
+  it.each([['Drift Name', 'drift@example.test'], [null, null]])('uses the written canonical identity when raw cache drifts (%s)', async (name, email) => {
+    const ids = await callFixture({ selectedPaymentPlan: 'one_time' });
+    await db!`UPDATE contacts SET name=${name},email=${email} WHERE id=${ids.contactId}::uuid`;
+    const store = new PostgresRetellOrchestrationStore(db!, { paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/canonical-voice' }, sendOutbound: sender().send });
+    expect(await store.requestAgentAPaymentLink({ callId: ids.callId, contactId: ids.contactId, conversationId: ids.conversationId,
+      workspaceSlug: ids.workspaceSlug, course: 'retell_course', paymentPlan: 'one_time' })).toMatchObject({ sent: true });
+    expect(await db!`SELECT registration_name,registration_email FROM payments WHERE contact_id=${ids.contactId}::uuid`)
+      .toEqual([{ registration_name: 'Lead Example', registration_email: 'lead@example.test' }]);
+    // Reservation does not repair a stale cache as a side effect.
+    expect(await db!`SELECT name,email FROM contacts WHERE id=${ids.contactId}::uuid`).toEqual([{ name, email }]);
+  });
+
+  it('never fills a retracted canonical email from the raw cache in a voice payment request', async () => {
+    const ids = await callFixture({ selectedPaymentPlan: 'one_time' });
+    await db!`UPDATE contacts SET contact_profile_v1=jsonb_set(jsonb_set(contact_profile_v1,
+      '{fields,correo,value}','null'::jsonb),'{fields,correo,status}','"retracted"'::jsonb),email='raw@example.test'
+      WHERE id=${ids.contactId}::uuid`;
+    const outbound = sender();
+    const store = new PostgresRetellOrchestrationStore(db!, { paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/canonical-voice' }, sendOutbound: outbound.send });
+    expect(await store.requestAgentAPaymentLink({ callId: ids.callId, contactId: ids.contactId, conversationId: ids.conversationId,
+      workspaceSlug: ids.workspaceSlug, course: 'retell_course', paymentPlan: 'one_time' }))
+      .toMatchObject({ sent: false, reason: 'CONTACT_EMAIL_REQUIRED' });
+    expect(outbound.calls).toHaveLength(0);
+    expect(await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`).toHaveLength(0);
+  });
+
+  it.each([['normal', false], ['voice_package', false], ['normal', true], ['voice_package', true]] as const)(
+    'locks the contact before sales context and sale in the %s voice path (retract=%s)', async (mode, retract) => {
+    const ids = await callFixture({ selectedPaymentPlan: 'one_time' });
+    const [holder, requester] = openIndependentLocalTestDatabases(2);
+    const [{ pid }] = await requester<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    let release!: () => void;
+    let acquired!: () => void;
+    let held!: DbClient;
+    const released = new Promise<void>(resolve => { release = resolve; });
+    const locked = new Promise<void>(resolve => { acquired = resolve; });
+    const holding = holder.begin(async tx => {
+      held = tx;
+      await tx`SELECT id FROM contacts WHERE id=${ids.contactId}::uuid FOR UPDATE`;
+      acquired();
+      await released;
+    });
+    let pending: Promise<unknown> | null = null;
+    try {
+      await locked;
+      const store = new PostgresRetellOrchestrationStore(requester, { paymentLinkResolver: { resolve: () => 'https://buy.stripe.com/lock-voice' }, sendOutbound: sender().send });
+      pending = (mode === 'normal' ? store.requestAgentAPaymentLink({ callId: ids.callId, contactId: ids.contactId,
+        conversationId: ids.conversationId, workspaceSlug: ids.workspaceSlug, course: 'retell_course', paymentPlan: 'one_time' })
+        : reserveVoicePromotionCheckoutV4(requester, { call_id: ids.callId, workspace_id: ids.workspaceId,
+          contact_id: ids.contactId, conversation_id: ids.conversationId, paid_offering_id: ids.offeringId,
+          paid_offering_code: 'retell_course', plan_code: 'one_time', payment_link_url: 'https://buy.stripe.com/lock-voice',
+          promotional_course_codes: [] })).then(result => result, error => error);
+      let waiting = false;
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        const [activity] = await db!`SELECT wait_event_type FROM pg_stat_activity WHERE pid=${pid}`;
+        if (activity?.wait_event_type === 'Lock') { waiting = true; break; }
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      expect(waiting).toBe(true);
+      // While it waits on the contact, the requester must not own either later lock.
+      await held`SELECT conversation_id FROM conversation_sales_context_states_v1
+        WHERE workspace_id=${ids.workspaceId}::uuid AND conversation_id=${ids.conversationId}::uuid FOR UPDATE NOWAIT`;
+      const [sale] = await held<Array<{ acquired: boolean }>>`SELECT pg_try_advisory_xact_lock(hashtextextended(
+        ${`payment-sale:${ids.workspaceId}:${ids.contactId}:${ids.offeringId}`}::text,0)) AS acquired`;
+      expect(sale.acquired).toBe(true);
+      if (retract) await held`UPDATE contacts SET contact_profile_v1=jsonb_set(jsonb_set(contact_profile_v1,
+        '{fields,correo,value}','null'::jsonb),'{fields,correo,status}','"retracted"'::jsonb)
+        WHERE id=${ids.contactId}::uuid`;
+      release();
+      await holding;
+      const result = await pending;
+      if (retract) {
+        expect(result).toMatchObject(mode === 'normal'
+          ? { sent: false, reason: 'CONTACT_EMAIL_REQUIRED' } : { code: 'PAYMENT_CONTACT_REQUIRED' });
+        expect(await db!`SELECT id FROM payments WHERE contact_id=${ids.contactId}::uuid`).toHaveLength(0);
+      } else {
+        expect(result).not.toBeInstanceOf(Error);
+        expect(result).toMatchObject(mode === 'normal' ? { sent: true } : { payment_id: expect.any(String) });
+      }
+    } finally {
+      release();
+      await holding;
+      await pending;
+      await Promise.all([holder.end(), requester.end()]);
+    }
+  });
+
   it('requires a Stripe paid event for the exact voice package and call', async () => {
     const ids = await callFixture();
     const [bonus] = await db!`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type)
