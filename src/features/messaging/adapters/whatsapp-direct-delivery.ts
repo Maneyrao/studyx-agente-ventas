@@ -12,7 +12,7 @@ import { loadMessagingChannelsConfig } from '@/lib/config';
 import { evaluateSendEligibility } from '../domain/eligibility';
 import { ConfirmedChannelError, type WhatsAppMediaChannel } from '../ports/message-channel';
 import type { WhatsAppScope, WhatsAppRouteStore } from '../ports/whatsapp-route';
-import { PostgresWhatsAppRouteStore, isWhatsAppNumberBusyForOtherContact } from './postgres-whatsapp-route-store';
+import { PostgresWhatsAppRouteStore, isWhatsAppNumberBusyForOtherContact, hasUncertainWhatsAppSendForContact } from './postgres-whatsapp-route-store';
 import { PostgresChannelIdentityStore } from './postgres-channel-identity-store';
 import { WhatsAppCloudChannel } from './whatsapp-cloud.channel';
 
@@ -185,7 +185,9 @@ export async function sendAuthorizedWhatsAppParts(i: DirectWhatsAppInput, deps: 
       const row = await loadPart(db, i, part);
       const busy = row && await isWhatsAppNumberBusyForOtherContact(db, i.scope, 'meta', i.revision, row.contact_id,
         {kind:'part',outboundId:part.id,attempt:part.attempt,traceId:i.traceId});
-      results.push(held(busy ? 'WHATSAPP_NUMBER_BUSY' : 'ROUTE_OWNER_OR_REVISION_CHANGED')); break;
+      // This contact's own earlier send is unconfirmed: the new turn waits for it to settle or time out, it is not dropped.
+      const ownUncertain = row && !busy && await hasUncertainWhatsAppSendForContact(db, i.scope, row.contact_id);
+      results.push(held(busy ? 'WHATSAPP_NUMBER_BUSY' : ownUncertain ? 'WHATSAPP_CONTACT_SEND_UNCERTAIN' : 'ROUTE_OWNER_OR_REVISION_CHANGED')); break;
     }
     let disposition: 'confirmed' | 'not_sent' | 'uncertain' = 'not_sent';
     try {
