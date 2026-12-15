@@ -885,7 +885,14 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
         SET status = ${projectedStatus}, analysis_status = ${projection.analysisStatus},
             result = ${canonicalResult},
             started_at = CASE WHEN ${projectedStatus} IN ('in_progress', 'completed') THEN COALESCE(started_at, now()) ELSE started_at END,
-            completed_at = CASE WHEN ${projectedStatus} IN ('completed', 'failed', 'no_answer', 'timed_out', 'cancelled') THEN COALESCE(completed_at, now()) ELSE completed_at END
+            completed_at = CASE WHEN ${projectedStatus} IN ('completed', 'failed', 'no_answer', 'timed_out', 'cancelled') THEN COALESCE(completed_at, now()) ELSE completed_at END,
+            -- C-21: the follow-up normally runs from after(); if that dies, this durable marker lets the
+            -- retell-recovery sweep take it (the 3 min gap avoids racing the live after(); the send is
+            -- idempotent via post-call:<id>). Only the first terminal projection arms it.
+            post_call_followup_next_at = CASE
+              WHEN completed_at IS NULL AND post_call_followup_next_at IS NULL AND post_call_followup_attempts = 0
+                AND ${projectedStatus} IN ('completed', 'failed', 'no_answer', 'timed_out', 'cancelled')
+              THEN now() + interval '3 minutes' ELSE post_call_followup_next_at END
         WHERE id = ${callId}::uuid
       `;
       return { ...projection, status: projectedStatus, result: canonicalResult };

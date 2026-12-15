@@ -91,4 +91,20 @@ run('PostgresCallStore', () => {
     await expect(store.appendEvent(event)).resolves.toBe('duplicate');
     await expect(store.appendEvent({ ...event, sequence: 2 })).rejects.toThrow('CALL_EVENT_REPLAY_CONFLICT');
   });
+
+  it('leaves a durable follow-up retry marker when a call reaches a terminal status (C-21)', async () => {
+    const { callId } = await fixture();
+    const store = new PostgresCallStore(db!);
+    const base = { schema_version: 1 as const, call_id: callId, provider: 'telegram_sandbox' as const };
+    await store.appendEvent({ ...base, event_id: `started:${randomUUID()}`, event_type: 'started', sequence: 1,
+      occurred_at: '2026-08-16T12:00:00.000Z', payload: { event_type: 'started', started_at: '2026-08-16T12:00:00.000Z' } });
+    const [before] = await db!`SELECT post_call_followup_next_at AS next_at FROM call_sessions WHERE id = ${callId}::uuid`;
+    expect(before.next_at).toBeNull();
+    await store.appendEvent({ ...base, event_id: `ended:${randomUUID()}`, event_type: 'ended', sequence: 2,
+      occurred_at: '2026-08-16T12:01:00.000Z',
+      payload: { event_type: 'ended', ended_at: '2026-08-16T12:01:00.000Z', duration_seconds: 60, disconnection_reason: 'agent_hangup' } });
+    const [after] = await db!`SELECT status, post_call_followup_next_at > now() + interval '2 minutes' AS later,
+      post_call_followup_next_at < now() + interval '4 minutes' AS soon FROM call_sessions WHERE id = ${callId}::uuid`;
+    expect(after).toMatchObject({ status: 'completed', later: true, soon: true });
+  });
 });
