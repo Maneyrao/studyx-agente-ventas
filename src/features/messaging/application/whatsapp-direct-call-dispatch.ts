@@ -106,12 +106,6 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
       return true;
     },
   });
-  // C-14: an ambiguous dispatch with no event after N minutes is closed as failed (never re-dialled);
-  // the claim below then reports `failed`, which releases the chat and runs the usual failed-call follow-up.
-  const ambiguousMinutes = Number(process.env.XENDRA_AMBIGUOUS_EXPIRY_MINUTES);
-  if (await store.expireAmbiguousDispatch(callId, Number.isFinite(ambiguousMinutes) && ambiguousMinutes > 0 ? ambiguousMinutes : 15)) {
-    logger.error({ event: 'calls.dispatch_ambiguous_expired', call_id: callId, reason: 'XENDRA_AMBIGUOUS_EXPIRED', trace_id: traceId });
-  }
   const configured = async () => {
     const [{ buildDispatchVoiceProvider }, { loadVoiceDispatchConfig }] = await Promise.all([
       import('@/app/api/agent/calls/[call_id]/dispatch/route-dependencies'), import('@/lib/config'),
@@ -123,6 +117,17 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
     findCallByInternalId: async id => (await configured()).findCallByInternalId(id),
     cancelCall: async id => (await configured()).cancelCall(id),
   };
+  // C-14: an ambiguous dispatch with no event after N minutes is closed as failed (never re-dialled); the claim below
+  // then reports `failed`, which releases the chat. Only when the provider confirms it has no such call: a provider whose
+  // lookup finds it (Retell) is attached by dispatchCall instead, and a failed lookup keeps the call fenced.
+  const configuredMinutes = Number(process.env.XENDRA_AMBIGUOUS_EXPIRY_MINUTES);
+  const ambiguousMinutes = Number.isFinite(configuredMinutes) && configuredMinutes > 0 ? configuredMinutes : 15;
+  const [stale] = await db<{ id: string }[]>`SELECT id FROM call_sessions WHERE id=${callId}::uuid
+    AND status='dispatch_ambiguous' AND provider_call_id IS NULL AND updated_at < now() - make_interval(mins => ${ambiguousMinutes})`;
+  if (stale && await provider.findCallByInternalId(callId).then(found => found === null, () => false)
+    && await store.expireAmbiguousDispatch(callId, ambiguousMinutes)) {
+    logger.error({ event: 'calls.dispatch_ambiguous_expired', call_id: callId, reason: 'XENDRA_AMBIGUOUS_EXPIRED', trace_id: traceId });
+  }
   const fencedProvider: VoiceProvider = {findCallByInternalId:id=>provider.findCallByInternalId(id),cancelCall:id=>provider.cancelCall(id), placeCall:async input=>{
     const [call]=await db<{contact_id:string;conversation_id:string}[]>`SELECT contact_id,conversation_id FROM call_sessions WHERE pilot_quarantined_at IS NULL AND id=${callId}::uuid`;
     if(!call || !await isDirectCallDestinationAllowed(db,{workspaceId:scope.workspaceId,contactId:call.contact_id,conversationId:call.conversation_id},input.phoneE164,callId)) throw new Error('PILOT_CALL_SCOPE_DENIED');

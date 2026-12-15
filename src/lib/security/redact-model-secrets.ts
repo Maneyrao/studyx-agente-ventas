@@ -5,10 +5,12 @@
  * loses the shared initial Central password. Reads the env at call time and never logs it.
  */
 export const MODEL_SECRET_PLACEHOLDER = '[REDACTED]';
+const MIN_SECRET_LENGTH = 6;
 
 function modelSecrets(): string[] {
   const password = process.env.CENTRAL_CARGA_INITIAL_PASSWORD;
-  return password ? [password] : [];
+  // A very short value would also match prices or phone digits in the model context; the deployment must use a real one.
+  return password && password.length >= MIN_SECRET_LENGTH ? [password] : [];
 }
 
 export function redactModelSecrets<T extends string | null | undefined>(text: T): T {

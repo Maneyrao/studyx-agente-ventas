@@ -3,6 +3,7 @@
 -- still pending/leased and was received in the last 24 h (jobs_due partial index, primary-key join). Completed history is not
 -- re-labelled: nothing would process it anyway. A policy change keeps applying to every capture that has not been processed.
 BEGIN;
+SET LOCAL lock_timeout = '5s';
 CREATE INDEX IF NOT EXISTS whatsapp_inbox_unjobbed_public ON studyx_private.whatsapp_webhook_inbox (workspace_id,business_account_id,phone_number_id)
  WHERE job_enqueued_at IS NULL AND pilot_quarantined_at IS NULL AND kind='message';
 

@@ -2,6 +2,10 @@
 -- discover that nearly all of them already had a job. A capture is now marked when its job is enqueued, and a partial
 -- index holds only the ones still waiting for it, so the claim's cost follows the unprocessed backlog, not history.
 -- Additive: code that predates the marker keeps working (its jobs are adopted by the next claim, never duplicated).
+-- Production: count the inbox first and apply off-peak. lock_timeout makes the migration fail fast (and retryable)
+-- instead of queueing every webhook capture behind a long-held lock; statement_timeout bounds the backfill.
+SET lock_timeout = '5s';
+SET statement_timeout = '15min';
 ALTER TABLE studyx_private.whatsapp_webhook_inbox ADD COLUMN IF NOT EXISTS job_enqueued_at timestamptz;
 UPDATE studyx_private.whatsapp_webhook_inbox e SET job_enqueued_at=now()
  WHERE e.job_enqueued_at IS NULL AND EXISTS (SELECT 1 FROM studyx_private.whatsapp_inbox_jobs j WHERE j.capture_id=e.id);
@@ -85,3 +89,6 @@ BEGIN
   RETURN;
  END LOOP;
 END $$;
+
+RESET lock_timeout;
+RESET statement_timeout;

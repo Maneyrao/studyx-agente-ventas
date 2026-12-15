@@ -15,6 +15,8 @@ export const REQUIRED_SCHEMA_FUNCTIONS = [
   'studyx_private.whatsapp_timeout_uncertain_sends(uuid,text,text)',
   'studyx_private.whatsapp_release_quarantine(text,timestamp with time zone,timestamp with time zone,boolean,boolean)',
   'studyx_private.ops_obligations(integer)',
+  'studyx_private.post_sale_reconcile_ambiguous(interval)',
+  'public.payment_requires_reconciliation_v1(uuid)',
 ] as const;
 export const REQUIRED_SCHEMA_TABLES = [
   'studyx_private.whatsapp_system_jobs',

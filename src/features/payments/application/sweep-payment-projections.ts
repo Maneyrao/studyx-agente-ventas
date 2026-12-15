@@ -44,7 +44,8 @@ export async function sweepPaymentProjections(deps: PaymentProjectionSweepDeps):
   const result: PaymentProjectionSweepResult = { candidates: rows.length, projected: 0, skipped: 0 };
   for (const row of rows) {
     if (deps.hasBudget && !deps.hasBudget()) break;
-    const outcome = await deps.project({ paymentId: row.id, traceId: crypto.randomUUID() });
+    // One payment that always fails must not starve the rest of the sweep.
+    const outcome = await deps.project({ paymentId: row.id, traceId: crypto.randomUUID() }).catch(() => 'failed' as const);
     if (outcome === 'created_or_updated') result.projected += 1; else result.skipped += 1;
   }
   if (result.candidates > 0) {
