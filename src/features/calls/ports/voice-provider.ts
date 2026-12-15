@@ -12,6 +12,11 @@ export interface PlaceVoiceCallInput {
 }
 
 export interface VoiceProvider {
+  /**
+   * True only when `findCallByInternalId` really asks the provider (a `null` then means "no such call").
+   * Absent/false: the lookup is a stub that always returns null, so `null` proves nothing.
+   */
+  readonly supportsLookupByInternalId?: boolean;
   placeCall(input: PlaceVoiceCallInput): Promise<{ providerCallId: string; acceptedAt: string }>;
   findCallByInternalId(callId: string): Promise<{ providerCallId: string } | null>;
   cancelCall(providerCallId: string): Promise<void>;

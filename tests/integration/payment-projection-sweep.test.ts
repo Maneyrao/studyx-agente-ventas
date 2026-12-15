@@ -76,4 +76,35 @@ run('payment projection sweep (C-22)', () => {
     await sweepPaymentProjections({ db: db!, limit: 500, project: async ({ paymentId }) => { seen.push(paymentId); return 'skipped'; } });
     expect(seen).not.toContain(subject.payment);
   });
+
+  it('rotates: permanent failures back off and yield their slots to new payments (limit < failures)', async () => {
+    const stuck = [] as string[];
+    for (let i = 0; i < 4; i++) stuck.push((await paidPayment(10 + i)).payment);
+    const fresh = (await paidPayment(1)).payment;
+    const ours = new Set([...stuck, fresh]);
+    const tried: string[] = [];
+    const project = async ({ paymentId }: { paymentId: string }) => {
+      if (ours.has(paymentId)) tried.push(paymentId);
+      if (paymentId === fresh) return 'created_or_updated' as const;
+      throw new Error('permanent failure');
+    };
+    // Other tests' payments share the table: bound each pass to what we own by sweeping until our rows are all attempted.
+    for (let pass = 0; pass < 20 && !tried.includes(fresh); pass++) {
+      await sweepPaymentProjections({ db: db!, limit: 3, project });
+    }
+    expect(tried).toContain(fresh);
+    // Each failing payment was tried once before any was tried twice (rotation), and none is retried inside its backoff.
+    const counts = stuck.map(id => tried.filter(t => t === id).length);
+    expect(Math.max(...counts)).toBeLessThanOrEqual(1);
+    const before = tried.length;
+    await sweepPaymentProjections({ db: db!, limit: 500, project });
+    expect(tried.slice(before).filter(t => stuck.includes(t))).toEqual([]);
+    // After the backoff elapses it is retried (and the attempt counter grows).
+    await db!`UPDATE studyx_private.payment_projection_sweep_attempts SET last_attempt_at = now() - interval '7 hours' WHERE payment_id = ANY(${stuck}::uuid[])`;
+    await sweepPaymentProjections({ db: db!, limit: 500, project });
+    expect(stuck.every(id => tried.includes(id))).toBe(true);
+    const [row] = await db!`SELECT attempts FROM studyx_private.payment_projection_sweep_attempts WHERE payment_id = ${stuck[0]}::uuid`;
+    expect(row.attempts).toBe(2);
+    expect((await db!`SELECT 1 FROM studyx_private.payment_projection_sweep_attempts WHERE payment_id = ${fresh}::uuid`).length).toBe(0);
+  });
 });

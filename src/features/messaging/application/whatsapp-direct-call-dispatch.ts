@@ -20,7 +20,7 @@ import { inspectDirectCallConsent, directCallAcknowledgementDelivered } from '..
 import { ownsWhatsAppTurnRoute } from '../adapters/whatsapp-turn-ownership';
 import { PostgresWhatsAppRouteStore, isWhatsAppNumberBusyForOtherContact } from '../adapters/postgres-whatsapp-route-store';
 import { PostgresChannelIdentityStore } from '../adapters/postgres-channel-identity-store';
-import { expireAmbiguousDispatchIfProviderHasNoCall } from './ambiguous-dispatch-expiry';
+import { expireAmbiguousDispatchIfNoEvidenceOfCall } from './ambiguous-dispatch-expiry';
 import { evaluateSendEligibility } from '../domain/eligibility';
 import type { WhatsAppScope, WhatsAppRouteReservation } from '../ports/whatsapp-route';
 
@@ -118,16 +118,24 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
     findCallByInternalId: async id => (await configured()).findCallByInternalId(id),
     cancelCall: async id => (await configured()).cancelCall(id),
   };
-  // C-14: an ambiguous dispatch with no event after N minutes is closed as failed (never re-dialled); the claim below
-  // then reports `failed`, which releases the chat. Only when the provider confirms it has no such call: a provider whose
-  // lookup finds it (Retell) is attached by dispatchCall instead, and a failed lookup keeps the call fenced.
+  // C-14: an ambiguous dispatch with no provider id after N minutes is closed as failed (never re-dialled); the claim below
+  // then reports `failed`, which releases the chat. With a provider that supports lookup the provider must confirm it has no
+  // such call; with Xendra (no lookup) the call must instead have produced no call_event at all in those N minutes.
   const configuredMinutes = Number(process.env.XENDRA_AMBIGUOUS_EXPIRY_MINUTES);
   const ambiguousMinutes = Number.isFinite(configuredMinutes) && configuredMinutes > 0 ? configuredMinutes : 15;
   const [stale] = await db<{ id: string }[]>`SELECT id FROM call_sessions WHERE id=${callId}::uuid
     AND status='dispatch_ambiguous' AND provider_call_id IS NULL AND updated_at < now() - make_interval(mins => ${ambiguousMinutes})`;
-  if (await expireAmbiguousDispatchIfProviderHasNoCall({ stale: Boolean(stale), callId,
-    findCallByInternalId: id => provider.findCallByInternalId(id), expire: () => store.expireAmbiguousDispatch(callId, ambiguousMinutes) })) {
-    logger.error({ event: 'calls.dispatch_ambiguous_expired', call_id: callId, reason: 'XENDRA_AMBIGUOUS_EXPIRED', trace_id: traceId });
+  if (stale) {
+    const resolved = deps.provider ?? await configured();
+    const expiry = await expireAmbiguousDispatchIfNoEvidenceOfCall({ stale: true, callId,
+      provider: { supportsLookupByInternalId: resolved.supportsLookupByInternalId, findCallByInternalId: id => resolved.findCallByInternalId(id) },
+      hasCorrelatedEvents: async id => (await db`SELECT 1 FROM call_events WHERE call_id=${id}::uuid LIMIT 1`).length > 0,
+      expire: reason => store.expireAmbiguousDispatch(callId, ambiguousMinutes, { requireNoEvents: reason === 'NO_EVENTS_IN_WINDOW' }) });
+    if (expiry.expired) {
+      logger.error({ event: 'calls.dispatch_ambiguous_expired', call_id: callId, reason: expiry.reason,
+        detail: expiry.reason === 'NO_EVENTS_IN_WINDOW' ? `sin eventos en ${ambiguousMinutes} min` : 'el proveedor confirma que no existe',
+        trace_id: traceId });
+    }
   }
   const fencedProvider: VoiceProvider = {findCallByInternalId:id=>provider.findCallByInternalId(id),cancelCall:id=>provider.cancelCall(id), placeCall:async input=>{
     const [call]=await db<{contact_id:string;conversation_id:string}[]>`SELECT contact_id,conversation_id FROM call_sessions WHERE pilot_quarantined_at IS NULL AND id=${callId}::uuid`;

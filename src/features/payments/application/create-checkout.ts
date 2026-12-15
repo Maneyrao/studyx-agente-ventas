@@ -1,4 +1,4 @@
-import { isPilotPaymentEffectAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotPaymentEffectAllowed, isPilotScopeConfigInvalid } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
 import { jsonbParam } from '@/lib/db/json';
 import {
@@ -89,6 +89,8 @@ export async function createCheckout(
 
   const allowed=()=>isPilotPaymentEffectAllowed(db,{paymentId:payment.id,workspaceId:payment.workspace_id,contactId:payment.contact_id},'payment');
   if(payment.pilot_quarantined_at || !await allowed()){
+    // C-01: a broken scope config must not quarantine a payment; the caller retries once the config is fixed.
+    if(!payment.pilot_quarantined_at && isPilotScopeConfigInvalid()) throw new CheckoutCreationError('PILOT_CONFIG_INVALID');
     await db`UPDATE payments SET pilot_quarantined_at=coalesce(pilot_quarantined_at,clock_timestamp()),pilot_quarantine_reason='PILOT_SCOPE_DENIED' WHERE id=${payment.id}::uuid`;
     throw new CheckoutCreationError('PILOT_SCOPE_DENIED');
   }

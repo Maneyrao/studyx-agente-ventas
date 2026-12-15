@@ -43,6 +43,30 @@ run('readiness gate: schema objects, cron heartbeat and obligations (C-04, C-34)
     } catch (e) { if (e !== rollback) throw e; }
   });
 
+  it.each([
+    ['a column added by a later migration', 'ALTER TABLE studyx_private.whatsapp_webhook_inbox DROP COLUMN job_enqueued_at CASCADE',
+      /whatsapp_webhook_inbox\.job_enqueued_at \(migration 20261215030001\)/u],
+    ['an index', 'DROP INDEX studyx_private.whatsapp_inbox_unjobbed_public',
+      /whatsapp_inbox_unjobbed_public \(index, migration 20261215050002\)/u],
+    ['a function redefined in place (030002 settle result)', `CREATE OR REPLACE FUNCTION studyx_private.whatsapp_inbox_settle_result(capture uuid,claim_token uuid,success boolean,
+      retry_ms integer,held boolean,decision uuid,reason text,classification text) RETURNS boolean LANGUAGE sql AS $$ SELECT false $$`,
+      /whatsapp_inbox_settle_result.*definition predates migration 20261215030002/u],
+    ['a function redefined in place (050002 public quarantine)', `CREATE OR REPLACE FUNCTION studyx_private.whatsapp_public_quarantine(w uuid,a text,p text)
+      RETURNS void LANGUAGE sql AS $$ SELECT 1 $$`, /whatsapp_public_quarantine.*definition predates migration 20261215050002/u],
+  ])('names %s that a missed migration leaves behind (C-04)', async (_name, ddl, expected) => {
+    const db = clients[0];
+    const rollback = new Error('rollback');
+    try {
+      await db.begin(async tx => {
+        await tx.unsafe(ddl);
+        const report = await inspectWhatsAppDirectReadiness(tx, {});
+        expect(report.missing_schema_objects?.join('|')).toMatch(expected);
+        expect(report.checks.find(c => c.name === 'schema_objects')).toMatchObject({ ready: false, reason: 'SCHEMA_OBJECTS_MISSING' });
+        throw rollback;
+      });
+    } catch (e) { if (e !== rollback) throw e; }
+  });
+
   it('counts a stuck payment checkout as an open obligation', async () => {
     const db = clients[0];
     const rollback = new Error('rollback');

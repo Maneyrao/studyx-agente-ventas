@@ -1,4 +1,4 @@
-import { isPilotPaymentEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
+import { isPilotPaymentEffectAllowed, isPilotScopeConfigInvalid, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { lockPaymentSaleV1, paymentSaleScopeV1 } from '@/features/payments/application/negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
 import { sql as orchestratorSql } from '@/lib/db/orchestrator';
@@ -128,6 +128,8 @@ export async function runEnrollmentWorker(
 
   while (result.claimed < limit) {
     if (deadlineMs - (now() - startedAt) < MIN_JOB_BUDGET_MS) break;
+    // C-01: with a broken pilot scope config nothing is claimed (a claim would burn an attempt per cycle); jobs stay pending.
+    if (isPilotScopeConfigInvalid()) break;
     await quarantinePilotEffectQueue(sql,'enrollment');
     const line = loadDeploymentLine();
     const claimed = input.scoped ? await sql<ClaimedJob[]>`

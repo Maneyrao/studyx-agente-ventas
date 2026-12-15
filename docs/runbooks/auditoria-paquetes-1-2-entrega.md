@@ -9,7 +9,7 @@ Todo pasó por revisión de `architect` (plan y rama final). No se tocó producc
 ### Plata y credenciales
 | ID | Antes | Ahora |
 |---|---|---|
-| X-01 | Un corte a mitad del webhook de Stripe (Payment Link) dejaba el pago cobrado e ignorado, sin alta | El replay completa el attachment y el pago llega a `paid` + alta. Detector de pagos ya rotos: `scripts/detect-stuck-creating-checkout.mts` (solo lectura, `DETECT_DATABASE_URL`) |
+| X-01 | Un corte a mitad del webhook de Stripe (Payment Link) dejaba el pago cobrado e ignorado, sin alta | El replay completa el attachment y el pago llega a `paid` + alta. Detector de pagos ya rotos: `scripts/detect-stuck-creating-checkout.mts` (solo lectura, `DETECT_DATABASE_URL`). **Reenviar el evento desde Stripe NO repara un pago ya roto** (el evento quedó `ignored` y se deduplica); la reparación soportada es `scripts/repair-stuck-creating-checkout.mts` (ver «Reparar pagos ya atascados») |
 | X-02 | La contraseña inicial de la Central viajaba a DeepSeek en el historial | Se redacta en lectura en todo lo que va al modelo. Lo que recibe el alumno no cambia. Detector: `scripts/detect-model-secret-leaks.sql` |
 | C-07 | Aviso de acceso en `ambiguous` para siempre | Reconciliador cada minuto: `sent` si hay evidencia; reencola si nunca salió (sin doble envío); si no, `needs_review` + alerta |
 | C-06 | Pago con ventana de 24 h cerrada: bucle infinito | Reintenta cada 10 min; a las 24 h, `needs_template` + alerta (envío manual hasta tener plantilla) |
@@ -23,7 +23,7 @@ Todo pasó por revisión de `architect` (plan y rama final). No se tocó producc
 | C-20 | Un ítem malformado tiraba todo el webhook | Se descarta solo el ítem (log con conteo) y se captura el resto |
 | C-08 | Envío incierto: el siguiente mensaje del lead se perdía | El turno espera (máx. 15 min) y después queda retenido con motivo; timeout marcado `WHATSAPP_SEND_UNCONFIRMED_TIMEOUT` + alerta. No reenvía |
 | C-09 | Un corte de DB de ~9 min mataba los mensajes | El deadline propio y la DB caída no cuentan como falla durante 30 min; error del claim queda logueado |
-| C-14 | Llamada Xendra ambigua congelaba el chat | A los 15 min, si el proveedor confirma que no existe, se cierra `failed` (`XENDRA_AMBIGUOUS_EXPIRED`). Nunca vuelve a llamar |
+| C-14 | Llamada Xendra ambigua congelaba el chat | A los 15 min se cierra `failed`, nunca vuelve a llamar. El proveedor declara si soporta consulta por id interno: Retell sí (debe confirmar que no existe → `XENDRA_AMBIGUOUS_EXPIRED`); Xendra **no** (su consulta siempre devuelve null y no prueba nada) → exige además que la llamada no tenga ningún `call_event` en la ventana (→ `AMBIGUOUS_NO_EVENTS_EXPIRED`, log «sin eventos en N min»). Un evento tardío que llegue después se registra pero no reabre la llamada: si la llamada existió igual, se pierde la correlación. Pendiente con Xendra: que consulten por `internal_call_id` o deduplicar por él |
 | C-21 | Seguimiento post-llamada dependía de `after()` | Reintento durable a los 3 min desde el cron |
 
 ### Operación
@@ -71,6 +71,13 @@ El código viejo funciona contra el esquema nuevo. El código nuevo **no** contr
 ### 4. Después
 - Primer barrido del reconciliador de postventa: va a resolver o pasar a `needs_review` los `ambiguous` viejos. Revisar los `needs_review`.
 - **Rotar `CENTRAL_CARGA_INITIAL_PASSWORD`** (es global y ya viajó al modelo). Conviene 6+ caracteres: más cortos se redactan solo como palabra suelta.
+
+### Reparar pagos ya atascados (X-01) — después del deploy del código
+1. Detectar (solo lectura): `DETECT_DATABASE_URL=... npx tsx scripts/detect-stuck-creating-checkout.mts`.
+2. Verificar cada cobro en el panel de Stripe (sesión `provider_session_id`, estado `paid`, monto).
+3. Dry-run (por defecto, no escribe): `REPAIR_DATABASE_URL=... npx tsx scripts/repair-stuck-creating-checkout.mts --allow-remote [--payment-id <uuid>]`. Usa SOLO `REPAIR_DATABASE_URL` (nunca `DATABASE_URL`) y rechaza hosts no locales sin `--allow-remote`. No llama a Stripe: verifica contra el evento `paid` ya guardado (misma sesión, `payment_status=paid`; el monto ya coincidió al guardarlo como `paid`, uno que no coincidía queda como `checkout_amount_mismatch` y no es candidato).
+4. Aplicar: mismo comando con `--apply`. Registra `repair:<event_id>:attach` y `repair:<event_id>` (auditoría en el `payload`: evento origen, operador, fecha) por el mismo reductor: `creating_checkout→pending→paid` y UN `fulfillment_jobs`. Es idempotente; un pago con suplantación/caso de conciliación o con otro pago `paid` de la misma venta se omite (`skip`) y va a revisión manual.
+5. Luego la proyección a Sheets y la postventa las toma el barrido (pagos `paid` recientes); si el pago es más viejo que 48 h, proyectarlo a mano.
 
 ## Cambios de comportamiento a conocer
 - `needs_template` y `held` tras 15 min son terminales: antes las credenciales salían solas al reabrirse la ventana; ahora avisa y hace falta una persona.

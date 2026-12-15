@@ -1,5 +1,6 @@
 import type {DbClient} from '@/lib/db/types';
-import {REQUIRED_SCHEMA_FUNCTIONS,REQUIRED_SCHEMA_TABLES} from '../domain/required-schema';
+import {jsonbParam} from '@/lib/db/json';
+import {REQUIRED_FUNCTION_MARKERS,REQUIRED_SCHEMA_COLUMNS,REQUIRED_SCHEMA_FUNCTIONS,REQUIRED_SCHEMA_INDEXES,REQUIRED_SCHEMA_TABLES} from '../domain/required-schema';
 import {inspectWhatsAppDirectEnvironment,type WhatsAppCapabilityCheck} from '../domain/whatsapp-direct-readiness';
 async function bounded<T>(query:PromiseLike<T>&{cancel?:()=>unknown}):Promise<T>{
  let timer:ReturnType<typeof setTimeout>|undefined;
@@ -64,7 +65,19 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
   checks.push({name:'application_database_role',required:false,ready:proof?.application_role===true,configured:true,reason:proof?.application_role?null:'DATABASE_ROLE_NOT_APPLICATION'});
   try{
    const missing=await bounded(db<{name:string}[]>`SELECT s AS name FROM unnest(${[...REQUIRED_SCHEMA_FUNCTIONS]}::text[]) s WHERE to_regprocedure(s) IS NULL
-     UNION ALL SELECT t FROM unnest(${[...REQUIRED_SCHEMA_TABLES]}::text[]) t WHERE to_regclass(t) IS NULL`);
+     UNION ALL SELECT t FROM unnest(${[...REQUIRED_SCHEMA_TABLES]}::text[]) t WHERE to_regclass(t) IS NULL
+     UNION ALL SELECT c.table_name||'.'||c.column_name||' (migration '||c.migration||')'
+       FROM jsonb_to_recordset(${jsonbParam(db,REQUIRED_SCHEMA_COLUMNS.map(c=>({table_name:c.table,column_name:c.column,migration:c.migration})))})
+         AS c(table_name text,column_name text,migration text)
+       WHERE to_regclass(c.table_name) IS NULL OR NOT EXISTS(SELECT 1 FROM pg_attribute a WHERE a.attrelid=to_regclass(c.table_name)
+         AND a.attname=c.column_name AND a.attnum>0 AND NOT a.attisdropped)
+     UNION ALL SELECT i.name||' (index, migration '||i.migration||')'
+       FROM jsonb_to_recordset(${jsonbParam(db,[...REQUIRED_SCHEMA_INDEXES])}) AS i(name text,migration text)
+       WHERE NOT EXISTS(SELECT 1 FROM pg_index x WHERE x.indexrelid=to_regclass(i.name) AND x.indisvalid AND x.indisready)
+     UNION ALL SELECT m.signature||' (definition predates migration '||m.migration||')'
+       FROM jsonb_to_recordset(${jsonbParam(db,[...REQUIRED_FUNCTION_MARKERS])}) AS m(signature text,marker text,migration text)
+       WHERE to_regprocedure(m.signature) IS NOT NULL
+         AND position(m.marker in pg_get_functiondef(to_regprocedure(m.signature)))=0`);
    missingSchema=missing.map(row=>row.name);
   }catch{missingSchema=null;}
   add('schema_objects',missingSchema!==null&&missingSchema.length===0,missingSchema===null?'SCHEMA_OBJECTS_UNKNOWN':'SCHEMA_OBJECTS_MISSING');
