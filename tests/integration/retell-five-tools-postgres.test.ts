@@ -1,3 +1,4 @@
+import { seedWrittenCallIntakeV1 } from '../helpers/call-intake-fixtures';
 import { auditRetellTool, writeRetellReceipt } from '@/features/calls/adapters/retell-tool-audit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, describe, expect, it, vi } from 'vitest';
@@ -45,7 +46,7 @@ async function fixture(input: {
     RETURNING id
   `;
   const workspaceId = workspaces[0].id;
-  const contacts = await db!<Array<{ id: string }>>`
+  const contacts = await db!<Array<{ id: string; phone: string }>>`
     INSERT INTO contacts (phone, channel_origin, name, email)
     VALUES (
       ${`+54911${randomUUID().replace(/\D/gu, '').padEnd(8, '1').slice(0, 8)}`},
@@ -53,9 +54,10 @@ async function fixture(input: {
       ${['name', 'both'].includes(input.omitIdentity ?? '') ? null : 'Lead Example'},
       ${['email', 'both'].includes(input.omitIdentity ?? '') ? null : 'lead@example.test'}
     )
-    RETURNING id
+    RETURNING id,phone
   `;
   const contactId = contacts[0].id;
+  if (!input.omitIdentity) await seedWrittenCallIntakeV1({ close_evidence_conversation: true, phone: (contacts[0] as { id: string; phone: string }).phone, nombre: 'Lead', apellido: 'Example', correo: 'lead@example.test' }, db!);
   await db!`INSERT INTO workspace_contacts (workspace_id, contact_id) VALUES (${workspaceId}::uuid, ${contactId}::uuid)`;
   const offerings = await db!<Array<{ id: string }>>`
     INSERT INTO offerings (

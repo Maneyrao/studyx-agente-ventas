@@ -598,8 +598,13 @@ run('Agent A → Xendra → Agent B → Agent A local smoke', () => {
         email: 'ana.perez@example.test',
         telefono_alternativo: call.identity.phone,
       }, outbound.dependencies);
-      expect(contact.body).toEqual({ ok: true, saved: true, projected: true });
-      expect(contactReplay.body).toEqual({ ok: true, saved: false, projected: false });
+      // Voice cannot replace the email already confirmed in WhatsApp. The
+      // customer must reconfirm that change in a later written interaction.
+      expect(contact.body).toEqual({ ok: true, saved: false, projected: false,
+        rejections: [{ field: 'correo', code: 'RECONFIRMATION_REQUIRED' }] });
+      expect(contactReplay.body).toEqual(contact.body);
+      await seedWrittenCallIntakeV1({ phone: call.identity.phone, nombre: 'Ana', apellido: 'Pérez',
+        correo: 'ana.perez@example.test' }, db!);
 
       const payment = await tool(call, providerCallId, 'enviar_link_pago', {
         curso: 'fotografia_profesional',
