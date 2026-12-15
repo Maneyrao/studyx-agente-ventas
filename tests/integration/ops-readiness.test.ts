@@ -2,6 +2,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 import { openIndependentLocalTestDatabases } from '../helpers/db';
 import { inspectWhatsAppDirectReadiness } from '@/features/observability/adapters/whatsapp-direct-readiness';
 import { recordCronHeartbeat } from '@/features/observability/application/cron-heartbeat';
+import { randomUUID } from 'node:crypto';
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const clients = process.env.TEST_DATABASE_URL ? openIndependentLocalTestDatabases(1) : [];
 afterAll(async () => { await Promise.all(clients.map(db => db.end())); });
@@ -17,6 +18,10 @@ run('readiness gate: schema objects, cron heartbeat and obligations (C-04, C-34)
     expect(check('cron_whatsapp_recovery')).toMatchObject({ required: true, ready: false, reason: 'CRON_WHATSAPP_RECOVERY_NEVER_RAN' });
     expect(report.ready).toBe(false);
     expect(report.obligations?.map(o => o.kind)).toContain('turn_jobs_stale');
+    expect(report.obligations?.map(o => o.kind)).toEqual(expect.arrayContaining([
+      'effects_quarantined', 'support_hold_stale', 'zelle_notifications_needs_review',
+      'zelle_telegram_uncertain', 'zelle_reconciliation',
+    ]));
 
     await recordCronHeartbeat('whatsapp-recovery', db);
     report = await inspectWhatsAppDirectReadiness(db, {});
@@ -89,5 +94,33 @@ run('readiness gate: schema objects, cron heartbeat and obligations (C-04, C-34)
     const report = await inspectWhatsAppDirectReadiness(clients[0], {});
     expect(report.obligations?.map(o => o.kind)).toEqual(expect.arrayContaining([
       'post_sale_needs_review', 'post_sale_needs_template', 'calls_xendra_expired', 'turn_send_timeout', 'turn_transient_waiting']));
+  });
+
+  it('retains support and Zelle obligations together after every branch migration', async () => {
+    const db = clients[0];
+    const rollback = new Error('rollback');
+    try {
+      await db.begin(async tx => {
+        const before = await tx`SELECT kind,open_count FROM studyx_private.ops_obligations()`;
+        const counts = Object.fromEntries(before.map(row => [row.kind as string, row.open_count as number]));
+        const [w] = await tx`INSERT INTO workspaces(slug,display_name) VALUES(${randomUUID()},'Cumulative ops') RETURNING id`;
+        const [c] = await tx`INSERT INTO contacts(phone,status,channel_origin) VALUES(${'+1555'+String(Math.random()).slice(2,9)},'cliente','whatsapp') RETURNING id`;
+        const [o] = await tx`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval)
+          VALUES(${w.id},'ops','Ops','course','active','Fixture','fixed',360,'USD','annual') RETURNING id`;
+        await tx`INSERT INTO contact_support_holds(workspace_id,contact_id,kind,opened_at)
+          VALUES(${w.id},${c.id},'access',now()-interval '4 days')`;
+        const [p] = await tx`INSERT INTO payments(workspace_id,contact_id,offering_id,amount,currency,status,provider,environment,checkout_mode,idempotency_key,plan_code)
+          VALUES(${w.id},${c.id},${o.id},360,'USD','reserved','zelle','test','payment',${randomUUID()},'one_time') RETURNING id`;
+        await tx`INSERT INTO zelle_payment_claims(payment_id,status,reported_at,notify_attempts,telegram_state,telegram_started_at)
+          VALUES(${p.id},'customer_reported',now()-interval '1 hour',8,'uncertain',now()-interval '1 hour')`;
+        const after = await tx`SELECT kind,open_count FROM studyx_private.ops_obligations()`;
+        const current = Object.fromEntries(after.map(row => [row.kind as string, row.open_count as number]));
+        for (const kind of ['support_hold_stale','zelle_notifications_needs_review','zelle_telegram_uncertain']) {
+          expect(current[kind]).toBe(counts[kind] + 1);
+        }
+        expect(current.effects_quarantined).toBe(counts.effects_quarantined);
+        throw rollback;
+      });
+    } catch (error) { if (error !== rollback) throw error; }
   });
 });

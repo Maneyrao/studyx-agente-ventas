@@ -1222,6 +1222,25 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       throw new DecisionPolicyError('SUPPORT_HOLD_OPEN');
     }
 
+    const assertPaymentContactReady = async (): Promise<void> => {
+    // A profile change in this customer turn needs its own later confirmation.
+    const [profileCapture] = await db<Array<{ changed: boolean }>>`
+      SELECT EXISTS (
+        SELECT 1 FROM messages m,
+          jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1', '{}'::jsonb)) receipt
+        WHERE m.id = ${turn.id}::uuid
+          AND jsonb_array_length(COALESCE(receipt.value#>'{receipt,accepted_fields}', '[]'::jsonb)) > 0
+      ) AS changed
+    `;
+    if (profileCapture?.changed) throw new DecisionPolicyError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
+
+    // Covers new reservations, revisions and delivery of an existing link.
+    const { loadPaymentContactRequirementsV1: paymentContactGate } = await import('@/lib/repositories/call-intake-readiness.repository');
+    if ((await paymentContactGate(turn.contact_id, db)).length > 0) {
+      throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
+    }
+    };
+
     if (decision.schema_version === 4 && decision.business_action?.type === 'send_payment_link') {
       const action = decision.business_action;
       const batchMessages = await loadBatchMessages();
@@ -1304,22 +1323,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         throw new DecisionPolicyError('AGENT_TURN_V2_REJECTED:ACTION_NOT_AUTHORIZED');
       }
 
-      // A profile change in this customer turn needs its own later confirmation.
-      const [profileCapture] = await db<Array<{ changed: boolean }>>`
-        SELECT EXISTS (
-          SELECT 1 FROM messages m,
-            jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1', '{}'::jsonb)) receipt
-          WHERE m.id = ${turn.id}::uuid
-            AND jsonb_array_length(COALESCE(receipt.value#>'{receipt,accepted_fields}', '[]'::jsonb)) > 0
-        ) AS changed
-      `;
-      if (profileCapture?.changed) throw new DecisionPolicyError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
-
-      // Covers new reservations, revisions and delivery of an existing link.
-      const { loadPaymentContactRequirementsV1: paymentContactGate } = await import('@/lib/repositories/call-intake-readiness.repository');
-      if ((await paymentContactGate(turn.contact_id, db)).length > 0) {
-        throw new DecisionPolicyError('PAYMENT_CONTACT_REQUIRED');
-      }
+      await assertPaymentContactReady();
 
       // Rule A automatic acceptance (owner 2026-11-02): the offered direct package
       // is accepted in this same transaction before the link is reserved, so the
@@ -1563,6 +1567,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
     }
 
     if (decision.schema_version === 4 && decision.business_action?.type === 'send_test_payment_link') {
+      await assertPaymentContactReady();
       const action = decision.business_action;
       const configuredUrl = process.env.PAYMENT_LINK_STRIPE_VERIFICATION?.trim() ?? '';
       if (!isStripePaymentLinkUrl(configuredUrl)) {

@@ -21,6 +21,9 @@ export const REQUIRED_SCHEMA_FUNCTIONS = [
   'public.payment_requires_reconciliation_v1(uuid)',
 ] as const;
 export const REQUIRED_SCHEMA_TABLES = [
+  'public.contact_support_holds',
+  'public.zelle_payment_claims',
+  'public.zelle_confirmation_tokens',
   'studyx_private.whatsapp_system_jobs',
   'studyx_private.whatsapp_send_intents',
   'studyx_private.cron_runs',
@@ -29,6 +32,9 @@ export const REQUIRED_SCHEMA_TABLES = [
 ] as const;
 /** Columns added by migrations whose functions would still "exist" without them (C-04). */
 export const REQUIRED_SCHEMA_COLUMNS = [
+  { table: 'public.contact_support_holds', column: 'resolved_operator_reason', migration: '20261216070001' },
+  { table: 'public.zelle_payment_claims', column: 'notify_payload', migration: '20261216090002' },
+  { table: 'public.zelle_payment_claims', column: 'telegram_state', migration: '20261216090002' },
   { table: 'studyx_private.whatsapp_webhook_inbox', column: 'job_enqueued_at', migration: '20261215030001' },
 ] as const;
 /** Indexes the claim depends on for its cost; an INVALID index (failed CONCURRENTLY build) counts as missing. */
@@ -42,6 +48,8 @@ export const REQUIRED_SCHEMA_INDEXES = [
  * definition must contain a token only the new version has.
  */
 export const REQUIRED_FUNCTION_MARKERS = [
+  { signature: 'studyx_private.ops_obligations(integer)', marker: 'support_hold_stale', migration: '20261216100001' },
+  { signature: 'studyx_private.ops_obligations(integer)', marker: 'zelle_notifications_needs_review', migration: '20261216100001' },
   { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: 'job_enqueued_at', migration: '20261216080003' },
   { signature: 'studyx_private.whatsapp_inbox_claim(text,integer,uuid,text,text,text,integer)', marker: 'job_enqueued_at', migration: '20261215030001' },
   { signature: 'studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)', marker: 'WHATSAPP_JOB_DEADLINE', migration: '20261215030002' },
