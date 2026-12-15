@@ -157,6 +157,11 @@ export function authorizeAgentTurnV2(input: {
   /** A continuation retains its semantic transition without executing effects. */
   readonly effects_allowed?: boolean;
   /**
+   * The contact is a student with an open support problem (owner rule 2026-12-15): no checkout,
+   * promotion, bonus, call or follow-up effect. The reply itself is never blocked.
+   */
+  readonly support_hold_active?: boolean;
+  /**
    * Agent A owns customer-facing copy in production. `advisory` preserves the
    * exact response while this boundary still reduces unauthorized effects to
    * `none`. The strict mode remains useful for offline policy evaluation.
@@ -396,7 +401,7 @@ export function authorizeAgentTurnV2(input: {
     && input.call_policy.may_request_call_now && callRequestSupported
     && !proposal.move.vetoes.includes('call');
   const authoredCallOffer = proposal.response.call_offer ?? null;
-  const rejectionSubjects = unique([
+  const rejectionSubjects: string[] = unique([
     ...authoredMessages,
     ...(authoredCallOffer === null ? [] : [authoredCallOffer]),
   ].flatMap((message) => (
@@ -430,7 +435,9 @@ export function authorizeAgentTurnV2(input: {
     (authoredCallOffer !== null && solicitsACall(authoredCallOffer, true))
     || authoredMessages.some((message) => solicitsACall(message))
   );
-  if (proactiveCallOffer && (effectiveCallOfferCount >= 2 || (effectiveStage === 'payment_link_sent' && !mayDeliverCallOffer))) {
+  if (input.support_hold_active === true && ((authoredCallOffer !== null && solicitsACall(authoredCallOffer, true))
+    || authoredMessages.some(message => solicitsACall(message)))) reasons.push('CALL_OFFER_NOT_AUTHORIZED');
+  if (proactiveCallOffer && (effectiveCallOfferCount >= 2 || input.support_hold_active === true || (effectiveStage === 'payment_link_sent' && !mayDeliverCallOffer))) {
     reasons.push('CALL_OFFER_NOT_AUTHORIZED');
   }
   const inspectedMessages = authoredMessages.map((message) => (
@@ -707,6 +714,7 @@ export function authorizeAgentTurnV2(input: {
   }
   if (
     proposal.proposed_action.type === 'none'
+    && input.support_hold_active !== true
     && paymentLinkRequested
     && selectedOffering !== null
     && selectedPlan !== null
@@ -735,6 +743,14 @@ export function authorizeAgentTurnV2(input: {
   // the validated selection/consent below, but do not turn this continuation
   // into dispatch, checkout, or a consumed pending request.
   if (input.effects_allowed === false) action = { type: 'none' };
+  // An open support problem withdraws every commercial effect, whatever the model proposed.
+  if (input.support_hold_active === true) {
+    if (proposal.proposed_action.type !== 'none') {
+      reasons.push('ACTION_NOT_AUTHORIZED');
+      rejectionSubjects.push('support_hold_open');
+    }
+    action = { type: 'none' };
+  }
 
   // Mandatory identity/effect boundary, including advisory and conversation-only turns.
   // A declaration never creates a purchase selection or authorizes a bonus.
@@ -798,6 +814,10 @@ export function authorizeAgentTurnV2(input: {
     reasons:unique(courseMentions.violations.map(violation=>violation.code==='COURSE_ROLE_UNDECLARED'
       ? 'COURSE_ROLE_UNDECLARED' as const : 'COMMERCIAL_TRUTH_VIOLATION' as const)),
     rejection_subjects:unique(courseMentions.violations.map(violation=>violation.subject)),
+  };
+
+  if (input.support_hold_active === true && reasons.includes('CALL_OFFER_NOT_AUTHORIZED')) return {
+    ok: false, reasons: ['CALL_OFFER_NOT_AUTHORIZED'], rejection_subjects: ['support_hold_open'],
   };
 
   const rejectedActionOnly = proposal.proposed_action.type !== 'none'

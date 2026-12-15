@@ -63,6 +63,12 @@ export async function claimConfiguredBatch(input: { batch_id: string; trace_id: 
         store: orchestrationStore,
         onClaimed,
         contactProfileContext: loadContactProfileContextV1,
+        supportHold: async (contactId) => {
+          const [{ loadOpenSupportHoldV1 }, { sql }] = await Promise.all([
+            import('@/lib/repositories/contact-support-hold.repository'), import('@/lib/db/orchestrator'),
+          ]);
+          return loadOpenSupportHoldV1(sql, contactId);
+        },
         ...(chatFollowupsEnabled() ? { chatFollowup: async (turn) => {
           const [{ loadChatFollowupCapability }, { sql }] = await Promise.all([
             import('@/features/conversation/adapters/postgres-chat-followups'), import('@/lib/db/orchestrator'),

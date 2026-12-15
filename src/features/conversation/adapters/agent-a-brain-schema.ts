@@ -1,5 +1,6 @@
 import { CHAT_FOLLOWUP_TOPIC_MAX } from '@/shared/conversation/chat-followup';
 import { COURSE_MENTION_ROLES_V1 } from '@/shared/conversation/course-mentions';
+import { SUPPORT_ISSUE_KINDS_V1 } from '@/shared/conversation/support-hold';
 import { z } from 'zod';
 import { TurnRejectionV1Schema } from './turn-rejection-schema';
 import {
@@ -14,6 +15,18 @@ import {
   CONTACT_PROFILE_MAX_REQUESTS_V1,
   CONTACT_PROFILE_MAX_UPDATES_V1,
 } from '../../../shared/conversation/contact-profile-contract';
+
+export const SupportIssueV1Schema = z.object({
+  status: z.enum(['open', 'resolved']),
+  kind: z.enum(SUPPORT_ISSUE_KINDS_V1).optional(),
+  source_message_id: z.string().uuid(),
+  source_quote: z.string().min(1).max(4_096),
+}).strict();
+export const SupportHoldContextV1Schema = z.object({
+  status: z.literal('open'),
+  kind: z.enum(SUPPORT_ISSUE_KINDS_V1),
+  opened_at: z.string(),
+}).strict();
 
 const ChatFollowupTimeSchema = z.string().datetime({ offset: true });
 export const ChatFollowupCapabilitySchema = z.object({
@@ -127,6 +140,7 @@ export const AgentAContextV1Schema = z.object({
   customer: z.object({
     display_name: z.string().trim().min(1).max(321).nullable(),
     contact_profile: ContactProfileContextV1Schema.optional(),
+    support_hold: SupportHoldContextV1Schema.nullable().optional(),
     contact_intake: z.object({
       nombre: z.string().trim().min(1).max(160).nullable(),
       apellido: z.string().trim().min(1).max(160).nullable(),
@@ -421,6 +435,7 @@ export const AgentATurnProposalV1Schema = z.object({
   confirmed_phone: z.string().regex(/^\+[1-9]\d{7,14}$/u).nullable().optional(),
   profile_updates: z.array(ContactProfileUpdateV1Schema).max(CONTACT_PROFILE_MAX_UPDATES_V1).optional(),
   profile_requests: z.array(ContactProfileRequestV1Schema).max(CONTACT_PROFILE_MAX_REQUESTS_V1).optional(),
+  support_issue: SupportIssueV1Schema.nullable().optional(),
   used_fact_ids: z.array(IdentifierSchema).max(60),
   used_memory_ids: z.array(IdentifierSchema).max(5),
   // Asesor. No persiste y no autoriza nada (§ 09): el backend conserva

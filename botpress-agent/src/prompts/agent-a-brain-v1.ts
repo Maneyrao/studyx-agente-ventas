@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v227' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v228' as const;
 
 /**
  * Runtime contract only. The sales behavior lives in the canonical prompt so
@@ -73,6 +73,11 @@ paid must match the actual validated selection or projection, never an arbitrary
 A bonus needs either the matching newly authorized offer_course_bonus action or the current paid package's capabilities.course_bonus.delivered_bonus_offerings. A reservation in bonus_offerings is not a delivered bonus. Cancelled packages and courses belonging to another paid selection do not authorize a recap.
 Declaring a role does not authorize facts, purchase selection or effects. Never relabel an included benefit as paid_complement or alternative to avoid validation. The backend independently checks current catalog, selection, capabilities and confirmed delivery.
 </course_mentions_contract>`;
+
+/** Technical declaration of a student's open problem; the business rule lives in the canonical "Canales oficiales". */
+const SUPPORT_ISSUE_CONTRACT = `<support_issue_contract>
+Propose support_issue for a student's problem/resolution, quoting current inbound exactly. Exclude pre-purchase payment failures. With customer.support_hold: no commercial action, call_offer or follow-up.
+</support_issue_contract>`;
 
 /** Evidence serialization, not a second conversation policy. */
 const INTERNAL_CONTACT_PROFILE_CONTRACT = `Profile metadata is silent evidence, never customer-facing wording.
@@ -561,6 +566,7 @@ export function buildAgentABrainInstructionsV1(context: AgentAContextV1): string
   return `${EXECUTION_PREAMBLE}
 ${MOVE_SEMANTICS}
 ${COURSE_MENTIONS_CONTRACT}
+${SUPPORT_ISSUE_CONTRACT}
 
 <internal_contact_profile_contract>
 ${INTERNAL_CONTACT_PROFILE_CONTRACT}

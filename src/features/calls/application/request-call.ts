@@ -1,3 +1,4 @@
+import { loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import type { ContactIntakeV1 } from '@/features/conversation/domain/conversation-planner';
 import { createHash, randomUUID } from 'node:crypto';
@@ -282,6 +283,9 @@ export async function reserveCallForDecision(
   if (callPhone === null || !E164.test(callPhone)) {
     throw new CallRequestRejectedError('CALL_PHONE_INVALID');
   }
+
+  // A student with an open problem is routed to support, never to a sales call (owner rule 2026-12-15).
+  if (await loadOpenSupportHoldV1(db, input.contact_id)) throw new CallRequestRejectedError('SUPPORT_HOLD_OPEN');
 
   let destinationPhone = callPhone;
   let destinationSourceMessageId: string | null = null;

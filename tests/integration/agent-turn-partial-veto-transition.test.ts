@@ -466,7 +466,7 @@ run('commercial-truth boundary', () => {
     });
 
     expect(committed.status).toBe('committed');
-    expect(committed.outbound?.content).toBe('Genial, ese es un gran curso.\n\n¿Preferís que sigamos por chat o querés solicitar una llamada?');
+    expect(committed.outbound?.content).toBe('Genial, ese es un gran curso.\n\n¿Prefieres que sigamos por chat o quieres solicitar una llamada?');
     expect(committed.outbound?.content ?? '').not.toContain('USD 47');
     expect(committed.outbound?.content).toContain('llamada');
     expect(committed.conversation_effects).toBeUndefined();
@@ -481,7 +481,7 @@ run('commercial-truth boundary', () => {
       WHERE turn_id = ${seeded.turn_id}::uuid
     `;
     expect(decision).toMatchObject({
-      response: 'Genial, ese es un gran curso.\n\n¿Preferís que sigamos por chat o querés solicitar una llamada?',
+      response: 'Genial, ese es un gran curso.\n\n¿Prefieres que sigamos por chat o quieres solicitar una llamada?',
       business_action: null,
     });
 

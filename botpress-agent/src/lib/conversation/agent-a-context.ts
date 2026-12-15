@@ -639,7 +639,7 @@ export function buildAgentAContextV1(
   // requirement. Agent A may select a canonical plan and request its link in
   // this turn; the proposal and backend still authorize the exact purchase.
   const paymentOptions = claimed.business_context?.workspace.payment_options ?? [];
-  const maySendPaymentLink = claimed.policy.may_respond
+  const maySendPaymentLink = !claimed.support_hold && claimed.policy.may_respond
     && !claimed.contact.blocked
     && selectedCode !== null
     && index.some((offering) => offering.code === selectedCode)
@@ -703,7 +703,7 @@ export function buildAgentAContextV1(
         ? 'confirm_availability' as const
         : 'none' as const;
 
-  const mayOfferCall = !claimed.context.silence_offer_reserved && mayOfferCallV1({
+  const mayOfferCall = !claimed.support_hold && !claimed.context.silence_offer_reserved && mayOfferCallV1({
     may_respond: claimed.policy.may_respond,
     blocked: claimed.contact.blocked,
     active_call: claimed.sales_context.active_call,
@@ -805,6 +805,7 @@ export function buildAgentAContextV1(
         : null,
       contact_intake: canonicalContactIntake,
       ...(claimed.contact_profile ? { contact_profile: claimed.contact_profile } : {}),
+      ...(claimed.support_hold ? { support_hold: claimed.support_hold } : {}),
       memories: (suppressContactMemories ? [] : [...claimed.context.selected_memories])
         .sort((left, right) => right.similarity - left.similarity)
         .filter((memory) => MEMORY_TYPES.has(memory.type))
@@ -952,8 +953,8 @@ export function buildAgentAContextV1(
       // A direct request is sufficient in this turn. A short acceptance is
       // sufficient only after the persisted availability question, never
       // while an invitation or contact-data request is still pending.
-      may_request_call_now: mayRequestCallNow,
-      may_present_payment_options: claimed.policy.may_respond
+      may_request_call_now: !claimed.support_hold && mayRequestCallNow,
+      may_present_payment_options: !claimed.support_hold && claimed.policy.may_respond
         && (claimed.business_context?.workspace.payment_options.length ?? 0) > 0,
       may_send_payment_link: hasReadableCurrentInput && maySendPaymentLink,
       ...(!startsFreshInterestCycle && claimed.course_bonus_capability

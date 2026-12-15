@@ -415,6 +415,23 @@ describe('one portable Agent A motor', () => {
     expect(f.events.filter(e => e.kind === 'commit_proposed')).toHaveLength(2);
     expect(f.events.some(e => e.kind === 'backend_rejection')).toBe(true);
   });
+  it('carries support evidence through a backend rejection when the rewrite omits it', async () => {
+    const f = fixture('direct');
+    const support = { status: 'open' as const, source_message_id: UUID, source_quote: 'Soy alumna y no puedo entrar al campus' };
+    f.ports.owned.context.batch_messages[0]!.content = support.source_quote;
+    const generate = f.ports.generateDeepSeek!;
+    f.ports.generateDeepSeek = vi.fn(async args => {
+      const generated = await generate(args);
+      return args.context.turn_rejection ? generated : { ...generated, proposal: { ...generated.proposal, support_issue: support } };
+    });
+    vi.mocked(f.ports.commitDecisionUnobserved.execute).mockRejectedValueOnce(new StudyxHttpError('DECISION_REJECTED', false, 422, 1,
+      { reason: 'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', subjects: ['price'], violations: [] }));
+    const result = await runAgentATurn(f.ports);
+    expect(result.outcome).toBe('committed');
+    expect(f.ports.generateDeepSeek).toHaveBeenCalledTimes(2);
+    expect(f.commits.at(-1)?.agent_turn_v2?.proposal.support_issue).toEqual(support);
+  });
+
   it('preserves safe authored conversation after payment reservation rejection without executing an effect', async () => {
     const f = fixture('direct');
     vi.mocked(f.ports.commitDecisionUnobserved.execute).mockRejectedValueOnce(new StudyxHttpError('DECISION_REJECTED', false, 422, 1,

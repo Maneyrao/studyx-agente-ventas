@@ -1,4 +1,4 @@
-import { ChatFollowupCapabilitySchema, ContactProfileContextV1Schema, RecordedNegotiationFactsV1Schema, CourseBonusLadderV1Schema, SalesProfileMemoriesV1Schema, ClaimFichaV1Schema } from './agent-a-brain'
+import { ChatFollowupCapabilitySchema, ContactProfileContextV1Schema, SupportHoldContextV1Schema, RecordedNegotiationFactsV1Schema, CourseBonusLadderV1Schema, SalesProfileMemoriesV1Schema, ClaimFichaV1Schema } from './agent-a-brain'
 import { z } from '@bpinternal/zui'
 import { ConversationPipelineCommitV1Schema } from './conversation-pipeline'
 import { AgentATurnCommitV2Schema } from './agent-turn-v2'
@@ -688,6 +688,7 @@ export const ClaimedTurnSchema = z.object({
     }).strict()).optional(),
   }).strict().optional(),
   contact_profile: ContactProfileContextV1Schema.nullable().optional(),
+  support_hold: SupportHoldContextV1Schema.nullable().optional(),
   payment_verification: z.object({
     unpaid_link_for_call: z.literal(true).optional(),
     status: z.enum([

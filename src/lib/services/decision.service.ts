@@ -1,3 +1,4 @@
+import { loadOpenSupportHoldV1, contactIsVerifiedStudentV1, openSupportHoldV1, resolveSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
 import { loadChatFollowupCapability, recordChatFollowup } from '@/features/conversation/adapters/postgres-chat-followups';
 import { ownsWhatsAppTurnRoute, inspectWhatsAppInboundFreshness, WhatsAppNewerInboundError } from '@/features/messaging/adapters/whatsapp-turn-ownership';
@@ -1060,6 +1061,8 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           course_bonus_capability: courseBonusCapability,
           ...(courseProgramsCapability ? { course_programs: courseProgramsCapability } : {}),
         }, {
+          support_hold: async (contactId) => (await loadOpenSupportHoldV1(db, contactId)) !== null,
+          is_student: (contactId) => contactIsVerifiedStudentV1(db, { workspace_id: workspaceId, contact_id: contactId }),
           state_store: new PostgresConversationStateStoreV1(db),
           call_facts: new PostgresOrchestrationStore(db),
           contact_intake: (contactId) => loadContactIntakeV1(contactId, db),
@@ -1096,6 +1099,16 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
           );
         }
         throw error;
+      }
+      // Same transaction as the decision: a rejected/rolled-back turn never leaves a hold behind.
+      if (preparedAgentTurn.support_issue) {
+        const issue = preparedAgentTurn.support_issue;
+        if (issue.action === 'open') await openSupportHoldV1(db, {
+          workspace_id: workspaceId, contact_id: turn.contact_id, conversation_id: turn.conversation_id,
+          turn_id: turn.id, kind: issue.kind, source_message_id: issue.source_message_id, source_quote: issue.source_quote,
+        });
+        else await resolveSupportHoldV1(db, { contact_id: turn.contact_id, resolved_by: 'customer',
+          turn_id: turn.id, source_message_id: issue.source_message_id, quote: issue.source_quote });
       }
       decision = parseDecisionAnyVersion(preparedAgentTurn.decision);
       assertDecisionBusinessActionPermitted(decision);
@@ -1203,6 +1216,11 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       }
       return canonicalOfferings;
     };
+
+    if (decision.schema_version === 4 && decision.business_action
+      && await loadOpenSupportHoldV1(db, turn.contact_id)) {
+      throw new DecisionPolicyError('SUPPORT_HOLD_OPEN');
+    }
 
     if (decision.schema_version === 4 && decision.business_action?.type === 'send_payment_link') {
       const action = decision.business_action;

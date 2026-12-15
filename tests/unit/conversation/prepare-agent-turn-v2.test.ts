@@ -1137,7 +1137,7 @@ describe('prepareAgentTurnV2', () => {
         move: {
           schema_version: 1, move: 'request_call', secondary_moves: [], vetoes: [], confidence: 0.98,
         },
-        response: { messages: ['Perfecto. ¿Podés atender si te llamamos ahora?'] },
+        response: { messages: ['Perfecto. ¿Puedes atender si te llamamos ahora?'] },
         proposed_action: { type: 'request_call_now', reason: 'accepted_offer' },
       }),
     }, {

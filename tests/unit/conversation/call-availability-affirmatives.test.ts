@@ -51,7 +51,7 @@ describe('availability question proof for short acknowledgements', () => {
   it.each(['sisi', 'si puedo', 'ya te dije que si', 'si dale', 'gracias'])('%s does not', (text) => {
     expect(isShortAcknowledgementAffirmative(text)).toBe(false);
   });
-  it.each(['¿Podés atender si te llamamos ahora?', 'Podés atender una llamada ahora? Si preferís, seguimos por chat.',
+  it.each(['¿Puedes atender si te llamamos ahora?', 'Podés atender una llamada ahora? Si preferís, seguimos por chat.',
     '¿Puedes atender?', 'Estás disponible?', '¿Tenés un momento?', '¿Te puedo llamar ahora?'])('detects %s', (text) => {
     expect(asksCallAvailability(text)).toBe(true);
   });

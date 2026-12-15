@@ -509,6 +509,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     const generateGroqDecision: typeof generateGroqUnobserved = args => journal.generate(
       observe => generateGroqUnobserved({ ...args, observe }), { route: 'legacy_groq' },
     )
+    let supportIssueEvidence: AgentATurnProposalV1['support_issue'] = null
     const commitDecision = { execute: async (args: Parameters<typeof commitDecisionUnobserved.execute>[0]) => {
       // Every plannerless proposal crosses this same final boundary, including
       // backend repairs, final continuations and recovered conversation floors.
@@ -517,6 +518,13 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         model: { provider: GeneratedAgentATurnProposalV1['provider'] | 'botpress'; model: string }; [key: string]: unknown };
         [key: string]: unknown }
       let candidate = request.input.agent_turn_v2
+      // Rewrites repair the reply/effect, not the customer's quoted problem. Carry the
+      // original declaration through this turn; the backend revalidates it each time.
+      if (candidate?.proposal.support_issue && supportIssueEvidence == null) supportIssueEvidence = candidate.proposal.support_issue
+      if (candidate && supportIssueEvidence && !candidate.proposal.support_issue) {
+        candidate = { ...candidate, proposal: { ...candidate.proposal, support_issue: supportIssueEvidence } }
+        args = { ...request, input: { ...request.input, agent_turn_v2: candidate } }
+      }
       if (plannerlessV2Enabled && agentABrainContext && candidate && request.input.model.provider !== 'botpress') {
         const receiptForbidsBonus = latestRejection != null
           && !latestRejection.authorized_alternatives.actions.includes('offer_course_bonus')

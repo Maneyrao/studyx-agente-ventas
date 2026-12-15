@@ -26,6 +26,7 @@ export async function dispatchScopedWhatsAppFollowups(deps:{db?:postgres.Sql;sch
       AND followup.whatsapp_route->>'owner'='meta' AND followup.whatsapp_route->>'revision'=route.revision::text
       AND studyx_private.followup_route_current(offer.conversation_id,followup.whatsapp_route)
       AND followup.status IN ('pending','processing') AND followup.due_at<=now()
+      AND NOT EXISTS (SELECT 1 FROM contact_support_holds hold WHERE hold.contact_id=offer.contact_id AND hold.status='open')
     ORDER BY followup.due_at,followup.id LIMIT 2`;
   if(!rows.length)return empty;
   return dispatchDueCommercialFollowupsV1({limit:2,lookahead_seconds:0,scope_followup_ids:rows.map(row=>row.id)},deps);

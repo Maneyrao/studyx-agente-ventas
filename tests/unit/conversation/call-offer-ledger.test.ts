@@ -64,7 +64,7 @@ function assemble(currentPlan: TurnPlanV1, narrative: {
 describe('call offers never outnumber the ledger', () => {
   it('recognizes a solicitation of a call, however it is phrased', () => {
     for (const offer of [
-      '¿Preferís que sigamos por chat o querés solicitar una llamada?',
+      '¿Prefieres que sigamos por chat o quieres solicitar una llamada?',
       'Si querés, podemos coordinar una llamada.',
       '¿Te gustaría que te llamemos?',
       '¿Te sirve que te llamemos?',

@@ -1,4 +1,5 @@
 import type { ChatFollowupCapability, ChatFollowupProposal } from '@/shared/conversation/chat-followup';
+import type { SupportIssueProposalV1 } from '@/shared/conversation/support-hold';
 import type { CourseMentionV1 } from '@/shared/conversation/course-mentions';
 import type { CallDestinationV1 } from '@/shared/conversation/call-destination';
 import type { CourseBonusLadderV1 } from '../../../shared/conversation/bonus-ladder';
@@ -252,6 +253,8 @@ export interface AgentATurnProposalV1 {
   readonly confirmed_phone?: string | null;
   readonly profile_updates?: readonly ContactProfileUpdateV1[];
   readonly profile_requests?: readonly ContactProfileRequestV1[];
+  /** The student's own support problem, quoted from the current batch. Backend validates; never grants an effect. */
+  readonly support_issue?: SupportIssueProposalV1 | null;
   readonly used_fact_ids: readonly string[];
   readonly used_memory_ids: readonly string[];
   readonly stage_hypothesis?: 'exploring' | 'qualified' | 'course_selected' | 'plan_selected'

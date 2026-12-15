@@ -33,7 +33,7 @@ describe('owner-authorized deterministic post-sale access template (2026-11-01 e
   });
   it('uses existing credentials without a password, reminder or change suggestion', () => {
     expect(renderAccessTemplate({ ...source, enrollment_status: 'already_enrolled', student_was_created: false }, config))
-      .toBe(expected('', '📌 Ingresá con tu usuario y contraseña de siempre: student@example.test', '', false));
+      .toBe(expected('', '📌 Ingresa con tu usuario y contraseña de siempre: student@example.test', '', false));
   });
   it('lists only exact active package entries and explains pending courses before channels', () => {
     const text = renderAccessTemplate({ ...source,
