@@ -1,4 +1,4 @@
-// v133: v132 minus the proactive call-invitation layer; always ask availability; WhatsApp number as call default; no-flattery, official-channels and virtual-assistant identity rules. Never promise a call for a later day or time (owner, 2026-12-14); local numbers use the sender's country (owner, 2026-12-14).
+// v133: v132 minus the proactive call-invitation layer; always ask availability; WhatsApp number as call default; no-flattery, official-channels and virtual-assistant identity rules. Never promise a call for a later day or time (owner, 2026-12-14); local numbers use the sender's country (owner, 2026-12-14). Friendly corrections and unknown ad promos (owner, 2026-12-14).
 // v132: restore Nov 30 and Dec 1 v123 sales voice with current call offers and availability handling.
 // v131: concise WhatsApp advice with one personalized reason and detail on demand.
 // v130: owner-approved WhatsApp tone, pacing, sales initiative and focused recommendations.
@@ -34,7 +34,7 @@ const outputPaths = [
 // v110: owner-approved natural sales midpoint; literal authority plus unchanged technical annex.
 // v109: v108 plus the 2026-11-04 bonus motive rules (motive from the current message; owner-authorized edit).
 // v108: v107 plus the owner's 03-04/11 price guidance moved from retired runtime rules to model guidance (owner-authorized edit)
-const expectedSha256 = '0cefe71a10751a598785478999f225ca62b8335e16c90d199faee65c18b910ff';
+const expectedSha256 = '73d44b7d17075e646eb7c6f84f4a162e9944c6db26218fe7fbca2326f270cc51';
 const prompt = readFileSync(sourcePath, 'utf8');
 const sha256 = createHash('sha256').update(prompt).digest('hex');
 const lineCount = prompt.match(/\n/g)?.length ?? 0;
