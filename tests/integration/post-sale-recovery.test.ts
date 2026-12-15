@@ -61,14 +61,14 @@ run('post-sale ambiguous reconciler (C-07)', () => {
     expect(await row(f)).toMatchObject({ status: 'sent', provider_message_id: 'wamid.ok' });
   });
   it('treats a provider message id on the outbound delivery as evidence of a send', async () => {
-    const f = await fixture(); await makeAmbiguous(f);
+    const f = await fixture(); await makeAmbiguous(f); const wamid = `wamid.receipt-${randomUUID()}`;
     await dispatchRow(f, 1, null);
     const [m] = await db!`INSERT INTO messages(conversation_id,contact_id,direction,content,metadata)
       SELECT id,contact_id,'outbound','x','{}'::jsonb FROM conversations WHERE contact_id=${f.contactId} RETURNING id,conversation_id`;
     await db!`INSERT INTO outbound_deliveries(message_id,conversation_id,contact_id,integration_id,destination,channel,provider,idempotency_key,provider_message_id,state,delivered_at)
-      VALUES (${m.id},${m.conversation_id},${f.contactId},'whatsapp',${f.phone},'whatsapp','whatsapp_cloud',${f.key},'wamid.receipt','delivered',now())`;
+      VALUES (${m.id},${m.conversation_id},${f.contactId},'whatsapp',${f.phone},'whatsapp','whatsapp_cloud',${f.key},${wamid},'delivered',now())`;
     await reconcileAmbiguousNotifications({ db: db! });
-    expect(await row(f)).toMatchObject({ status: 'sent', provider_message_id: 'wamid.receipt' });
+    expect(await row(f)).toMatchObject({ status: 'sent', provider_message_id: wamid });
   });
   it('returns a never-sent row to pending (no dispatch row) and the send can still happen exactly once', async () => {
     const f = await fixture(); await makeAmbiguous(f);
