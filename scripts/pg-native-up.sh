@@ -41,14 +41,18 @@ fi
 
 readonly CLUSTER="/private/tmp/studyx-pg17-${PORT}"
 
-if [[ -f "${CLUSTER}/postmaster.pid" ]]; then
+if [[ ! -L "${CLUSTER}" && -d "${CLUSTER}" ]] && "${PG17_BIN}/pg_ctl" -D "${CLUSTER}" status >/dev/null 2>&1; then
   echo "Cluster already running on port ${PORT} at ${CLUSTER}"
   echo "TEST_DATABASE_URL=postgresql://${TEST_USER}@127.0.0.1:${PORT}/${TEST_DATABASE}"
   exit 0
 fi
 
-rm -rf "${CLUSTER}"
-mkdir -p "${CLUSTER}"
+if [[ -e "${CLUSTER}" || -L "${CLUSTER}" ]]; then
+  echo "Refusing existing cluster path ${CLUSTER}. Preserve it or move it manually before starting a fresh cluster; no data was changed." >&2
+  exit 1
+fi
+
+mkdir "${CLUSTER}"
 
 "${PG17_BIN}/initdb" -D "${CLUSTER}" --auth=trust --encoding=UTF8 --username="${TEST_USER}" >/dev/null
 
