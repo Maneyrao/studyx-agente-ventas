@@ -24,3 +24,22 @@ export const REQUIRED_SCHEMA_TABLES = [
   'studyx_private.cron_runs',
   'studyx_private.ops_alerts_sent',
 ] as const;
+/** Columns added by migrations whose functions would still "exist" without them (C-04). */
+export const REQUIRED_SCHEMA_COLUMNS = [
+  { table: 'studyx_private.whatsapp_webhook_inbox', column: 'job_enqueued_at', migration: '20261215030001' },
+] as const;
+/** Indexes the claim depends on for its cost; an INVALID index (failed CONCURRENTLY build) counts as missing. */
+export const REQUIRED_SCHEMA_INDEXES = [
+  { name: 'studyx_private.whatsapp_inbox_unjobbed', migration: '20261215030001' },
+  { name: 'studyx_private.whatsapp_inbox_unjobbed_public', migration: '20261215050002' },
+] as const;
+/**
+ * Functions redefined in place (same signature) by a later migration: existence proves nothing, so the stored
+ * definition must contain a token only the new version has.
+ */
+export const REQUIRED_FUNCTION_MARKERS = [
+  { signature: 'studyx_private.whatsapp_inbox_claim(text,integer,uuid,text,text,text,integer)', marker: 'job_enqueued_at', migration: '20261215030001' },
+  { signature: 'studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)', marker: 'WHATSAPP_JOB_DEADLINE', migration: '20261215030002' },
+  { signature: 'studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)', marker: "last_reason_code='WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'", migration: '20261215030002' },
+  { signature: 'studyx_private.whatsapp_public_quarantine(uuid,text,text)', marker: 'job_enqueued_at', migration: '20261215050002' },
+] as const;
