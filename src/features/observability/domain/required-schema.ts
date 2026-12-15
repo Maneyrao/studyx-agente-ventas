@@ -48,9 +48,12 @@ export const REQUIRED_SCHEMA_INDEXES = [
  * definition must contain a token only the new version has.
  */
 export const REQUIRED_FUNCTION_MARKERS = [
+  { signature: 'public.validate_payment_checkout_revision()', marker: 'r.registration_name IS DISTINCT FROM p.registration_name', migration: '20261216110001' },
+  { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: 'e.public_capture OR e.pilot_eligible_at', migration: '20261216080005' },
+  { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: 'job_enqueued_at', migration: '20261216080005' },
   { signature: 'studyx_private.ops_obligations(integer)', marker: 'support_hold_stale', migration: '20261216100001' },
   { signature: 'studyx_private.ops_obligations(integer)', marker: 'zelle_notifications_needs_review', migration: '20261216100001' },
-  { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: 'job_enqueued_at', migration: '20261216080003' },
+  { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: "j.state IN ('pending','leased')", migration: '20261216080005' },
   { signature: 'studyx_private.whatsapp_inbox_claim(text,integer,uuid,text,text,text,integer)', marker: 'job_enqueued_at', migration: '20261215030001' },
   { signature: 'studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)', marker: 'WHATSAPP_JOB_DEADLINE', migration: '20261215030002' },
   { signature: 'studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)', marker: "last_reason_code='WHATSAPP_SEND_UNCONFIRMED_TIMEOUT'", migration: '20261215030002' },
