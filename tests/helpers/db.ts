@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 
 const LOCAL_TEST_HOST = '127.0.0.1';
-const LOCAL_TEST_PORTS = new Set(['54322', '55432', '55433', '55434', '55435', '55443']);
+const LOCAL_TEST_PORTS = new Set(['54322', '55432', '55433', '55434', '55435']);
 
 export type LocalDatabaseInspection =
   | { allowed: true; url: string }
