@@ -231,6 +231,44 @@ run('Zelle: pago único validado a mano', () => {
     expect((await paymentRow(pays[1]!.id)).status).toBe('reserved');
   });
 
+  it('serializa dos confirmaciones concurrentes con la misma referencia antes de acreditar', async () => {
+    const pays: Array<{ id: string; token: string }> = [];
+    for (let index = 0; index < 2; index++) {
+      const f = await fixture();
+      const r = await reserveZellePayment(db!, await f.zelleInput());
+      await markZelleReportedForContact(db!, f.identity.contact_id);
+      const net = fakeFetch();
+      await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl });
+      pays.push({ id: r.payment_id, token: tokenFrom(net.calls) });
+    }
+    const bank_reference = `CONCURRENT-${randomUUID().slice(0, 8)}`;
+    const results = await Promise.all(pays.map(p => confirmZellePayment(db!, confirmInput(p.token, { bank_reference }))));
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    expect(results.filter(result => !result.ok && result.code === 'bank_reference_reused')).toHaveLength(1);
+    expect((await Promise.all(pays.map(p => jobs(p.id)))).reduce((a, b) => a + b, 0)).toBe(1);
+    const loser = pays[results.findIndex(result => !result.ok)]!;
+    expect((await paymentRow(loser.id)).status).toBe('reserved');
+    expect((await db!`SELECT used_at FROM zelle_confirmation_tokens WHERE payment_id=${loser.id}::uuid`)[0]!.used_at).toBeNull();
+  });
+
+  it('confirmar y rechazar concurrentemente consumen el token y resuelven el pago una sola vez', async () => {
+    const f = await fixture();
+    const r = await reserveZellePayment(db!, await f.zelleInput());
+    await markZelleReportedForContact(db!, f.identity.contact_id);
+    const net = fakeFetch();
+    await notifyZelleClaim(db!, r.payment_id, { env: ENV, fetchImpl: net.impl });
+    const token = tokenFrom(net.calls);
+    const results = await Promise.all([
+      confirmZellePayment(db!, confirmInput(token)),
+      confirmZellePayment(db!, confirmInput(token, { decision: 'reject', verified_in_bank: false, bank_reference: '' })),
+    ]);
+    expect(results.filter(result => result.ok)).toHaveLength(1);
+    expect(results.filter(result => !result.ok && result.code === 'token_used')).toHaveLength(1);
+    const [claim] = await db!`SELECT status FROM zelle_payment_claims WHERE payment_id=${r.payment_id}::uuid`;
+    expect((await paymentRow(r.payment_id)).status).toBe(claim!.status === 'confirmed' ? 'paid' : 'failed');
+    expect(await jobs(r.payment_id)).toBe(claim!.status === 'confirmed' ? 1 : 0);
+  });
+
   it('fallo de envío: queda pendiente con reintento y no duplica', async () => {
     const f = await fixture();
     const reserved = await reserveZellePayment(db!, await f.zelleInput());

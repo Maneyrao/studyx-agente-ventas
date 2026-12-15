@@ -1,8 +1,9 @@
 import { timingSafeEqual } from 'node:crypto';
 import type postgres from 'postgres';
 import type { DbClient } from '@/lib/db/types';
+import { lockPaymentSaleV1, paymentSaleScopeV1 } from './negotiation-payment-state';
 import { ZELLE_AMOUNT_USD } from '../domain/zelle';
-import { recordPaymentEvent } from './record-payment-event';
+import { recordPaymentEventInTransaction } from './record-payment-event';
 import { hashZelleToken, raiseZelleOpsAlert, type ZelleNotifyDeps } from './zelle-claims';
 
 const MAX_SECRET_ATTEMPTS = 5;
@@ -26,7 +27,7 @@ interface TokenRow {
   name: string | null; phone: string; course: string; reported_at: Date | null;
 }
 
-async function loadToken(db: DbClient, token: string): Promise<TokenRow | null> {
+async function loadToken(db: DbClient, token: string, lock = false): Promise<TokenRow | null> {
   const [row] = await db<TokenRow[]>`
     SELECT t.id, t.payment_id, t.expires_at, t.used_at, t.revoked_at,
            p.status AS payment_status, k.status AS claim_status,
@@ -36,7 +37,8 @@ async function loadToken(db: DbClient, token: string): Promise<TokenRow | null> 
     JOIN zelle_payment_claims k ON k.payment_id = p.id
     JOIN contacts c ON c.id = p.contact_id
     JOIN offerings o ON o.id = p.offering_id
-    WHERE t.token_hash = ${hashZelleToken(token)}`;
+    WHERE t.token_hash = ${hashZelleToken(token)}
+    ${lock ? db`FOR UPDATE OF t, k, p` : db``}`;
   return row ?? null;
 }
 
@@ -87,16 +89,31 @@ const sameSecret = (given: string, expected: string): boolean => {
   return timingSafeEqual(pa, pb) && a.length === b.length;
 };
 
-/**
- * POST: second factor (ZELLE_CONFIRM_SECRET) + valid single-use token +
- * "verified in the bank" + bank reference. Order matters: the idempotent
- * payment event comes FIRST (recordPaymentEvent owns its transaction), the
- * token is consumed and the claim closed after it. A crash in between is
- * safe: the retry replays the same event id as a no-op.
- */
+/** Token, bank reference, payment events and fulfillment are one local transaction. */
 export async function confirmZellePayment(db: postgres.Sql, input: ConfirmZelleInput, deps: ZelleNotifyDeps = {}):
   Promise<ConfirmZelleResult> {
-  const row = await loadToken(db, input.token);
+  const result = await db.begin(async tx => {
+    const client = tx as unknown as DbClient;
+    // Match the payment ledger's lock order before taking token/payment row locks.
+    const initial = await loadToken(client, input.token);
+    if (initial) {
+      const scope = await paymentSaleScopeV1(client, initial.payment_id);
+      if (scope) await lockPaymentSaleV1(client, scope);
+    }
+    return confirmInTransaction(client, input);
+  });
+  // Never perform network I/O while holding payment/authorization locks.
+  if (result.payment_id && ((!result.ok && result.code === 'reconciliation_required')
+    || (result.ok && result.reconciliation_required))) {
+    await raiseZelleOpsAlert(db, `zelle:reconcile:${result.payment_id}`,
+      `Zelle: el pago ${result.payment_id} requiere conciliación manual.`,
+      360, deps.env ?? process.env, deps.fetchImpl ?? fetch);
+  }
+  return result;
+}
+
+async function confirmInTransaction(db: DbClient, input: ConfirmZelleInput): Promise<ConfirmZelleResult> {
+  const row = await loadToken(db, input.token, true);
   const problem = tokenProblem(row);
   if (problem) return { ok: false, code: problem };
   const paymentId = row!.payment_id;
@@ -146,9 +163,6 @@ export async function confirmZellePayment(db: postgres.Sql, input: ConfirmZelleI
       reconciliation_reason = COALESCE(reconciliation_reason, ${reason}), updated_at = now(),
       audit = audit || jsonb_build_array(jsonb_build_object('at', now(), 'event', 'late_confirmation', 'status', ${paymentStatus}::text))
       WHERE payment_id = ${paymentId}::uuid`;
-    await raiseZelleOpsAlert(db, `zelle:reconcile:${paymentId}`,
-      `Zelle: el pago ${paymentId} se confirmó pero ya estaba ${paymentStatus}. Requiere conciliación manual.`,
-      360, deps.env ?? process.env, deps.fetchImpl ?? fetch);
     return { ok: false, code: 'reconciliation_required', payment_id: paymentId };
   }
 
@@ -156,44 +170,38 @@ export async function confirmZellePayment(db: postgres.Sql, input: ConfirmZelleI
   // with idempotent internal events (same ids on any retry).
   const walk = async () => {
     for (const type of ['checkout_creation_started', 'checkout_created'] as const) {
-      await recordPaymentEvent(db, { payment_id: paymentId, provider: 'internal',
+      await recordPaymentEventInTransaction(db, { payment_id: paymentId, provider: 'internal',
         provider_event_id: `internal:zelle:${type}:${paymentId}`, event: { type }, payload: { source: 'zelle_manual' } });
     }
   };
 
   if (input.decision === 'reject') {
     await walk();
-    await recordPaymentEvent(db, { payment_id: paymentId, provider: 'zelle',
+    await recordPaymentEventInTransaction(db, { payment_id: paymentId, provider: 'zelle',
       provider_event_id: `zelle:reject:${paymentId}`, event: { type: 'async_payment_failed' },
       payload: { by: confirmer, note: input.note?.slice(0, 300) ?? null } });
     await finish('rejected', { reconciliation: null });
     return { ok: true, outcome: 'rejected', payment_id: paymentId, reconciliation_required: false, replay: row!.claim_status === 'rejected' };
   }
 
+  await db`SELECT pg_advisory_xact_lock(hashtextextended(${'zelle-bank-reference:' + bankReference}, 0))`;
   const [clash] = await db<Array<{ payment_id: string }>>`
     SELECT payment_id FROM zelle_payment_claims WHERE bank_reference = ${bankReference} AND payment_id <> ${paymentId}::uuid`;
   if (clash) return { ok: false, code: 'bank_reference_reused', payment_id: paymentId };
+  await db`UPDATE zelle_payment_claims SET bank_reference = ${bankReference} WHERE payment_id = ${paymentId}::uuid`;
 
   await walk();
-  const recorded = await recordPaymentEvent(db, { payment_id: paymentId, provider: 'zelle',
+  const recorded = await recordPaymentEventInTransaction(db, { payment_id: paymentId, provider: 'zelle',
     provider_event_id: `zelle:confirm:${paymentId}`, event: { type: 'checkout_completed_paid' },
     payload: { by: confirmer, bank_reference: bankReference, amount: ZELLE_AMOUNT_USD, currency: 'USD' } });
   if (recorded.status !== 'paid') {
     // Reject/other terminal state won the race: money arrived for a closed payment.
     const reason = `PAYMENT_NOT_OPEN:${recorded.status}`;
     await finish('confirmed', { reconciliation: reason });
-    await raiseZelleOpsAlert(db, `zelle:reconcile:${paymentId}`,
-      `Zelle: el pago ${paymentId} se confirmó pero quedó ${recorded.status}. Requiere conciliación manual.`,
-      360, deps.env ?? process.env, deps.fetchImpl ?? fetch);
     return { ok: false, code: 'reconciliation_required', payment_id: paymentId };
   }
   const reconciliation = recorded.reconciliation_required === true;
   await finish('confirmed', { reconciliation: reconciliation ? 'SUPERSEDED_PAYMENT_PAID' : null });
-  if (reconciliation) {
-    await raiseZelleOpsAlert(db, `zelle:reconcile:${paymentId}`,
-      `Zelle: se confirmó el pago ${paymentId}, que había sido reemplazado por otro. Caso de conciliación abierto.`,
-      360, deps.env ?? process.env, deps.fetchImpl ?? fetch);
-  }
   return { ok: true, outcome: 'confirmed', payment_id: paymentId, reconciliation_required: reconciliation,
     replay: recorded.outcome === 'duplicate', ...(reconciliation ? {} : { verified_payment_id: paymentId }) };
 }
