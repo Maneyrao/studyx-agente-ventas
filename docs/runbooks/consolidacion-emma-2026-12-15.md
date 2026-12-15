@@ -1,6 +1,6 @@
 # Integración, despliegue y reversión — Emma consolidada
 
-Documento para Lucas. **Esta sesión no desplegó, no aplicó migraciones remotas, no modificó las conexiones del 4375/7602 ni ejecutó llamadas, mensajes, correos, cobros o altas reales.** Zelle permanece apagado. El push solicitado sólo publica Git en el fork personal. vercel.json desactiva el despliegue Git automático exclusivamente para esta rama mediante git.deploymentEnabled; conserva las otras entradas y todos los crons ([contrato Vercel](https://vercel.com/docs/project-configuration/git-configuration)).
+Documento para Lucas. **Esta entrega no actualizó StudyX en producción, no aplicó migraciones remotas, no modificó las conexiones del 4375/7602 ni ejecutó llamadas, mensajes, correos, cobros o altas reales.** Zelle permanece apagado. El push solicitado sólo publica Git en el fork personal. vercel.json desactiva el despliegue Git automático exclusivamente para esta rama mediante git.deploymentEnabled; conserva las otras entradas y todos los crons ([contrato Vercel](https://vercel.com/docs/project-configuration/git-configuration)).
 
 ## Revisión de Git sin pisar trabajo
 
@@ -15,6 +15,8 @@ git worktree add -b review/emma-consolidada ../studyx-emma-review FETCH_HEAD
 Elegir ruta/nombre nuevos si ya existen. Revisar SHA de HEAD, informes y base fijada antes de integrar. Si la integración con main introduce cambios de código, conflictos resueltos con contenido distinto o prompts nuevos, repetir validación y revisión y actualizar el pin de procedencia; nunca desactivar su guard ni afirmar que el SHA anterior certifica código nuevo. El push a una rama que despliegue automáticamente debe esperar la ventana coordinada descrita abajo.
 
 ## Prerrequisitos externos
+
+Antes de iniciar la publicación, revisar el [diagnóstico posterior del preflight](../reports/consolidacion-emma-2026-12-15/preflight-despliegue.md): la guarda de eventos fue corregida, pero persiste una diferencia real en `whatsapp.disabledChannels`. No modificar conexiones para resolverla. Usar el publisher actualizado por ruta absoluta desde el checkout de control, con CWD en la copia mutable; conservar la base runtime fijada y registrar por separado el SHA del tooling. El preflight completo todavía falla.
 
 | Responsable | Confirmación necesaria |
 |---|---|

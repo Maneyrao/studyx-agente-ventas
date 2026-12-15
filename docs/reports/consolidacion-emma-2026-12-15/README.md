@@ -1,6 +1,8 @@
 # Entrega consolidada de Emma — 15 diciembre 2026
 
-Candidata de integración para Lucas, con Zelle apagado. No se desplegó, no se aplicó SQL remoto ni se ejecutaron efectos reales. El rollout requiere una pausa coordinada de procesamiento Botpress que conserve capturas; versiones mixtas no son compatibles. El estado final y la evidencia están en [verificación](verificacion.md); el alcance pendiente no equivale a aceptación live.
+Candidata de integración para Lucas, con Zelle apagado. StudyX no fue actualizado en producción; no se aplicaron migraciones ni se escribieron datos en bases remotas, ni se ejecutaron llamadas, mensajes, correos, cobros o altas reales. El rollout requiere una pausa coordinada de procesamiento Botpress que conserve capturas; versiones mixtas no son compatibles. El estado final y la evidencia están en [verificación](verificacion.md); el alcance pendiente no equivale a aceptación live.
+
+Comprobaciones posteriores al pedido de despliegue: [preflight, tooling actualizado y bloqueos reales](preflight-despliegue.md). StudyX sigue con la versión anterior; el preflight completo no está aprobado.
 
 ## Cambios integrados
 
