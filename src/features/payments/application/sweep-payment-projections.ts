@@ -36,7 +36,7 @@ export async function sweepPaymentProjections(deps: PaymentProjectionSweepDeps):
       AND p.paid_at > now() - make_interval(hours => ${WINDOW_HOURS})
       AND p.pilot_quarantined_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM payment_intent_supersessions s WHERE s.payment_id = p.id)
-      AND NOT EXISTS (SELECT 1 FROM payment_reconciliation_cases c WHERE c.payment_id = p.id)
+      AND NOT public.payment_requires_reconciliation_v1(p.id)
       AND (r.id IS NULL OR (r.pilot_quarantined_at IS NULL AND COALESCE(r.payload->>'pago', '') <> 'Sí'))
     ORDER BY p.paid_at
     LIMIT ${deps.limit ?? DEFAULT_LIMIT}
