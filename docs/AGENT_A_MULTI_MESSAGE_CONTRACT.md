@@ -1,4 +1,23 @@
-# Agente A — entrega de 1–3 mensajes reales (contrato diferido)
+# Agente A — entrega multipart y contrato histórico
+
+Actualización15-dic-2026: **la entrega multipart está implementada**. La migración
+`20260906170927_outbound_message_parts.sql` agregó `messages.part_index`,
+unicidad por turno/parte y `agent_decision_outbound_parts`. El commit persiste
+partes ordenadas y los transportes aplican autorización y fencing por intento.
+El texto conserva hasta3partes; los adjuntos oficiales tienen contrato propio.
+
+Los7TODO históricos siguen pendientes de reconciliación con assertions activas,
+no son pruebas ejecutadas. Hay cobertura de orden, link único, replay y
+reanudación de documentos fallidos. Faltan los recorridos literales3textos×10
+replays y el reintento textual con nueva lease. La política actual rechaza o
+pausa contenido inválido: no garantiza descartar una parte y enviar las demás.
+Ver [mapa de evidencia y omisiones](reports/consolidacion-emma-2026-12-15/multipart-y-omisiones.md).
+
+## Registro histórico del31-agosto, no diagnóstico vigente
+
+Lo que sigue conserva la propuesta y las razones de aquella fecha. Sus
+constraints y su afirmación de un solo createMessage fueron superadas por
+migraciones y código posteriores; no deben usarse como instrucciones actuales.
 
 Estado: **no implementado**. Este documento es el contrato, los invariantes y
 los criterios de aceptación de una tarea separada. Las especificaciones
