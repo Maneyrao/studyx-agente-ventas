@@ -1,18 +1,20 @@
 # Verificación de la consolidación
 
-Fecha 15-dic-2026. Runtime consolidado `9e09419f9bd0ded612b145e7fb0d4e06a0aca029`; base final de preparación `8a5bac397dcf4cfcca8866dbdf8aaf00b4a9f925`, brain v229/canónico v135. Después del runtime sólo cambiaron fixtures, documentación, procedencia y las protecciones de herramienta/Git; no hubo cambios comerciales adicionales. Los resultados compactos y hashes de logs están en [resultados.json](resultados.json).
+Fecha 15-dic-2026. Código final y base de preparación `2d792ca40af6a7672e1731605ad7a5276e8ba4d9`, brain v229/canónico v135. La última corrección añade únicamente dos CASE para proteger los casts de claves antiguas en Sheets. Después de esta base sólo cambian documentación y procedencia. Resultados compactos y hashes de logs: [resultados.json](resultados.json).
 
 ## Resultados finales
 
 | Comprobación | Resultado |
 |---|---|
 | TypeScript raíz y Botpress |0 errores en ambos proyectos|
+| TSC de fuentes Botpress instrumentadas |0 errores, sobre copia aislada del snapshot final|
 | ESLint completo |0 errores/advertencias|
 | Unitarias/contratos, todos los harness locales habilitados |6.581 aprobadas,0 fallos,11 evaluaciones reales omitidas,7 TODO;368 archivos/6.599 casos|
-| Integración/replay regular con HTTP local |Corrida final protegida en curso; actualizar antes de entrega|
+| Integración/replay regular con HTTP local |1.836 aprobadas,0 fallos,21 omitidas;176 archivos/1.857 casos|
 | Preview Meta, harness dedicado |20/20,6 archivos, transportes/modelos simulados|
+| Next production build predeterminado |Turbopack 16.3.0,exit0;114 materiales y42 páginas estáticas, copia aislada|
 | N-1 sobre esquema final N |59/59: Stripe20, postventa y drainE2E;3 archivos|
-| Procedencia después del pin final |Verificar resultado final23 casos antes de entrega|
+| Procedencia después del pin final |23/23 aprobados, incluidos en la suite unitaria final|
 | Preparación concurrente de índices |Dos ejecuciones; índice inválido simulado reconstruido, valid/ready true|
 | Herramienta PG local |bash-n y guardas running/stopped/sentinel/symlink verificadas sin pérdida de datos|
 | Comparación sintética de3 guardas |10 casos: candidata10/10, desplegada f9d6183 5/10; sin modelo ni runtime completo|
@@ -21,7 +23,7 @@ No sumar corridas focales con globales: muchas assertions se repiten. Los 20 cas
 
 ## Entorno y reproducción
 
-Node/Bun y dependencias ya instalados. Todos los procesos usaron env-i, NODE_ENV=test, sin cargar.env ni claves reales. Sólo loopback PostgreSQL/HTTP y providers simulados; cero modelos, llamadas, correos, mensajes, cargos o altas reales. Se requirió permiso de sandbox sólo para sockets locales/IPC. No se aplicó SQL remoto.
+Node/Bun y dependencias ya instalados. El health público observado18:18:36UTC confirmó f9d6183 con statusok, sólo lectura sin datos de clientes. Todos los procesos usaron env-i, NODE_ENV=test, sin cargar.env ni claves reales. Sólo loopback PostgreSQL/HTTP y providers simulados; cero modelos, llamadas, correos, mensajes, cargos o altas reales. Se requirió permiso de sandbox sólo para sockets locales/IPC. No se aplicó SQL remoto.
 
 - TypeScript: ./node_modules/.bin/tsc --noEmit -p .; mismo comando en botpress-agent con su tsconfig.
 - Lint: ./node_modules/.bin/eslint . --max-warnings=0.
@@ -42,7 +44,11 @@ Se aplicaron desde cero las 19 migraciones delta y seed en PG17 UTF-8 (82 tablas
 6. Preview dedicado: primera11pass/9fail por tablas auxiliares ausentes; tras instalar exclusivamente su SQL protegido,20/20. No es una migración pendiente de producción.
 7. El primer arranque N-1 carecía de node_modules; no cuenta como test funcional. Se reutilizaron dependencias existentes y la fuente f9d6183 permaneció intacta. La corrida59/59 se repitió contra esquema final N.
 
-8. Otra corrida regular coincidió con suspensión del equipo:1829pass/5fail/21skip. pmset confirmó ciclos de Sleep de237/234/670/667s y reactivación14:40:30ART, alineados con duraciones de237–641s en los cinco fallos. El test de deadline tiene finally, pero su limpieza no se completó tras la suspensión y dejó LOGIN temporal; se restauró sólo el rol local aNOLOGIN/passwordNULL. Los cinco archivos pasaron60/60 con caffeinate acotado al proceso, mismos límites/asserts y sin cambiar runtime. Se verificó rolNOLOGIN y0conexiones antes de repetir global. No se cambiaron ajustes permanentes de energía.
+8. Otra corrida regular coincidió con suspensión del equipo:1829pass/5fail/21skip. pmset confirmó ciclos de Sleep de237/234/670/667 s y reactivación14:40:30ART, alineados con duraciones de237–641s en los cinco fallos. El test de deadline tiene finally, pero su limpieza no se completó tras la suspensión y dejó LOGIN temporal; se restauró sólo el rol local aNOLOGIN/passwordNULL. Los cinco archivos pasaron60/60 con caffeinate acotado al proceso, mismos límites/asserts y sin cambiar runtime. Se verificó rolNOLOGIN y0conexiones antes de repetir global. No se cambiaron ajustes permanentes de energía.
+
+9. La primera global protegida sobre la DB reutilizada quedó1828 pass/6fail/21skip, sin los fallos temporales. Se localizaron filas de fixtures de corridas previas: un follow-up válido de Bonus invariants alteraba el contador de un dispatcher global;247 proyecciones elegibles desplazaban las filas esperadas fuera del LIMIT 100. Esos tests/dispatcher son anteriores y mantienen supuestos de base nueva; la suite no está certificada como reentrante sobre una DB reutilizada. El clúster completo quedó preservado. Además, la clave lead malformada reveló un defecto real previo: requeueLegacyLeadRows casteaba workspace/contact sin guardas y abortaba todo el flusher.2d792ca protege ambos casts con CASE, sin borrar filas ni enviar inválidas; pruebas rojas2/2→verdes2/2, sweep4/4 y proyección17/17. Workspace inválido puede quedar leased hasta vencer; no se promete reparación ni dead_letter inmediato. Se creó otro clúster nuevo con 19 migraciones/seed/search_path correcto/cola 0/NOLOGIN para la global final.
+
+10. Compilación Next: el primer intento con dependencias compartidas por symlink fue rechazado por el límite de filesystem de Turbopack. Se clonaron las dependencias ya instaladas localmente (sin instalación ni cambios de versión); otro intento encontró bindEPERM enCSS. Un probe efímero127.0.0.1 bajo el mismo contexto permitió bind y cierre. Se preservó la caché.next y se repitió el mismo bundler fuera del sandbox en la copia aislada: build predeterminado16.3.0 aprobado, compila en7.2s y termina TypeScript/prerender42/42. Sin .env/.vercel ni API keys, DB local inaccesible, telemetría desactivada y ninguna publicación. El snapshot original preparado permanece intacto; el build escribió sólo en su segunda copia.
 
 ## Límites y bloqueos externos
 
@@ -51,3 +57,11 @@ No se exportaron las32 charlas reales: no se proporcionó una conexión dedicada
 N-1 sobre esquemaN no significa compatibilidad Botpress/backend mixtos. El bot viejo rechaza payment_requirements y el backend viejo rechaza soporte/Zelle nuevos. El [runbook](../../runbooks/consolidacion-emma-2026-12-15.md) exige pausa durable coordinada y bloquea rollout si no puede preservarse captura y drenar procesamiento sin cuarentenas nuevas.
 
 Zelle sigue apagado; Central debe aprobar el contrato remoto. Stripe live/fin de cuotas, plantillas Meta, Xendra/Retell/Orbun, backups, cron único y pendientes financierosP3 continúan explícitos en matriz/runbook. La verificación local no los sustituye.
+
+
+## Fuentes de release
+
+[fuentes-preparadas.json](fuentes-preparadas.json) registra base, instrumentación, hash del manifest e inventario verificado de3.722 archivos. Directorio local: ~/auditoria-studyx/consolidacion-15dic/release-preparada-2d792ca. La preparación y el build Next no publicaron nada. Las fuentes Botpress instrumentadas pasaron TSC aparte. **No se construyó bundle ADK**: el CLI normal puede consultar npm/autenticación/APIs y no ofrece build--offline; la publicación/compilación ADK queda en el procedimiento autorizado de Lucas. TSC instrumentado y discovery SDK no sustituyen ese bundle ni la aceptación de sus servicios externos.
+
+
+Revisión final: [architect](revision-architect.md), aprobada para entrega Git. Procesos propios de pruebas/build restantes: 0. Clústeres locales 55432–55435 detenidos sin conexiones, con sus datos conservados; los antiguos 55441–55444 no se tocaron.

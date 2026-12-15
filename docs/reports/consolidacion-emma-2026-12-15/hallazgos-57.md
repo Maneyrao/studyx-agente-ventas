@@ -25,7 +25,7 @@ Estado de rama; ninguna fila implica despliegue ni verificación de producción.
 | C-19 | Índice `direct_batch_id` | 1–2 | Implementado; PV pendiente | 20261216080004; índice parcial direct_batch_id creado concurrentemente y verificado válido/listo. |
 | C-20 | Ítem malformado tumba el POST | 1–2 | Implementado; PV pendiente | whatsapp-webhook; ítem inválido no derriba lote completo. Persisten diagnóstico y validación del envelope. |
 | C-21 | Seguimiento post-llamada solo en `after()` | 1–2 | Implementado; PV pendiente | call-store; next_at durable y recuperación por cron. Skip puede reprocesarse hasta 24 h. |
-| C-22 | Venta no llega a Sheets | 1–2 | Implementado; PV pendiente | 55c9258; sweep por pago con backoff/rotación. Ventana 48 h; no repara históricos más antiguos. |
+| C-22 | Venta no llega a Sheets | 1–2 | Implementado; PV pendiente | 55c9258 +2d792ca; sweep por pago con backoff/rotación y casts seguros ante claves legacy malformadas (rojo→verde). Las filas inválidas conservan identidad/evidencia y no llegan al proveedor. Ventana 48 h; no repara históricos más antiguos. |
 | C-23 | Refunds/disputas ignorados | 3 | Pendiente | Refunds/disputas pendientes. Requiere alcance financiero de paquete 3 antes de aceptación live integral. |
 | C-24 | Mantenimiento post-turno atado a `post_turn` | 3 | Pendiente | Mantenimiento post-turno pendiente, paquete 3. |
 | C-25 | Seguimientos varados / tope 2/min | 3 | Pendiente | Revisiones antiguas/capacidad de seguimientos pendientes, paquete 3. |
@@ -42,7 +42,7 @@ Estado de rama; ninguna fila implica despliegue ni verificación de producción.
 | C-36 | Tipado débil DB | 3 | Pendiente | Tipado DB global pendiente; se mantienen checks TypeScript de ambos proyectos. |
 | C-37 | Backups/PITR | Externo | Verificación externa | Backups/PITR requieren verificación del panel Supabase por operador. |
 | C-38 | Proliferación de ramas | 3 | Parcial | Una rama consolidada de entrega; worktrees y ramas previas conservados como recuperación, sin eliminaciones. |
-| C-39 | Tests atados a fecha/orden | 3 | Parcial | fc3bf22: reloj determinista en system-job-time-semantics, rojo16/17→17/17; fallo idéntico en f9d6183/d3078f9. Sin limpieza general de fechas/orden. |
+| C-39 | Tests atados a fecha/orden | 3 | Parcial | fc3bf22: reloj determinista en system-job-time-semantics, rojo16/17→17/17; fallo idéntico en f9d6183/d3078f9. Se documentó contaminación por fixtures con trabajo válido pendiente y LIMIT global; la suite regular exige clúster nuevo, no se certifica reentrancia. Sin limpieza general de fechas/orden. |
 | C-40 | Código muerto | 3 | Pendiente | Código muerto sin limpieza general, paquete 3. |
 | C-41 | Duplicación de autenticación de crons | 3 | Pendiente | Auth de cron duplicada sin refactor global, paquete 3. |
 | C-42 | Harness PostgreSQL local | 1–2 | Parcial | UTF-8 explícito, puertos normalizados y0cadac9 rechaza rutas existentes/symlinks sin borrar; sentinel y running verificados; bootstrap histórico de roles exige cluster nuevo para fresh DB. |
@@ -75,7 +75,7 @@ Los resultados globales constan en resultados.json. Esta selección permite revi
 | C-06/C-07 | post-sale/service y020001 | [post-sale-recovery](../../../tests/integration/post-sale-recovery.test.ts) |
 | C-14 | [Xendra provider](../../../src/features/calls/adapters/xendra-voice.provider.ts) | Pruebas proveedor/ambigüedad de la suite; contrato externo pendiente |
 | C-21 | post_call_followup_next_at durable | [HTTP after](../../../tests/integration/post-call-http-after.test.ts) |
-| C-22 | sweep y080002 | [payment-projection-sweep](../../../tests/integration/payment-projection-sweep.test.ts) |
+| C-22 | sweep y080002 | [payment-projection-sweep](../../../tests/integration/payment-projection-sweep.test.ts),[claves legacy](../../../tests/integration/projection-legacy-malformed-key.test.ts) |
 | X-01 | [repair-stuck](../../../src/features/payments/application/repair-stuck-creating-checkout.ts) | [interleaving/rollback](../../../tests/integration/repair-stuck-creating-checkout.test.ts) |
 | X-02 | [redactor](../../../src/lib/security/redact-model-secrets.ts) | [model-secret-redaction](../../../tests/integration/model-secret-redaction.test.ts) |
 | Contacto/pagos | [intake canónico](../../../src/lib/repositories/contact-intake.repository.ts) y110001 | [autoridad](../../../tests/integration/payment-identity-authority.test.ts),[todos los links](../../../tests/integration/payment-contact-all-links.test.ts) |

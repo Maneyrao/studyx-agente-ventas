@@ -1,6 +1,8 @@
 # Omisiones y contrato multipart
 
-La suite regular omite58 casos por configuración:17 de Sheets,9 de HTTP posllamada,20 de preview Meta y12 con proveedores/modelos reales. Se recuperaron y aprobaron los 46 casos locales mediante sus harness dedicados; los 12 externos siguen sin ejecutarse. Además quedan7 TODO explícitos, sin cuerpos ejecutables. No son resultados verdes.
+En la configuración inicial se omitían 58 casos:17 de Sheets,9 de HTTP posllamada,20 de preview Meta y12 con proveedores/modelos reales. Se recuperaron los 46 casos locales. En las corridas finales, Sheets 17 y HTTP 9 están incluidos en sus globales correspondientes; preview 20/20 conserva su harness dedicado.
+
+La unitaria final omite 11 evaluaciones reales DeepSeek y mantiene 7 TODO sin cuerpos ejecutables. La integración final omite 21 casos:20 preview ya aprobados aparte y 1 smoke Gemini real. Los 12 externos no se ejecutaron. Los TODO no son resultados verdes ni se cuentan como pruebas ejecutadas.
 
 ## Evidencia adicional ejecutada
 

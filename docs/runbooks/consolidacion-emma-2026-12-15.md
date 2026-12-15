@@ -2,6 +2,18 @@
 
 Documento para Lucas. **Esta sesión no desplegó, no aplicó migraciones remotas, no modificó las conexiones del 4375/7602 ni ejecutó llamadas, mensajes, correos, cobros o altas reales.** Zelle permanece apagado. El push solicitado sólo publica Git en el fork personal. vercel.json desactiva el despliegue Git automático exclusivamente para esta rama mediante git.deploymentEnabled; conserva las otras entradas y todos los crons ([contrato Vercel](https://vercel.com/docs/project-configuration/git-configuration)).
 
+## Revisión de Git sin pisar trabajo
+
+Lucas puede obtener la rama en un worktree nuevo. Si el remoto ya existe, verificar su URL y reutilizarlo; no reemplazarlo a ciegas.
+
+```sh
+git remote add thiago-consol https://github.com/Maneyrao/studyx-agente-ventas.git
+git fetch thiago-consol claude/consolidacion-emma-auditoria
+git worktree add -b review/emma-consolidada ../studyx-emma-review FETCH_HEAD
+```
+
+Elegir ruta/nombre nuevos si ya existen. Revisar SHA de HEAD, informes y base fijada antes de integrar. Si la integración con main introduce cambios de código, conflictos resueltos con contenido distinto o prompts nuevos, repetir validación y revisión y actualizar el pin de procedencia; nunca desactivar su guard ni afirmar que el SHA anterior certifica código nuevo. El push a una rama que despliegue automáticamente debe esperar la ventana coordinada descrita abajo.
+
 ## Prerrequisitos externos
 
 | Responsable | Confirmación necesaria |
@@ -18,6 +30,7 @@ Documento para Lucas. **Esta sesión no desplegó, no aplicó migraciones remota
 | Variable | Configuración o propósito |
 |---|---|
 | STUDYX_ZELLE_ENABLED | `false` por defecto; conservar así en esta entrega. |
+| STUDYX_RELEASE_SHA / VERCEL_GIT_COMMIT_SHA | Registrar SHA del código construido. En deploy CLI, inyectar STUDYX_RELEASE_SHA verificado; Git aporta su SHA de checkout. Conservar aparte base fijada y hash del artefacto Botpress. |
 | PAYMENT_LINK_ENVIRONMENT | `live` al salir a live; Zelle exige valor explícito `test` o `live`, nunca inventa entorno. |
 | PAYMENT_LINK_CONTADO / PAYMENT_LINK_6M / PAYMENT_LINK_12M | Tres links del entorno correcto; no incluirlos en el mensaje a Lucas ni exponer credenciales. |
 | STRIPE_WEBHOOK_SECRET | Secreto propio del endpoint/entorno; nunca reutilizar sandbox para live. |
@@ -62,7 +75,7 @@ Aplicar los archivos pendientes en orden lexicográfico:
 18. `supabase/migrations/20261216100001_consolidated_ops_obligations.sql`
 19. `supabase/migrations/20261216110001_checkout_revision_registration_name.sql`
 
-`20261216080004` usa CREATE INDEX CONCURRENTLY: ejecutarlo standalone/autocommit; un runner que envuelve todo en transacción no es compatible con ese archivo. La migración final100001 debe quedar DESPUÉS de soporte070001, efectos080001 y avisos90002 para conservar TODOS los contadores. 90003 incorpora el contrato de acción Zelle antes de100001;110001 permite revisión por nombre confirmado además del correo. La revisión80003 fue corregida antes del primer push; preservar también80005 para bases locales que usaron la primera variante. Ver el registro de SHA256 en el informe de corrección.
+`20261216080004` usa CREATE INDEX CONCURRENTLY: ejecutarlo standalone/autocommit; un runner que envuelve todo en transacción no es compatible con ese archivo. La migración final100001 debe quedar DESPUÉS de soporte070001, efectos080001 y avisos90002 para conservar TODOS los contadores. 90003 incorpora el contrato de acción Zelle antes de100001;110001 permite revisión por nombre confirmado además del correo. La revisión80003 fue corregida antes del primer push; preservar también80005 para bases locales que usaron la primera variante. Si80003 ya figura aplicada con el SHA original documentado, no reescribir historial ni reejecutarla para sustituirla: aplicar80005 y comprobar sus marcadores. Ver el registro de SHA256 en el informe de corrección.
 
 No usar push-agent-loop-migrations.mjs para diciembre: su allowlist histórica es de septiembre. No reescribir migraciones ya aplicadas. Si una creación concurrente queda inválida, repetir preparación, comprobar indisvalid/indisready y luego readiness. El script comprueba tabla, columnas y valid/ready; NO compara exhaustivamente predicado, opclasses ni unicidad. Antes de continuar, revisar manualmente pg_get_indexdef y el predicado contra la definición esperada en los scripts/migraciones. Ante cualquier diferencia, detenerse; el script no elimina objetos válidos ajenos.
 
@@ -72,17 +85,17 @@ Después: verificar tablas de soporte/Zelle, columnas de avisos y job_enqueued_a
 
 **No hay rolling compatibility certificada entre Botpress y backend de versiones distintas.** El Botpress desplegado f9d6183 rechaza el campo nuevo call_intake_readiness.payment_requirements por su schema estricto; el backend anterior rechaza propuestas nuevas de soporte/Zelle. Zelle apagado no elimina esa incompatibilidad. Los59casos N-1 prueban código anterior sobre esquema nuevo, no clientes/backend mixtos.
 
-1. Revisar entregables y resolver bloqueos financieros/externos. Lucas debe acordar y comprobar una pausa durable de procesamiento del canal Botpress: conservar captura entrante y evitar nuevos claims. Mantener conexiones4375/7602. **No usar STUDYX_WHATSAPP_DIRECT_ENABLED=false ni scope vacío como pausa**, porque vuelven capturas no elegibles o las mandan a cuarentena.
+1. Revisar entregables y resolver bloqueos financieros/externos. Lucas debe acordar y comprobar una pausa durable de procesamiento del canal Botpress: conservar captura entrante y evitar nuevos claims. Mantener conexiones 4375/7602. **No usar STUDYX_WHATSAPP_DIRECT_ENABLED=false ni scope vacío como pausa**, porque vuelven capturas no elegibles o las mandan a cuarentena.
 2. Esperar terminación de leases en vuelo y verificar que no hay turnos procesándose. Si hace falta fencing, usar exclusivamente un procedimiento auditado y reconciliar resultados inciertos; nunca liberar leases financieros, de llamadas o de envíos inciertos para acelerar la ventana. Si no existe mecanismo de pausa durable verificado, **no iniciar rollout**: Lucas debe resolver esa dependencia o un bridge de compatibilidad probado.
 3. Durante esa ventana: migraciones/índices pendientes primero; backend candidato después; Botpress brain v229/canónico v135 de la misma base por último. Mantener Zelle, agenda automática y lanes apagados; no modificar conexiones. Seguir [release-agent-a.md](release-agent-a.md) y las herramientas que preservan conexiones; no publicar un artefacto de otra rama.
 4. Verificar schemas, procedencia, readiness, obligaciones y smoke sin efectos operativos. El heartbeat recovery puede tardar el primer minuto. Resolver pendientes con responsables, monitor externo y cron único antes de reanudar procesamiento.
 5. Reanudar con el protocolo de pausa ya comprobado. Cualquier canary con llamada/mensaje/cobro real requiere autorización de Lucas/dueño aparte; no se hizo aquí. Para WhatsApp directo, el backend usa el mismo brain; no mezclarlo con módulos generados anteriores.
 
-La base fijada para preparar fuentes es8a5bac397dcf4cfcca8866dbdf8aaf00b4a9f925; incluye runtime 9e09419, preservación del harness PostgreSQL y bloqueo de autodeploy de esta rama; no cambia el comportamiento comercial después de9e09419. La herramienta local de preparación exige árbol limpio y un directorio de salida nuevo:
+La base fijada para preparar fuentes es 2d792ca40af6a7672e1731605ad7a5276e8ba4d9; incluye el código consolidado completo, protección de claves legacy en Sheets, preservación del harness y bloqueo de autodeploy de esta rama. La herramienta local de preparación exige árbol limpio y un directorio de salida nuevo:
 
 ```sh
 node scripts/prepare-instrumented-botpress-release.mjs prepare \
-  --base-sha 8a5bac397dcf4cfcca8866dbdf8aaf00b4a9f925 \
+  --base-sha 2d792ca40af6a7672e1731605ad7a5276e8ba4d9 \
   --output /private/tmp/studyx-emma-release-review
 ```
 

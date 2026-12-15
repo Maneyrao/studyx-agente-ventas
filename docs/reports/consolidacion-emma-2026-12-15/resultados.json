@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "branch": "claude/consolidacion-emma-auditoria",
-  "runtime_commit": "9e09419f9bd0ded612b145e7fb0d4e06a0aca029",
-  "release_base_sha": "8a5bac397dcf4cfcca8866dbdf8aaf00b4a9f925",
+  "runtime_commit": "2d792ca40af6a7672e1731605ad7a5276e8ba4d9",
+  "release_base_sha": "2d792ca40af6a7672e1731605ad7a5276e8ba4d9",
   "brain": "studyx-agent-a-brain-v229",
   "prompt": "studyx-agent-a-canonical-v135",
   "deployment_performed": false,
@@ -16,12 +16,20 @@
     "skipped": 11,
     "todo": 7,
     "files": 368,
-    "started_at_utc": "2026-12-15T16:08:05.137000+00:00",
-    "raw_json_sha256": "bc70ee9244338eb6e59a2c1e395ed735b805a00680c37b677a87b42d85109f6f"
+    "started_at_utc": "2026-12-15T18:10:37.817000+00:00",
+    "raw_json_sha256": "aa7db60358f0f76fe553cdabfa92e500a6558fb2018f651594696ae761aeaf73"
   },
   "integration": {
-    "pending": true,
-    "mode": "regular studyx_test; HTTP local enabled; caffeinate bounded to runner; preview separate"
+    "success": true,
+    "tests": 1857,
+    "passed": 1836,
+    "failed": 0,
+    "skipped": 21,
+    "todo": 0,
+    "files": 176,
+    "started_at_utc": "2026-12-15T18:10:36.787000+00:00",
+    "raw_json_sha256": "59285689d1956a2259b2d8953e426bee890c4f2f5baef0a4847f56bd7a6b321f",
+    "mode": "fresh regular studyx_test, HTTP local enabled, bounded caffeinate"
   },
   "n_minus_1_final_schema": {
     "success": true,
@@ -32,29 +40,16 @@
     "todo": 0,
     "files": 3,
     "started_at_utc": "2026-12-15T15:58:07.040000+00:00",
-    "raw_json_sha256": "0d940180d6a4b00ccbef1351a5563169396dbace81c5eb8f49b9ab816c1866df"
+    "raw_json_sha256": "0d940180d6a4b00ccbef1351a5563169396dbace81c5eb8f49b9ab816c1866df",
+    "source_sha": "f9d618382f21ac0e1086da4f8b8988d781bd86cd"
   },
   "provenance_after_repin": {
-    "success": true,
-    "tests": 23,
+    "included_in_unit_run": true,
+    "files": 2,
     "passed": 23,
     "failed": 0,
-    "skipped": 0,
-    "todo": 0,
-    "files": 2,
-    "started_at_utc": "2026-12-15T16:16:54.514000+00:00",
-    "raw_json_sha256": "7a93059d476b371a13b3005f0aa6fce7e1d1c6fdc5625309b40140161738abf7"
-  },
-  "root_focused": {
-    "success": true,
-    "tests": 133,
-    "passed": 132,
-    "failed": 0,
-    "skipped": 1,
-    "todo": 0,
-    "files": 7,
-    "started_at_utc": "2026-12-15T15:49:39.570000+00:00",
-    "raw_json_sha256": "1fa8923a78d2f7dc830af421dcfe5c70b1c7d9e8247e1f503b3de83b9112d9f9"
+    "source_base_sha": "2d792ca40af6a7672e1731605ad7a5276e8ba4d9",
+    "raw_json_sha256": "aa7db60358f0f76fe553cdabfa92e500a6558fb2018f651594696ae761aeaf73"
   },
   "meta_preview_additional": {
     "success": true,
@@ -64,8 +59,8 @@
     "skipped": 0,
     "todo": 0,
     "files": 6,
-    "started_at_utc": "2026-12-15T15:58:02.839000+00:00",
-    "raw_json_sha256": "891f6b50e63097e21584fd80509444f90564236b7736f71481be728304d67bc0"
+    "started_at_utc": "2026-12-15T18:31:07.288000+00:00",
+    "raw_json_sha256": "4d7af3e4875f9bf83cb5cc9ab328997109a86b8d922c238bb43a634851af114f"
   },
   "typescript_root_exit": 0,
   "typescript_botpress_exit": 0,
@@ -125,17 +120,81 @@
       "files": 175,
       "started_at_utc": "2026-12-15T16:19:07.556000+00:00",
       "raw_json_sha256": "d43e62dd7f3b6249f9b1f5c7a43f07d2369cdfb65020c4e144d5abd53c6fc8ec"
+    },
+    "protected_reused_database": {
+      "success": false,
+      "tests": 1855,
+      "passed": 1828,
+      "failed": 6,
+      "skipped": 21,
+      "todo": 0,
+      "files": 175,
+      "started_at_utc": "2026-12-15T17:47:45.784000+00:00",
+      "raw_json_sha256": "2a0ec4cb68459121737dd27ccd99e5f2a25a19ea6906917b1d09789e80149135"
+    },
+    "root_focused_before_legacy_guard": {
+      "success": true,
+      "tests": 133,
+      "passed": 132,
+      "failed": 0,
+      "skipped": 1,
+      "todo": 0,
+      "files": 7,
+      "started_at_utc": "2026-12-15T15:49:39.570000+00:00",
+      "raw_json_sha256": "1fa8923a78d2f7dc830af421dcfe5c70b1c7d9e8247e1f503b3de83b9112d9f9"
+    },
+    "time_sensitive_before_legacy_guard": {
+      "success": true,
+      "tests": 60,
+      "passed": 60,
+      "failed": 0,
+      "skipped": 0,
+      "todo": 0,
+      "files": 5,
+      "started_at_utc": "2026-12-15T17:44:25.830000+00:00",
+      "raw_json_sha256": "8c631e4f3157a7c00ba4843c31a716d8dc1d0f4afed9876da2a38a9decd51329"
     }
   },
-  "time_sensitive_recheck": {
+  "instrumented_botpress_tsc_exit": 0,
+  "next_build": {
     "success": true,
-    "tests": 60,
-    "passed": 60,
-    "failed": 0,
-    "skipped": 0,
-    "todo": 0,
-    "files": 5,
-    "started_at_utc": "2026-12-15T17:44:25.830000+00:00",
-    "raw_json_sha256": "8c631e4f3157a7c00ba4843c31a716d8dc1d0f4afed9876da2a38a9decd51329"
+    "exit_code": 0,
+    "next_version": "16.3.0",
+    "bundler": "Turbopack default",
+    "source_base_sha": "2d792ca40af6a7672e1731605ad7a5276e8ba4d9",
+    "source_copy_isolated": true,
+    "provider_api_keys_set": false,
+    "database_url_inert_local": true,
+    "prebuild_material_files": 114,
+    "static_pages": 42,
+    "build_log_sha256": "5b1669a33aa70f4759963d179a2df4175858df52390e07e3977108c4af15004a",
+    "source_snapshot_mutated": false,
+    "published": false
+  },
+  "public_health_read_only": {
+    "status": "ok",
+    "commit": "f9d618382f21ac0e1086da4f8b8988d781bd86cd",
+    "observed_at_utc": "2026-12-15T18:18:36.483195+00:00",
+    "read_only_public_health": true
+  },
+  "rollout_mixed_versions_compatible": false,
+  "adk_bundle_built": false,
+  "preview_skips_covered_separately": 20,
+  "architect_final_review": {
+    "approved_for_git_delivery": true,
+    "approved_for_rollout": false,
+    "material_findings_remaining": 0,
+    "source_base_sha": "2d792ca40af6a7672e1731605ad7a5276e8ba4d9"
+  },
+  "local_test_cleanup": {
+    "owned_test_build_processes_remaining": 0,
+    "clusters_stopped": [
+      55432,
+      55433,
+      55434,
+      55435
+    ],
+    "data_preserved": true,
+    "prior_clusters_55441_55444_untouched": true
   }
 }

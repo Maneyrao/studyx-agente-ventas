@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "source_base_sha": "2d792ca40af6a7672e1731605ad7a5276e8ba4d9",
+  "brain_version": "studyx-agent-a-brain-v229",
+  "prompt_version": "studyx-agent-a-canonical-v135",
+  "instrumentation_sha256": "17611db43398e05df3cbca9d629e884cad02ce28b4798e449af8e0f88ddf82d6",
+  "manifest_sha256": "8f5df74f994cb9bb093a4c92292c23646596d96c3005518a52ffeefe14b617eb",
+  "inventory_files": 3722,
+  "inventory_verified": true,
+  "published": false,
+  "remote_operations": 0,
+  "preparation_tool_build_executed": false,
+  "adk_bundle_built": false,
+  "next_validation_build_in_separate_copy": true
+}
