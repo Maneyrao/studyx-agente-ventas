@@ -6,10 +6,11 @@ vi.mock('next/server', async original => ({ ...await original<typeof import('nex
 vi.mock('@/features/messaging/adapters/postgres-whatsapp-webhook-inbox', () => ({ captureWhatsAppWebhookBatch: capture }));
 vi.mock('@/features/messaging/application/drain-whatsapp-inbox', () => ({ drainWhatsAppInbox: drain }));
 import { POST } from '@/app/api/webhooks/whatsapp/route';
-function request() {
+const textMessage = { id: 'wamid.wakeup', timestamp: '1796472000', type: 'text', from: '5491100012345', text: { body: 'Hola' } };
+const deliveredStatus = { id: 'wamid.sent', timestamp: '1796472000', status: 'delivered', recipient_id: '5491100012345' };
+function request(items: { messages?: unknown[]; statuses?: unknown[] } = { messages: [textMessage] }) {
   const raw = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ id: '1000', changes: [{ field: 'messages',
-    value: { messaging_product: 'whatsapp', metadata: { phone_number_id: '2000' },
-      messages: [{ id: 'wamid.wakeup', timestamp: '1796472000', type: 'text', from: '5491100012345', text: { body: 'Hola' } }] } }] }] });
+    value: { messaging_product: 'whatsapp', metadata: { phone_number_id: '2000' }, ...items } }] }] });
   vi.stubEnv('STUDYX_WHATSAPP_CAPTURE_ENABLED','true'); vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','true');
   vi.stubEnv('WHATSAPP_CLOUD_APP_SECRET','test-secret'); vi.stubEnv('WHATSAPP_CLOUD_WEBHOOK_VERIFY_TOKEN','verify');
   vi.stubEnv('WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID','1000'); vi.stubEnv('WHATSAPP_CLOUD_PHONE_NUMBER_ID','2000');
@@ -31,6 +32,16 @@ describe('post-commit inbox wakeup', () => {
   it('does not schedule or acknowledge a failed capture', async () => {
     capture.mockRejectedValueOnce(new Error('db unavailable'));
     expect((await POST(request())).status).toBe(503); expect(after).not.toHaveBeenCalled();
+  });
+  it('captures a statuses-only webhook without waking a drain', async () => {
+    capture.mockResolvedValueOnce(undefined);
+    expect((await POST(request({ statuses: [deliveredStatus] }))).status).toBe(200);
+    expect(capture).toHaveBeenCalledOnce(); expect(after).not.toHaveBeenCalled();
+  });
+  it('still wakes a drain when a webhook mixes statuses with a message', async () => {
+    capture.mockResolvedValueOnce(undefined);
+    expect((await POST(request({ statuses: [deliveredStatus], messages: [textMessage] }))).status).toBe(200);
+    expect(after).toHaveBeenCalledOnce();
   });
   it('capture-only mode never wakes a pilot job', async () => {
     const req = request(); vi.stubEnv('STUDYX_WHATSAPP_DIRECT_ENABLED','false'); capture.mockResolvedValueOnce(undefined);

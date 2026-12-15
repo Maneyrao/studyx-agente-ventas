@@ -96,7 +96,8 @@ export async function POST(request: NextRequest) {
   try {
     if (events.length > 0) {
       await captureWhatsAppWebhookBatch(config.workspaceSlug, config.account, events);
-      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true') {
+      // Receipts alone start no turn; the recovery sweep settles them, so they do not each launch a 45 s drain.
+      if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true' && events.some(event => event.kind === 'message')) {
         after(async () => {
           try { await drainWhatsAppInbox({ deadlineMs: 45_000, limit: 8 }); }
           catch { logger.error({ event: 'whatsapp.inbox.wakeup_failed' }); }
