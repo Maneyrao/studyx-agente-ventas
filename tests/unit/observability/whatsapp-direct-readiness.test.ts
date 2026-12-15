@@ -25,4 +25,10 @@ describe('actual direct channel readiness',()=>{
   expect(JSON.stringify(report.checks)).not.toMatch(/private-key|private-db|private-secret|private-token/);
   expect(report.checks.find(c=>c.name==='central')).toMatchObject({required:false,ready:false});
  });
+ it('says why the scope is unusable when its JSON is broken (C-16)',()=>{
+  const report=inspectWhatsAppDirectEnvironment({...env,STUDYX_WHATSAPP_PILOT_SCOPE_JSON:'{"workspaceId":'});
+  expect(report.ready).toBe(false);
+  expect(report.checks.find(c=>c.name==='channel_scope')).toMatchObject({required:true,ready:false,reason:'CHANNEL_SCOPE_INVALID_JSON_PARSE'});
+  expect(inspectWhatsAppDirectEnvironment({...env,WHATSAPP_CLOUD_PHONE_NUMBER_ID:'203'}).checks.find(c=>c.name==='channel_scope')?.reason).toBe('CHANNEL_SCOPE_MISMATCH');
+ });
 });

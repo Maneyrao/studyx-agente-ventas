@@ -4,6 +4,7 @@ import { metric } from '@vercel/functions';
 import { drainWhatsAppInbox } from '@/features/messaging/application/drain-whatsapp-inbox';
 import { logger } from '@/lib/observability/structured-log';
 import { sweepStaleWhatsAppBatches } from '@/features/messaging/application/sweep-stale-whatsapp-batches';
+import { recordCronHeartbeat } from '@/features/observability/application/cron-heartbeat';
 import { recoverDirectWhatsAppEffects } from '@/features/messaging/application/recover-whatsapp-direct-effects';
 export const maxDuration = 60;
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,7 @@ export async function GET(request: NextRequest) {
     if (!secret || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
       return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
     }
+    await recordCronHeartbeat('whatsapp-recovery');
     let recovered: Awaited<ReturnType<typeof recoverDirectWhatsAppEffects>> | null = null;
     try { recovered = await recoverDirectWhatsAppEffects({ deadlineAt: started+12_000, limit:20 }); }
     catch { logger.warn({event:'whatsapp.evidence.recovery_failed'}); }

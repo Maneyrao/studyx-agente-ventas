@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { composeSilenceOffer, SILENCE_OFFER_ANGLES } from '@/features/calls/adapters/agent-a-post-call-narrative';
 
 function provider(text = 'Si prefieres, también puedo seguir asesorándote por llamada, te sirve?') {
-  return vi.fn(async (_url: RequestInfo | URL, _init?: RequestInit) => Response.json({
+  return vi.fn<typeof fetch>(async () => Response.json({
     output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({ schema_version: 1, text }) }] }],
   }));
 }

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { logger } from '@/lib/observability/structured-log';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
 export const pilotEffects = ['turn', 'message', 'media', 'call', 'payment', 'enrollment', 'post_sale', 'followup', 'projection'] as const;
 export type WhatsAppPilotEffect = typeof pilotEffects[number];
@@ -13,19 +14,38 @@ const schema = z.union([
   account.extend({ mode: z.literal('public') }).strict(),
 ]);
 export type WhatsAppPilotScope = z.infer<typeof schema>;
+export type WhatsAppPilotScopeInspection =
+  | { status: 'unset'; scope: null; reason: null }
+  | { status: 'valid'; scope: WhatsAppPilotScope; reason: null }
+  | { status: 'invalid'; scope: null; reason: 'JSON_PARSE' | 'DUPLICATE_KEYS' | 'SCHEMA' | 'FLAG_INVALID' | 'MODE_FLAG_MISMATCH' };
+/** Distinguishes "never configured" from "configured but broken". Reasons never carry config values. */
+export function inspectWhatsAppPilotScope(env: Readonly<Record<string, string | undefined>> = process.env): WhatsAppPilotScopeInspection {
+  const raw = env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON ?? '';
+  if (raw.trim() === '') return { status: 'unset', scope: null, reason: null };
+  const invalid = (reason: Extract<WhatsAppPilotScopeInspection, { status: 'invalid' }>['reason']) => ({ status: 'invalid', scope: null, reason }) as const;
+  let value: unknown;
+  try {
+    const keys = [...raw.matchAll(/("(?:\\.|[^"\\])*")\s*:/gu)].map(match => JSON.parse(match[1]) as string);
+    if (new Set(keys).size !== keys.length) return invalid('DUPLICATE_KEYS');
+    value = JSON.parse(raw);
+  } catch { return invalid('JSON_PARSE'); }
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) return invalid('SCHEMA');
+  const flag = env.STUDYX_WHATSAPP_PUBLIC_ENABLED;
+  if (flag !== undefined && flag !== 'true' && flag !== 'false') return invalid('FLAG_INVALID');
+  if (('mode' in parsed.data) !== (flag === 'true')) return invalid('MODE_FLAG_MISMATCH');
+  return { status: 'valid', scope: parsed.data, reason: null };
+}
+const loggedInvalid = new Set<string>();
+export function resetWhatsAppPilotScopeLogDedupe() { loggedInvalid.clear(); }
 /** Opening a channel requires both an explicit public scope and an independent opt-in. */
 export function loadWhatsAppPilotScope(env: Readonly<Record<string, string | undefined>> = process.env): WhatsAppPilotScope | null {
-  try {
-    const raw = env.STUDYX_WHATSAPP_PILOT_SCOPE_JSON ?? '';
-    const keys = [...raw.matchAll(/("(?:\\.|[^"\\])*")\s*:/gu)].map(match => JSON.parse(match[1]) as string);
-    if (new Set(keys).size !== keys.length) return null;
-    const parsed = schema.safeParse(JSON.parse(raw));
-    if (!parsed.success) return null;
-    const flag = env.STUDYX_WHATSAPP_PUBLIC_ENABLED;
-    if (flag !== undefined && flag !== 'true' && flag !== 'false') return null;
-    if (('mode' in parsed.data) !== (flag === 'true')) return null;
-    return parsed.data;
-  } catch { return null; }
+  const inspected = inspectWhatsAppPilotScope(env);
+  if (inspected.status === 'invalid' && !loggedInvalid.has(inspected.reason)) {
+    loggedInvalid.add(inspected.reason);
+    logger.error({ event: 'config.invalid', setting: 'STUDYX_WHATSAPP_PILOT_SCOPE_JSON', reason: inspected.reason });
+  }
+  return inspected.scope;
 }
 export function matchesWhatsAppChannel(config: WhatsAppPilotScope, scope: WhatsAppScope): boolean {
   return config.workspaceId === scope.workspaceId && config.wabaId === scope.wabaId
