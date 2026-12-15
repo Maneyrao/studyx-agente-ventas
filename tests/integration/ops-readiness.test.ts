@@ -60,4 +60,10 @@ run('readiness gate: schema objects, cron heartbeat and obligations (C-04, C-34)
       });
     } catch (e) { if (e !== rollback) throw e; }
   });
+
+  it('exposes the post-sale review, expired call, send timeout and transient wait obligations', async () => {
+    const report = await inspectWhatsAppDirectReadiness(clients[0], {});
+    expect(report.obligations?.map(o => o.kind)).toEqual(expect.arrayContaining([
+      'post_sale_needs_review', 'post_sale_needs_template', 'calls_xendra_expired', 'turn_send_timeout', 'turn_transient_waiting']));
+  });
 });
