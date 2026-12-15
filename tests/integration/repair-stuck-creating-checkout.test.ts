@@ -126,7 +126,7 @@ run('X-01 repair of already stuck payments', () => {
   });
 
   it('script refuses DATABASE_URL, remote hosts and defaults to dry-run', async () => {
-    const env = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' };
+    const env = { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', NODE_ENV: 'test' as const };
     const call = (extra: Record<string, string>, args: string[] = []) => spawnSync('npx', ['tsx', 'scripts/repair-stuck-creating-checkout.mts', ...args],
       { env: { ...env, ...extra }, encoding: 'utf8' });
     expect(call({ DATABASE_URL: process.env.TEST_DATABASE_URL! }).stderr).toContain('REPAIR_EXPLICIT_DATABASE_REQUIRED');

@@ -93,7 +93,7 @@ export async function repairStuckCreatingCheckout(
       results.push({ ...c, applied: false });
       continue;
     }
-    const result = await db.begin(async tx => {
+    const result: StuckRepairResult = await db.begin(async tx => {
       const scope = await paymentSaleScopeV1(tx, c.payment_id);
       if (!scope) return { ...c, applied: false };
       await tx`SELECT id FROM contacts WHERE id=${scope.contact_id}::uuid FOR UPDATE`;
