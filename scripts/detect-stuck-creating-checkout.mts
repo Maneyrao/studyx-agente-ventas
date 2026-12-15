@@ -3,9 +3,11 @@
  * Lists payments stuck in `creating_checkout` with a provider session whose paid Stripe event was
  * recorded but ignored (webhook died between the session UPDATE and `checkout_created`).
  * Usage: DETECT_DATABASE_URL=postgres://... npx tsx scripts/detect-stuck-creating-checkout.mts [--minutes 5]
- * Repair is manual and per payment: verify the charge in Stripe, then re-send that Stripe event
- * (the fixed webhook re-enters the attachment and applies `paid` + fulfillment), or record
- * `checkout_created` and replay. Do NOT bulk-update `payments.status`.
+ * Repair is NOT done by re-sending the Stripe event: that event is already stored as `ignored`, so
+ * `recordPaymentEvent` answers `duplicate` (unique (provider, provider_event_id)) and the payment never reaches
+ * `paid`. Use `scripts/repair-stuck-creating-checkout.mts` (dry-run by default, `--apply` explicit,
+ * `REPAIR_DATABASE_URL`), which records synthetic `repair:<event_id>` events through the same reducer.
+ * Verify the charge in Stripe first. Do NOT bulk-update `payments.status`.
  */
 import postgres from 'postgres';
 const minutesIdx = process.argv.indexOf('--minutes');

@@ -9,7 +9,7 @@ Todo pasó por revisión de `architect` (plan y rama final). No se tocó producc
 ### Plata y credenciales
 | ID | Antes | Ahora |
 |---|---|---|
-| X-01 | Un corte a mitad del webhook de Stripe (Payment Link) dejaba el pago cobrado e ignorado, sin alta | El replay completa el attachment y el pago llega a `paid` + alta. Detector de pagos ya rotos: `scripts/detect-stuck-creating-checkout.mts` (solo lectura, `DETECT_DATABASE_URL`) |
+| X-01 | Un corte a mitad del webhook de Stripe (Payment Link) dejaba el pago cobrado e ignorado, sin alta | El replay completa el attachment y el pago llega a `paid` + alta. Detector de pagos ya rotos: `scripts/detect-stuck-creating-checkout.mts` (solo lectura, `DETECT_DATABASE_URL`). **Reenviar el evento desde Stripe NO repara un pago ya roto** (el evento quedó `ignored` y se deduplica); la reparación soportada es `scripts/repair-stuck-creating-checkout.mts` (ver «Reparar pagos ya atascados») |
 | X-02 | La contraseña inicial de la Central viajaba a DeepSeek en el historial | Se redacta en lectura en todo lo que va al modelo. Lo que recibe el alumno no cambia. Detector: `scripts/detect-model-secret-leaks.sql` |
 | C-07 | Aviso de acceso en `ambiguous` para siempre | Reconciliador cada minuto: `sent` si hay evidencia; reencola si nunca salió (sin doble envío); si no, `needs_review` + alerta |
 | C-06 | Pago con ventana de 24 h cerrada: bucle infinito | Reintenta cada 10 min; a las 24 h, `needs_template` + alerta (envío manual hasta tener plantilla) |
@@ -71,6 +71,13 @@ El código viejo funciona contra el esquema nuevo. El código nuevo **no** contr
 ### 4. Después
 - Primer barrido del reconciliador de postventa: va a resolver o pasar a `needs_review` los `ambiguous` viejos. Revisar los `needs_review`.
 - **Rotar `CENTRAL_CARGA_INITIAL_PASSWORD`** (es global y ya viajó al modelo). Conviene 6+ caracteres: más cortos se redactan solo como palabra suelta.
+
+### Reparar pagos ya atascados (X-01) — después del deploy del código
+1. Detectar (solo lectura): `DETECT_DATABASE_URL=... npx tsx scripts/detect-stuck-creating-checkout.mts`.
+2. Verificar cada cobro en el panel de Stripe (sesión `provider_session_id`, estado `paid`, monto).
+3. Dry-run (por defecto, no escribe): `REPAIR_DATABASE_URL=... npx tsx scripts/repair-stuck-creating-checkout.mts --allow-remote [--payment-id <uuid>]`. Usa SOLO `REPAIR_DATABASE_URL` (nunca `DATABASE_URL`) y rechaza hosts no locales sin `--allow-remote`. No llama a Stripe: verifica contra el evento `paid` ya guardado (misma sesión, `payment_status=paid`; el monto ya coincidió al guardarlo como `paid`, uno que no coincidía queda como `checkout_amount_mismatch` y no es candidato).
+4. Aplicar: mismo comando con `--apply`. Registra `repair:<event_id>:attach` y `repair:<event_id>` (auditoría en el `payload`: evento origen, operador, fecha) por el mismo reductor: `creating_checkout→pending→paid` y UN `fulfillment_jobs`. Es idempotente; un pago con suplantación/caso de conciliación o con otro pago `paid` de la misma venta se omite (`skip`) y va a revisión manual.
+5. Luego la proyección a Sheets y la postventa las toma el barrido (pagos `paid` recientes); si el pago es más viejo que 48 h, proyectarlo a mano.
 
 ## Cambios de comportamiento a conocer
 - `needs_template` y `held` tras 15 min son terminales: antes las credenciales salían solas al reabrirse la ventana; ahora avisa y hace falta una persona.
