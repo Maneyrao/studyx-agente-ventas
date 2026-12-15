@@ -57,6 +57,18 @@ async function retractPhone(context: IngestContext, quote: string) {
 }
 
 run('owned contact profile phone confirmation provenance', () => {
+  it('cannot bypass reconfirmation by declaring a new confirmed_phone in the same turn', async () => {
+    const first = envelope(PHONE);
+    const original = await processInboundMessage(first);
+    expect(await confirm(original.turn_id)).toBe(true);
+    const replacement = '+5491144449999';
+    const current = await processInboundMessage(next(first, replacement));
+    expect(await withSerializableTransactionOn(db!, tx => confirmDeliveredContactPhone({
+      turnId: current.turn_id, phone: replacement,
+    }, tx))).toBe(false);
+    expect((await loadContactIntakeV1(original.contact.id, db!)).telefono).toBe(PHONE);
+  });
+
   it('persists a customer-authored international number after its delivered confirmation', async () => {
     const first = envelope();
     const original = await processInboundMessage(first);

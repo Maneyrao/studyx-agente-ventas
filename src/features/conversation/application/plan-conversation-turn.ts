@@ -25,7 +25,7 @@ import {
   materializeCanonicalFactRequests,
 } from '../domain/canonical-fact-registry';
 import { loadConversationSessionConfig } from '@/lib/config';
-import type { CallIntakeReadinessV1 } from '@/features/calls/domain/call-intake-readiness';
+import { paymentGateIntakeV1, type CallIntakeReadinessV1 } from '@/features/calls/domain/call-intake-readiness';
 
 export interface AuthoritativeConversationPlanV1 {
   readonly plan: TurnPlanV1;
@@ -146,7 +146,10 @@ export async function authoritativelyPlanConversationTurnV1(
     deps.call_intake_readiness?.(input.turn.contact_id, input.turn.conversation_id)
       ?? Promise.resolve(undefined),
   ]);
-  const contactIntake = callIntakeReadiness?.intake ?? legacyContactIntake;
+  const contactIntake = paymentGateIntakeV1(
+    callIntakeReadiness?.intake ?? legacyContactIntake,
+    callIntakeReadiness?.payment_requirements,
+  );
   const state = loaded
     ? effectiveConversationStateV1(
         loaded,

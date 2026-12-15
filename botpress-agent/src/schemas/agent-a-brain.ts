@@ -484,6 +484,11 @@ export const AgentAContextV1Schema = z.object({
       field: ProfileFieldSchema,
       reason: z.enum(['missing', 'written_whatsapp_confirmation_required']),
     }).strict()).optional(),
+    /** Payment-link contact requirements (A4): the email must be WRITTEN by the customer in this WhatsApp chat. */
+    payment_contact_requirements: z.array(z.object({
+      field: z.enum(['nombre', 'apellido', 'correo', 'telefono']),
+      reason: z.enum(['missing', 'written_whatsapp_email_required', 'reconfirmation_required']),
+    }).strict()).optional(),
     call_execution: z.object({
       next_step: z.enum(['none', 'collect_contact_details', 'confirm_availability', 'interpret_availability', 'interpret_immediate', 'dispatch_authorized']),
       request_call_now_authorized: z.boolean(),

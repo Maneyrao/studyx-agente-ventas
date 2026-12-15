@@ -46,6 +46,11 @@ export async function reserveVoicePromotionCheckoutV4(
     conversation_id: input.conversation_id,
     offering_id: input.paid_offering_id,
   });
+  // Lazy: the repository builds the database client when loaded (unit tests import this module without one).
+  const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
+  if ((await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) {
+    throw new PaymentLinkReservationError('PAYMENT_CONTACT_REQUIRED');
+  }
   await db`SELECT pg_advisory_xact_lock(hashtextextended(${[
     'voice-promotion-v4', input.workspace_id, input.call_id, input.paid_offering_id,
   ].join(':')},0))`;

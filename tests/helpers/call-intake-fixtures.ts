@@ -45,6 +45,7 @@ export async function seedWrittenCallIntakeV1(
     channel: 'whatsapp',
     integration_id: input.integration_id ?? 'vitest-call-intake',
     external_message_id: `call-intake-message-${suffix}`,
+    provider_message_id: `call-intake-provider-${suffix}`,
     external_conversation_id: input.external_conversation_id ?? `call-intake-conversation-${suffix}`,
     external_user_id: input.external_user_id ?? `call-intake-user-${suffix}`,
     phone_e164: input.phone,

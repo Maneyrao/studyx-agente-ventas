@@ -877,6 +877,10 @@ export async function commitAgentTurnV3(
     }
     const projectedContact = projectContactSnapshot(context, committedPreparations);
     const missing = missingContactIntakeFieldsV1(projectedContact.intake);
+    const { loadPaymentContactRequirementsV1 } = await import('@/lib/repositories/call-intake-readiness.repository');
+    for (const { field } of await loadPaymentContactRequirementsV1(context.contact_id, transaction)) {
+      if (!missing.includes(field)) missing.push(field);
+    }
     const preparationTools = Object.fromEntries(
       preparations.map((preparation) => [preparation.id, preparation.tool]),
     );

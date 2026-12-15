@@ -368,6 +368,22 @@ describe('buildAgentAContextV1', () => {
     ]);
   });
 
+  it('exposes payment_contact_requirements with the written-email reason without touching the call fields (A3/A4)', () => {
+    const claimed = claimedTurn();
+    claimed.contact_intake_missing = ['correo'];
+    claimed.call_intake_readiness = {
+      status: 'ready',
+      requirements: [],
+      payment_requirements: [{ field: 'correo', reason: 'written_whatsapp_email_required' }],
+    };
+
+    const context = buildAgentAContextV1(claimed)!;
+
+    expect(context.capabilities.payment_contact_requirements)
+      .toEqual([{ field: 'correo', reason: 'written_whatsapp_email_required' }]);
+    expect(context.capabilities.required_contact_fields).toMatchObject({ call: [], payment: ['correo'] });
+  });
+
   it('retires the call execution checkpoint when the customer explicitly chooses chat', () => {
     const claimed = claimedTurn();
     claimed.context.batch_messages[0] = {

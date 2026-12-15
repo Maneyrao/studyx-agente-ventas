@@ -397,6 +397,7 @@ const RETELL_TOOL_FAILURE_MESSAGES: Readonly<Record<string, string>> = {
   CONTACT_UNAVAILABLE: 'No pude confirmar el contacto asociado a esta llamada.',
   CONTACT_NAME_REQUIRED: 'Antes de enviar el link, pedí y guardá el nombre y apellido del estudiante.',
   CONTACT_EMAIL_REQUIRED: 'Antes de enviar el link, pedí y guardá el correo del estudiante.',
+  CONTACT_EMAIL_WRITTEN_REQUIRED: 'No envíes el link todavía: pedile que escriba su correo por el chat de WhatsApp, así queda registrado, y avisale que apenas lo escriba le llega el link.',
   CONVERSATION_MISMATCH: 'No pude confirmar el chat original asociado a esta llamada.',
   CALL_CORRELATION_NOT_FOUND: 'No pude confirmar esta llamada en el sistema.',
   CALL_CORRELATION_MISMATCH: 'No pude confirmar que esta llamada corresponda al contacto y chat originales.',

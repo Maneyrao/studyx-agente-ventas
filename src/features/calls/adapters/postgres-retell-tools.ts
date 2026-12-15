@@ -149,7 +149,6 @@ export class PostgresRetellContactToolStore implements RetellContactToolStore {
         : nextName ? splitFullName(nextName) : null;
       const complete = Boolean(
         identity?.nombre.trim()
-        && identity.apellido.trim()
         && nextEmail?.trim()
         && row.frozen_offering_code?.trim()
         && row.selected_offering_name?.trim(),

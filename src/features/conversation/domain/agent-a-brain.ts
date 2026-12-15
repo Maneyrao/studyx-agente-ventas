@@ -179,6 +179,10 @@ export interface AgentAContextV1 {
       readonly field: 'nombre' | 'apellido' | 'correo' | 'telefono';
       readonly reason: 'missing' | 'written_whatsapp_confirmation_required';
     }>;
+    readonly payment_contact_requirements?: ReadonlyArray<{
+      readonly field: 'nombre' | 'apellido' | 'correo' | 'telefono';
+      readonly reason: 'missing' | 'written_whatsapp_email_required' | 'reconfirmation_required';
+    }>;
     readonly call_execution?: {
       readonly next_step: 'none' | 'collect_contact_details' | 'confirm_availability' | 'interpret_availability' | 'interpret_immediate' | 'dispatch_authorized';
       readonly request_call_now_authorized: boolean;

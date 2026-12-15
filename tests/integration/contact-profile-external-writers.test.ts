@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import { openLocalTestDatabase } from '../helpers/db';
 import { seedConversationForAgentTurn } from '../helpers/agent-turn-fixtures';
 import { ensureAgentOwnedContactProfileV1, loadContactProfileV1, applyContactProfileUpdatesV1 } from '@/lib/repositories/contact-profile.repository';
@@ -19,9 +19,11 @@ import { loadCallIntakeReadinessV1 } from '@/lib/repositories/call-intake-readin
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const db = process.env.TEST_DATABASE_URL ? openLocalTestDatabase() : null;
 afterAll(async () => { await db?.end(); await sql.end(); });
+afterEach(() => vi.unstubAllEnvs());
 
 async function fixture() {
   const seeded = await seedConversationForAgentTurn({ intake_complete: true, selected_offering_code: 'entrenamiento_funcional' });
+  await db!`UPDATE contacts SET name = NULL, email = NULL, contact_profile_v1 = NULL WHERE id = ${seeded.contact_id}::uuid`;
   await withSerializableTransactionOn(db!, tx => ensureAgentOwnedContactProfileV1(seeded.contact_id, tx));
   const callId = randomUUID();
   const context = { call_id: callId, nombre_lead: 'Ana Pérez', curso_interes: 'entrenamiento_funcional',
@@ -36,6 +38,25 @@ async function fixture() {
 }
 
 run('canonical contact profile external writers', () => {
+  it('projects a post-call lead with only a first name and preserves confirmed voice identity', async () => {
+    const f = await fixture();
+    vi.stubEnv('GOOGLE_SHEETS_SPREADSHEET_ID', 'local-fixture-no-network');
+    vi.stubEnv('GOOGLE_SHEETS_TAB_NAME', 'local-fixture');
+    const tools = new PostgresRetellContactToolStore(db!);
+    expect(await tools.saveCorrelatedContact({ callId: f.callId, workspaceSlug: 'studyx', nombre: 'Ana', sheets: null }))
+      .toMatchObject({ updated: true });
+    expect(await tools.saveCorrelatedContact({ callId: f.callId, workspaceSlug: 'studyx', nombre: 'María', sheets: null }))
+      .toMatchObject({ updated: false });
+    await new PostgresCallStore(db!).appendEvent({ schema_version: 1, call_id: f.callId, provider: 'retell',
+      event_id: `retell:webhook:first-name-only:${randomUUID()}`, event_type: 'analyzed', sequence: 3,
+      occurred_at: new Date().toISOString(), payload: { event_type: 'analyzed', analysis: {
+        result: 'seguimiento_agendado', nivel_interes: null, objecion: null, notas: null,
+      } } });
+    const [projection] = await db!`SELECT payload FROM sheet_projection_rows WHERE projection_key = ${`lead:${f.workspace_id}:${f.contact_id}`} `;
+    expect(projection?.payload).toMatchObject({ nombre: 'Ana', apellido: '', mail: '' });
+    expect((await loadContactIntakeV1(f.contact_id, db!)).nombre).toBe('Ana');
+  });
+
   it('a retracted profile phone never falls back to the WhatsApp number', async () => {
     const f = await fixture();
     const readiness = () => loadCallIntakeReadinessV1(f.contact_id, f.conversation_id, db!);
@@ -62,7 +83,7 @@ run('canonical contact profile external writers', () => {
     const before = await loadContactProfileV1(f.contact_id, db!);
     expect(await loadCallIntakeReadinessV1(f.contact_id, f.conversation_id, db!)).toMatchObject({
       status: 'needs_input',
-      requirements: [{ field: 'correo', reason: 'written_whatsapp_confirmation_required' }],
+      requirements: [{ field: 'nombre', reason: 'missing' }],
     });
 
     const [transport] = await db!<Array<{ payload: InboundEnvelope }>>`
@@ -112,8 +133,8 @@ run('canonical contact profile external writers', () => {
     });
     expect(promotedEmail).not.toHaveProperty('voice_evidence');
     expect(await loadCallIntakeReadinessV1(f.contact_id, f.conversation_id, db!)).toMatchObject({
-      status: 'ready',
-      requirements: [],
+      status: 'needs_input',
+      requirements: [{ field: 'nombre', reason: 'missing' }],
     });
 
     const replay = await withSerializableTransactionOn(db!, tx => applyContactProfileUpdatesV1(tx, {
@@ -264,7 +285,7 @@ run('canonical contact profile external writers', () => {
         commit_preparations: [preparation.preparation_id!], used_memory_ids: [],
         state_patch: { expected_state_version: f.state_version, set: {} }, response_type: 'commercial_reply' } }))
       .rejects.toMatchObject({ rejection: { violations: [{ code: 'CONTACT_PROFILE_CANONICAL_READ_ONLY', subject: 'commit_preparations' }] } });
-    expect((await loadContactIntakeV1(f.contact_id, db!)).nombre).toBe('Ana');
+    expect((await loadContactIntakeV1(f.contact_id, db!)).nombre).toBeNull();
     expect((await db!`SELECT count(*)::integer AS count FROM agent_decisions WHERE turn_id = ${f.turn_id}::uuid`)[0].count).toBe(0);
   });
 
