@@ -3,12 +3,12 @@ import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
 import ts from 'typescript';
 
-// Reviewed application source: bounded repair, partial Retell notes and acknowledged dispatch.
-// Brain v228 / canonical v134; Nov 30 and Dec 1 sales voice preserved.
+// Reviewed consolidation: canonical identity, support holds, recovery and disabled Zelle.
+// Brain v229 / canonical v135; approved v123 commercial voice preserved.
 // Local verification only; this pin is not a deployment.
 // Anything committed after it must be docs/evals/tests only (see assertOnlyNonCodeChangesSinceBaseV1), so a release
 // prepared from the branch HEAD runs exactly this code. Re-pin whenever a code file changes.
-export const BOT_RELEASE_BASE_SHA = '948914e5f3c35a9d461cee519089bdc6ba799fd4';
+export const BOT_RELEASE_BASE_SHA = '9e09419f9bd0ded612b145e7fb0d4e06a0aca029';
 export const BOT_RELEASE_BRAIN_VERSION = 'studyx-agent-a-brain-v229';
 export const BOT_RELEASE_PROMPT_VERSION = 'studyx-agent-a-canonical-v135';
 
