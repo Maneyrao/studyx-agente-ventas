@@ -1,7 +1,7 @@
 import postgres from 'postgres';
 import {
   encodeReviewListCursor, mayChangeRating, mayReadDiagnostics, type ReviewListCursor, type ReviewMember, type ReviewNoteInput,
-  type ReviewRating, type ReviewRatingInput, type ReviewSaleFilter,
+  type ReviewRating, type ReviewRatingFilter, type ReviewRatingInput, type ReviewSaleFilter,
 } from './access';
 
 let pool: postgres.Sql | undefined;
@@ -41,7 +41,7 @@ const page = <T extends { id: string }>(rows: T[], size: number) => ({
   next: rows.length > size ? rows[size - 1].id : undefined,
 });
 
-export async function listReviewConversations(search: string, status: string, sale: ReviewSaleFilter, cursor?: ReviewListCursor) {
+export async function listReviewConversations(search: string, status: string, sale: ReviewSaleFilter, rating: ReviewRatingFilter, cursor?: ReviewListCursor) {
   const db = database();
   const rows = await db<Conversation[]>`
     SELECT c.id, c.contact_name, c.phone_suffix, c.channel, c.status,
@@ -52,6 +52,7 @@ export async function listReviewConversations(search: string, status: string, sa
        OR c.phone_suffix = ${search})
       AND (${status} = '' OR c.status = ${status})
       AND (${sale} = '' OR c.purchased = (${sale} = 'paid'))
+      AND (${rating} = '' OR (${rating} = 'sin' AND c.rating IS NULL) OR c.rating = ${rating})
       AND (${cursor?.id ?? null}::uuid IS NULL OR (c.last_turn_at, c.id) <
         (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
     ORDER BY c.last_turn_at DESC, c.id DESC
@@ -59,6 +60,34 @@ export async function listReviewConversations(search: string, status: string, sa
   `;
   const last = rows.length > listSize ? rows[listSize - 1] : undefined;
   return { rows: rows.slice(0, listSize), next: last && encodeReviewListCursor({ id: last.id, at: last.last_turn_at }) };
+}
+
+// Next unrated chat in list order (older than `after`), else the newest unrated one.
+export async function nextUnratedConversation(after: { at: string; id: string }) {
+  const db = database();
+  const [older] = await db<{ id: string }[]>`
+    SELECT id FROM studyx_review.conversation_index
+    WHERE rating IS NULL AND (last_turn_at, id) < (${after.at}::timestamptz, ${after.id}::uuid)
+    ORDER BY last_turn_at DESC, id DESC LIMIT 1
+  `;
+  if (older) return older.id;
+  const [newest] = await db<{ id: string }[]>`
+    SELECT id FROM studyx_review.conversation_index
+    WHERE rating IS NULL AND id <> ${after.id}::uuid
+    ORDER BY last_turn_at DESC, id DESC LIMIT 1
+  `;
+  return newest?.id ?? null;
+}
+
+export async function listNotedMessageCounts(conversationId: string, messageIds: string[]) {
+  if (!messageIds.length) return {} as Record<string, number>;
+  const db = database();
+  const rows = await db<{ message_id: string; count: number }[]>`
+    SELECT message_id, count(*)::int AS count FROM studyx_review.notes
+    WHERE conversation_id = ${conversationId}::uuid AND message_id = ANY(${messageIds}::uuid[])
+    GROUP BY message_id
+  `;
+  return Object.fromEntries(rows.map(row => [row.message_id, row.count]));
 }
 
 export async function getReviewConversation(id: string) {

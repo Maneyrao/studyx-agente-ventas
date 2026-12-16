@@ -302,3 +302,8 @@
   .root button:not(:disabled):active { scale: none; }
   .refreshButton[aria-busy='true'] svg { animation: none; }
 }
+
+.noteBadge { display: inline-flex; align-items: center; min-height: 24px; padding-inline: 8px; border-radius: 999px; background: var(--annotation); color: var(--violet-hover); font-size: .6875rem; font-weight: 650; }
+.deliveryFailed { color: #9c2f2f; font-weight: 650; }
+.shortcutHint { padding: 6px 16px 14px; color: var(--muted); font-size: .6875rem; }
+.nextUnrated { display: inline-flex; align-items: center; min-height: 40px; font-size: .8125rem; font-weight: 650; }

@@ -164,3 +164,29 @@ export function ThreadBody({ children, anchor, latest, latestId }: {
     {children}
   </div>;
 }
+
+export function ReviewShortcuts({ hrefs, index }: { hrefs: string[]; index: number }) {
+  const router = useRouter();
+  const go = useEffectEvent((target: string | undefined) => { if (target) router.push(target); });
+  const hrefList = hrefs.join('\n');
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+        || target?.closest('input, textarea, select, [contenteditable="true"]')) return;
+      const list = hrefList ? hrefList.split('\n') : [];
+      if (event.key === 'j') go(list[Math.min(index + 1, list.length - 1)]);
+      else if (event.key === 'k' && index > 0) go(list[index - 1]);
+      else if (event.key === 'n') {
+        const note = document.querySelector<HTMLTextAreaElement>('#review-note');
+        if (note) { event.preventDefault(); note.focus(); }
+      } else if (event.key === '1' || event.key === '2' || event.key === '3') {
+        const value = { '1': 'positive', '2': 'neutral', '3': 'negative' }[event.key];
+        document.querySelector<HTMLButtonElement>(`button[name="rating"][value="${value}"]:not(:disabled)`)?.click();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [hrefList, index]);
+  return null;
+}

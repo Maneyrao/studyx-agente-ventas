@@ -4,17 +4,17 @@ import { redirect } from 'next/navigation';
 import { Fragment } from 'react';
 import {
   decodeReviewListCursor, encodeReviewListCursor, mayChangeRating, mayReadDiagnostics, reviewId, type ReviewMember,
-  type ReviewRating, type ReviewSaleFilter,
+  type ReviewRating, type ReviewRatingFilter, type ReviewSaleFilter,
 } from '@/lib/conversation-review/access';
 import { currentReviewer, reviewEnabled } from '@/lib/conversation-review/auth';
 import {
-  getReviewConversation, listReviewConversations, listReviewDiagnostics,
-  listReviewMessages, listReviewNotes,
+  getReviewConversation, listNotedMessageCounts, listReviewConversations, listReviewDiagnostics,
+  listReviewMessages, listReviewNotes, nextUnratedConversation,
 } from '@/lib/conversation-review/store';
 import { logOut } from './actions';
 import { AutoSubmitSelect, LoginForm, NoteForm, RatingForm } from './forms';
-import { ratingLabel } from './review-labels';
-import { Icon, PanelRefresh, ReviewLink, ThreadBody } from './ui';
+import { deliveryLabel, diagnosticKind, diagnosticStatus, ratingLabel } from './review-labels';
+import { Icon, PanelRefresh, ReviewLink, ReviewShortcuts, ThreadBody } from './ui';
 import styles from './revision.module.css';
 
 export const dynamic = 'force-dynamic';
@@ -110,12 +110,15 @@ export default async function ReviewPage({ searchParams }: {
   const status = statusParam === 'open' || statusParam === 'closed' ? statusParam : '';
   const saleParam = arg(params.venta);
   const sale: ReviewSaleFilter = saleParam === 'pending' || saleParam === 'paid' ? saleParam : '';
+  const ratingParam = arg(params.valoracion);
+  const ratingFilter: ReviewRatingFilter = ratingParam === 'sin' || ratingParam === 'negative'
+    || ratingParam === 'positive' || ratingParam === 'neutral' ? ratingParam : '';
   const listCursor = decodeReviewListCursor(arg(params.despues));
   const selectedId = uuid(params.chat);
-  const filters = { q: search, estado: status, venta: sale };
+  const filters = { q: search, estado: status, venta: sale, valoracion: ratingFilter };
   const listParams = { ...filters, despues: listCursor && encodeReviewListCursor(listCursor) };
   const [index, selected] = await Promise.all([
-    listReviewConversations(search, status, sale, listCursor),
+    listReviewConversations(search, status, sale, ratingFilter, listCursor),
     selectedId ? getReviewConversation(selectedId) : null,
   ]);
   // Keep the open chat pinned during refresh, even if a different chat moves to the top.
@@ -129,11 +132,15 @@ export default async function ReviewPage({ searchParams }: {
   const olderMessages = uuid(params.anteriores);
   const olderNotes = uuid(params.notas);
   const showDiagnostics = mayReadDiagnostics(member) && arg(params.diagnostico) === '1';
-  const [messages, notes, diagnostics] = active ? await Promise.all([
+  const [messages, notes, diagnostics, nextUnrated] = active ? await Promise.all([
     listReviewMessages(active.id, focus ?? olderMessages, Boolean(focus)),
     listReviewNotes(active.id, olderNotes),
     showDiagnostics ? listReviewDiagnostics(active.id, member) : [],
-  ]) : [null, null, []];
+    nextUnratedConversation({ at: active.last_turn_at, id: active.id }),
+  ]) : [null, null, [], null];
+  const notedCounts = active && messages ? await listNotedMessageCounts(active.id, messages.rows.map(row => row.id)) : {};
+  const rowHrefs = index.rows.map(row => href({ ...listParams, chat: row.id }));
+  const rowIndex = index.rows.findIndex(row => row.id === active?.id);
   const noteMessage = uuid(params.anotar);
   const attachment = messages?.rows.find(message => message.id === noteMessage);
   const noteId = randomUUID();
@@ -156,6 +163,7 @@ export default async function ReviewPage({ searchParams }: {
             <div className={styles.paneTitle}><Icon name="inbox" size={17} /><h2>Bandeja</h2></div>
             <form className={styles.search} method="get" action="/revision" data-review-search>
               {sale && <input type="hidden" name="venta" value={sale} />}
+              {ratingFilter && <input type="hidden" name="valoracion" value={ratingFilter} />}
               <label htmlFor="review-search">Buscar conversaciones</label>
               <div><input key={search} id="review-search" name="q" defaultValue={search} maxLength={80} placeholder="Nombre o últimos 4 del teléfono" />
                 <button className={styles.secondary} aria-label="Buscar"><Icon name="search" size={17} /></button></div>
@@ -170,6 +178,10 @@ export default async function ReviewPage({ searchParams }: {
             <nav className={styles.filters} aria-label="Resultado de venta">
               {([['', 'Todas'], ['pending', 'Pendientes'], ['paid', 'Compró']] as const).map(([value, label]) =>
                 <ReviewLink key={label} href={href({ ...filters, venta: value })} aria-current={sale === value ? 'true' : undefined}>{label}</ReviewLink>)}
+            </nav>
+            <nav className={styles.filters} aria-label="Valoración del bot">
+              {([['sin', 'Sin evaluar'], ['negative', 'Negativo'], ['', 'Todas']] as const).map(([value, label]) =>
+                <ReviewLink key={label} href={href({ ...filters, valoracion: value })} aria-current={ratingFilter === value ? 'true' : undefined}>{label}</ReviewLink>)}
             </nav>
             {index.rows.length ? <ul className={styles.conversations}>{index.rows.map(row => (
               <li key={row.id}><ReviewLink href={href({ ...listParams, chat: row.id })}
@@ -189,6 +201,8 @@ export default async function ReviewPage({ searchParams }: {
               {listCursor && <ReviewLink href={href(filters)}>Volver al inicio</ReviewLink>}
               {index.next && <ReviewLink href={href({ ...listParams, despues: index.next })}>Más conversaciones <Icon name="arrow" size={14} /></ReviewLink>}
             </nav>
+            <p className={styles.shortcutHint}>Atajos: j/k chats · n nota · 1/2/3 valorar</p>
+            <ReviewShortcuts hrefs={rowHrefs} index={rowIndex} />
           </aside>
           {!active ? <section className={styles.thread}>
             <p className={styles.empty}>{selectedId ? 'Esta conversación no está disponible.' : 'No hay una conversación para mostrar.'}</p>
@@ -203,6 +217,8 @@ export default async function ReviewPage({ searchParams }: {
                 <h2>{active.contact_name || 'Contacto sin nombre'}</h2>
                 <p>Terminación ••{active.phone_suffix}</p>
                 <ConversationBadges rating={active.rating} purchased={active.purchased} />
+                {nextUnrated && <ReviewLink className={styles.nextUnrated} href={href({ ...filters, chat: nextUnrated })}>
+                  Siguiente sin evaluar <Icon name="arrow" size={14} /></ReviewLink>}
               </div>
               <ThreadBody key={`${active.id}:${olderMessages ?? ''}:${focus ?? ''}`} anchor={focus} latest={!olderMessages}
                 latestId={messages?.rows[0]?.id}>
@@ -218,14 +234,14 @@ export default async function ReviewPage({ searchParams }: {
                 {prior !== label && <li className={styles.dateDivider}><span>{label}</span></li>}
                 <li key={message.id} id={`mensaje-${message.id}`}
                   className={`${styles.message} ${message.direction === 'outbound' ? styles.outbound : ''} ${attachment?.id === message.id || focus === message.id ? styles.highlight : ''}`}>
-                  <div className={styles.messageMeta}><strong>{message.direction === 'outbound' ? 'Agente' : 'Contacto'}</strong>
+                  <div className={styles.messageMeta}><strong>{message.direction === 'outbound' ? 'Emma' : 'Contacto'}</strong>
                     <time dateTime={new Date(message.occurred_at).toISOString()}>{formatDate(message.occurred_at)}</time></div>
                   <p>{message.content}</p>
                   <div className={styles.messageFoot}>
-                    {message.direction === 'outbound' && message.delivery_state && <small>{
-                      message.delivery_state === 'delivered' ? 'Entregado'
-                        : message.delivery_state === 'submitted' ? 'Enviado al canal' : 'Entrega no confirmada'
-                    }</small>}
+                    {notedCounts[message.id] && <ReviewLink className={styles.noteBadge} href={href({ ...chatParams, panel: 'notas' }, '#notas')}>
+                      {notedCounts[message.id]} {notedCounts[message.id] === 1 ? 'nota' : 'notas'}</ReviewLink>}
+                    {message.direction === 'outbound' && <small className={deliveryLabel(message.delivery_state).failed ? styles.deliveryFailed : undefined}>
+                      {deliveryLabel(message.delivery_state).text}</small>}
                     <ReviewLink href={href({ ...chatParams, anteriores: olderMessages, mensaje: focus, anotar: message.id, panel: 'notas' }, '#anotar')}>Anotar</ReviewLink>
                   </div>
                 </li>
@@ -270,7 +286,7 @@ export default async function ReviewPage({ searchParams }: {
                 </ReviewLink>
                 {showDiagnostics && (diagnostics.length ? <ul>{diagnostics.map(event => <li key={event.id}>
                   <time dateTime={new Date(event.occurred_at).toISOString()}>{formatDate(event.occurred_at)}</time>
-                  <strong>{event.kind} · {event.status}</strong>
+                  <strong>{diagnosticKind(event.kind)} · {diagnosticStatus(event.status)}</strong>
                   {event.error_code && <code>{event.error_code}</code>}
                 </li>)}</ul> : <p className={styles.subtle}>No hay actividad registrada.</p>)}
               </section>}

@@ -54,6 +54,7 @@ export type ReviewNoteInput = z.infer<typeof reviewNote>;
 export const ratings = ['positive', 'neutral', 'negative'] as const;
 export type ReviewRating = typeof ratings[number];
 export type ReviewSaleFilter = '' | 'pending' | 'paid';
+export type ReviewRatingFilter = '' | 'sin' | ReviewRating;
 
 export const reviewRating = z.object({
   id: reviewId,
