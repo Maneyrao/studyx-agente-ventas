@@ -23,7 +23,7 @@ solo lleva placeholders: `<WABA_PILOTO>`, `<PHONE_ID_PILOTO>`, `<PHONE_ID_PROD>`
 1. Mergear la rama y aplicar, en orden, sobre la base compartida: `20261217010001_whatsapp_claim_takeover.sql`,
    `20261217010002_turn_attempt_diagnostics.sql`, `20261217010003_whatsapp_v2_execution_grants.sql`
    (y `20261217030001` si se integra el hotfix de orden). Son aditivas: el codigo de produccion actual sigue funcionando.
-   (En esta rama tambien existe `20261217020001_payment_requires_reconciliation_hardening.sql`; confirmar si va en el mismo paso.)
+   (En esta rama tambien existe `20261217040001_payment_requires_reconciliation_hardening.sql`; confirmar si va en el mismo paso.)
 2. Con un rol administrador (no `orchestrator_role`), correr UNA vez `01-lucas-sql.sql`:
    ```sh
    psql "$ADMIN_DATABASE_URL" -v pilot_waba_id=<WABA_PILOTO> -v pilot_phone_number_id=<PHONE_ID_PILOTO> \

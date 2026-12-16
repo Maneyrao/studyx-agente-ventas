@@ -37,7 +37,7 @@ git diff --stat origin/main ac93957506b636f5b947ad04eee9f8fc7d8b321f -- supabase
 ```
 
 - `02-whatsapp.bundle` · bf1aec2add59aaded9d75ac791a2cfc798d4bdff. Reclamación de lotes y diagnóstico de intentos, con permisos acotados. Si faltan, tras revisión e integración en main, Lucas aplica y registra las tres migraciones en orden, juntas en una transacción. Primero 20261217010001, luego 20261217010002 y por último 20261217010003. No exponer las funciones entre pasos.
-- `03-permisos-pagos.bundle` · 68680373d227fffdab0a3298bd13806596dc7247. Corrección de permisos y search_path de payment_requires_reconciliation_v1. Independiente del arranque del chat. Revisar, integrar en main y aplicar separada con su propia transacción, 20261217020001.
+- `03-permisos-pagos.bundle` · 68680373d227fffdab0a3298bd13806596dc7247. Corrección de permisos y search_path de payment_requires_reconciliation_v1. Independiente del arranque del chat. Revisar, integrar en main y aplicar separada con su propia transacción, 20261217040001.
 - `comprobar-permisos.sql` · sólo lectura. Tras las migraciones comprobar las cinco filas y todos los indicadores en verdadero. Antes del cambio de pagos, la fila de esa función puede seguir pendiente.
 
 Lucas controla las escrituras y el registro en schema_migrations. No aplicar cambios de la copia de Vercel en Sigma. No se pide un despliegue de Sigma para diagnosticar el contacto.
