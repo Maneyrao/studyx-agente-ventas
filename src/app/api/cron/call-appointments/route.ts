@@ -12,9 +12,13 @@ import { appointmentTemplateConfig, callAppointmentsEnabled } from '@/features/c
 import { createManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 import { metric } from '@vercel/functions';
 import { sql } from '@/lib/db/orchestrator';
+import { BUDGET_EXHAUSTED, createCronBudget } from '@/lib/cron/budget';
+import { logger } from '@/lib/observability/structured-log';
 import { runBackgroundJobs } from './background-jobs';
 
 export const maxDuration = 60;
+/** Left free after the appointment arms so the route can still answer. */
+const ARM_RESERVE_MS = 5_000;
 
 export async function GET(request: NextRequest) {
   if (!process.env.CRON_SECRET || request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
@@ -24,25 +28,36 @@ export async function GET(request: NextRequest) {
   const chatEnabled = chatFollowupsEnabled();
   const silenceEnabled = process.env.STUDYX_SILENCE_CALL_OFFERS_ENABLED === 'true';
   const phoneId = process.env.STUDYX_SILENCE_CALL_PHONE_NUMBER_ID?.trim();
+  const deadlineAt = Date.now() + maxDuration * 1000;
+  const budget = createCronBudget({ deadlineAt });
+  // Composers retry on their own (2 attempts x 15 s, twice for silence offers): without a route-level
+  // deadline a slow provider kept every run alive until the platform killed it at 60 s. An arm that
+  // outlives the budget is abandoned; its rows keep their lease and are retried by a later run.
+  const arm = <T>(name: string, work: Promise<T> | null) => work && budget.within(work, ARM_RESERVE_MS).catch((error: unknown) => {
+    if (!(error instanceof Error) || error.message !== BUDGET_EXHAUSTED) throw error;
+    logger.warn({ event: 'cron.call_appointments.arm_budget_exhausted', arm: name });
+    return { budget_exhausted: true } as const;
+  });
   // Isolated and concurrent: never delays or breaks the appointment work below.
-  const background = runBackgroundJobs({ deadlineAt: Date.now() + maxDuration * 1000 });
+  const background = runBackgroundJobs({ deadlineAt });
   if (!callsEnabled && !chatEnabled && !silenceEnabled) return NextResponse.json({ enabled: false, ...await background });
   const [calls, chat, silence] = await Promise.all([
-    callsEnabled ? sendCallAppointmentReminders({
+    arm('calls', callsEnabled ? sendCallAppointmentReminders({
+      budget,
       store: new PostgresCallAppointmentReminders(sql),
       compose: createAgentAPostCallComposer(),
       sender: (destination, template) => createManagedOutboundSender(sql, destination, template, false, undefined, true),
       template: appointmentTemplateConfig(),
-    }) : null,
-    chatEnabled ? sendChatFollowups({
+    }) : null),
+    arm('chat', chatEnabled ? sendChatFollowups({
       store: new PostgresChatFollowups(sql),
       compose: createAgentAChatFollowupComposer(),
       sender: (destination) => createManagedOutboundSender(sql, destination, undefined, true, undefined, true),
-    }) : null,
-    silenceEnabled && phoneId ? sendSilenceOffers(sql, { ...loadBusinessWorkspaceConfig(), phoneId }, {
+    }) : null),
+    arm('silence', silenceEnabled && phoneId ? sendSilenceOffers(sql, { ...loadBusinessWorkspaceConfig(), phoneId }, {
       compose: composeSilenceOffer,
       sender: (destination, beforeSend) => createManagedOutboundSender(sql, destination, undefined, true, beforeSend, true),
-    }).catch(() => ({ error: 'SILENCE_OFFERS_UNAVAILABLE' })) : null,
+    }).catch(() => ({ error: 'SILENCE_OFFERS_UNAVAILABLE' })) : null),
   ]);
   const backgroundResult = await background;
   metric('studyx.followups.completed', 1, { calls: calls ? 'enabled' : 'disabled', chat: chat ? 'enabled' : 'disabled' });
