@@ -485,6 +485,8 @@ export interface AgentATurnPorts {
     outcome: 'scheduled' | 'exhausted' | 'superseded' | 'not_owner' | 'already_decided'; attempt: number; delay_ms: number }>
   getOrCreateEvidenceWorkflow: (client: unknown, input: Record<string, unknown>) => Promise<unknown>
   persistRecoveryFeedback?: (feedback: RecoveryFeedbackV1) => Promise<void>
+  /** Direct transport: a scheduled recovery is resumed by the durable job's next drain, so the function never sleeps for it. */
+  deferRecoveryToQueue?: boolean
   generateDeepSeek?: typeof defaultGenerateDeepSeek
   emitTimings: () => void
   log?: (event: string, fields: Record<string, unknown>) => void
@@ -1953,7 +1955,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             return null
           }
         }
-        if (recovery.outcome === 'scheduled') {
+        if (recovery.outcome === 'scheduled' && !ports.deferRecoveryToQueue) {
           await step.sleep(`rejected-turn-recovery-wait-${recovery.attempt}`, recovery.delay_ms)
           await step('start-rejected-turn-recovery-v1', () => getOrCreateEvidenceWorkflow(client, {
             name: 'processInboundTurn',

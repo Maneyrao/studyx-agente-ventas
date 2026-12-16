@@ -307,6 +307,18 @@ describe('one portable Agent A motor', () => {
     const stored=vi.mocked(f.ports.persistRecoveryFeedback).mock.calls[0]![0];
     expect(stored.rejection.authorized_alternatives).toMatchObject({fact_ids:[],actions:['none']});
   });
+  it('does not sleep inside the function when a scheduled recovery is owned by the durable job (direct)', async () => {
+    const f = fixture('direct');
+    f.ports.deferRecoveryToQueue = true;
+    f.ports.persistRecoveryFeedback = vi.fn(async () => {});
+    vi.mocked(f.ports.commitDecisionUnobserved.execute).mockRejectedValue(new StudyxHttpError('DECISION_REJECTED', false, 422, 1,
+      { reason: 'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', subjects: ['price'], violations: [] }));
+    vi.mocked(f.ports.scheduleTurnRecovery.execute).mockResolvedValue({ outcome: 'scheduled', attempt: 1, delay_ms: 10_000 });
+    const result = await runAgentATurn(f.ports);
+    expect(result.outcome).toBe('finished');
+    expect(f.ports.step.sleep).not.toHaveBeenCalledWith(expect.stringContaining('rejected-turn-recovery-wait'), expect.anything());
+    expect(f.ports.getOrCreateEvidenceWorkflow).not.toHaveBeenCalled();
+  });
   it('replays the identical full context/proposal across both channel ports', async () => {
     const botpress = fixture('botpress'), direct = fixture('direct');
     const first = await runAgentATurn(botpress.ports), second = await runAgentATurn(direct.ports);

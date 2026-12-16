@@ -44,7 +44,7 @@ function businessContextLoader(workspaceSlug: string) {
 }
 
 /** The HTTP and direct transports claim with the identical configured business context. */
-export async function claimConfiguredBatch(input: { batch_id: string; trace_id: string; claimed_by: string }, onClaimed?: () => Promise<void>) {
+export async function claimConfiguredBatch(input: { batch_id: string; trace_id: string; claimed_by: string; lease_ms?: number }, onClaimed?: () => Promise<void>) {
   const { batch_id } = input;
   const workspaceSlug = loadAgentACommercialConfig().workspaceSlug;
     const brainConfig = loadAgentABrainConfig();
@@ -90,6 +90,7 @@ export async function claimConfiguredBatch(input: { batch_id: string; trace_id: 
           memoryResults: config.ltmResultsLimit,
           knowledgeResults: config.kbResultsLimit,
           knowledgeMinSimilarity: config.kbMinSimilarity,
+          ...(input.lease_ms ? { leaseMs: input.lease_ms } : {}),
         },
         log: (event, fields) => logger.info({ event, ...fields }),
         business: businessContextLoader(workspaceSlug),

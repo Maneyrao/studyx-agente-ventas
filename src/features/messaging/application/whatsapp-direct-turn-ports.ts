@@ -121,6 +121,7 @@ export async function createConfiguredDirectTurnPorts(job: WhatsAppInboxJob, own
     }) },
     // A recovery is resumed by this signed capture's durable job, never a fabricated Botpress workflow.
     getOrCreateEvidenceWorkflow: async () => undefined,
+    deferRecoveryToQueue: true,
     persistRecoveryFeedback: feedback => withSerializableTransaction(async db => {
       if (!await ownsWhatsAppTurnRoute(db,{workspaceId:job.scope.workspaceId,phoneNumberId:job.scope.phoneNumberId,
         provider:'whatsapp_cloud',integrationId:`${job.scope.wabaId}:${job.scope.phoneNumberId}`,expected:transport_ownership}))

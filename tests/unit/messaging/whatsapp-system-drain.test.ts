@@ -38,7 +38,9 @@ describe('system job drain', () => {
     const { jobs } = lane(system());
     await drainWhatsAppInbox({ ...base, jobs, processSystem: async () => completed, deadlineMs: 45_000 });
     const [, turnLease, systemLease] = jobs.claimWork.mock.calls[0];
-    expect(turnLease).toBe(120_000);
+    // A turn lease may never outlive the function (60 s): same formula as the system lane.
+    expect(turnLease).toBe(systemLease);
+    expect(turnLease).toBeLessThanOrEqual(60_000);
     expect(systemLease).toBeGreaterThan(30_000); expect(systemLease).toBeLessThanOrEqual(60_000);
   });
   it('tells the ledger only after the job settlement was stored', async () => {

@@ -10,7 +10,8 @@ import { isWhatsAppSystemJob, type WhatsAppInboxJobs, type WhatsAppInboxProcesso
 /** A turn needs model + send time after waking; past this point the sweep owns the job. */
 export const WHATSAPP_DRAIN_MIN_PROCESSING_MS = 25_000;
 const MAX_ITERATIONS = 100;
-/** A system job holds its chat's turns while leased, so its lease is short: the rest of this invocation plus a margin, at most 60 s. */
+/** A job (turn or system) holds its chat while leased, so its lease is short: the rest of this invocation plus a margin, at most 60 s.
+ * Never longer than the function's own life (60 s), so a killed invocation is recovered right after it. */
 const SYSTEM_LEASE_MARGIN_MS = 10_000;
 const SYSTEM_LEASE_MAX_MS = 60_000;
 const SETTLER_ATTEMPTS = 3;
@@ -44,8 +45,9 @@ export async function drainWhatsAppInbox(options: Options = {}) {
     for (let iteration = 0; iteration < MAX_ITERATIONS && worked < limit && now() < deadline; iteration++) {
       // Lease exceeds the function's bounded lifetime. A killed invocation can be reclaimed.
       const systemLeaseMs = Math.min(SYSTEM_LEASE_MAX_MS, Math.max(1_000, deadline - now() + SYSTEM_LEASE_MARGIN_MS));
+      const turnLeaseMs = systemLeaseMs;
       let job: Awaited<ReturnType<typeof jobs.claim>> | WhatsAppSystemJob;
-      try { job = await (jobs.claimWork ? jobs.claimWork(workerId, 120_000, systemLeaseMs) : jobs.claim(workerId, 120_000)); }
+      try { job = await (jobs.claimWork ? jobs.claimWork(workerId, turnLeaseMs, systemLeaseMs) : jobs.claim(workerId, turnLeaseMs)); }
       catch (error) {
         // Nothing was leased: end this drain and let the next wake-up or sweep retry, instead of throwing it away unannounced.
         counts.failed++;

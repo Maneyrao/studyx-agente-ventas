@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createDirectWhatsAppProcessors, directAgentAReadiness, type DirectJobPorts } from '@/features/messaging/application/run-whatsapp-direct-job';
+import { createDirectWhatsAppProcessors, directAgentAReadiness, directBatchLeaseMs, type DirectJobPorts } from '@/features/messaging/application/run-whatsapp-direct-job';
 import type { WhatsAppInboxJob } from '@/features/messaging/ports/whatsapp-inbox-jobs';
 import type { ClaimedTurn } from '../../../botpress-agent/src/schemas/contracts';
 const job: WhatsAppInboxJob = { captureId: 'capture', scope: { workspaceId: 'workspace', wabaId: 'waba', phoneNumberId: 'number' },
@@ -188,10 +188,45 @@ describe('inbox hold provenance', () => {
     await expect(other.processors.processCapture(job)).rejects.toThrow('SYNTHETIC_CLAIM_FAILURE');
     expect(other.ports.releaseClaim).not.toHaveBeenCalled();
   });
+  it('releases the claim on every exit without a committed decision, so the next attempt never waits out the lease', async () => {
+    const cases: Array<[string, (f: ReturnType<typeof fixture>) => void, (r: unknown) => void]> = [
+      ['TURN_NOT_COMMITTED', f => vi.mocked(f.ports.run).mockResolvedValue(null), r => expect(r).toMatchObject({ outcome: 'waiting', reason: 'TURN_NOT_COMMITTED' })],
+      ['ownership lost before model', f => { let n = 0; vi.mocked(f.ports.owns).mockImplementation(async () => ++n !== 3); }, r => expect(r).toMatchObject({ outcome: 'held' })],
+    ];
+    for (const [, arrange, assert] of cases) {
+      const f = fixture(); f.ports.releaseClaim = vi.fn().mockResolvedValue(undefined); arrange(f);
+      assert(await f.processors.processCapture(job));
+      expect(f.ports.releaseClaim).toHaveBeenCalledTimes(1);
+      expect(f.ports.releaseClaim).toHaveBeenCalledWith(job, 'batch');
+    }
+    for (const code of ['WHATSAPP_NEWER_INBOUND', 'WHATSAPP_JOB_DEADLINE']) {
+      const f = fixture(); f.ports.releaseClaim = vi.fn().mockResolvedValue(undefined);
+      vi.mocked(f.ports.run).mockRejectedValue(new Error(code));
+      await f.processors.processCapture(job);
+      expect(f.ports.releaseClaim).toHaveBeenCalledWith(job, 'batch');
+    }
+  });
+  it('does not release a batch whose decision was committed, nor one it never claimed', async () => {
+    const f = fixture(); f.ports.releaseClaim = vi.fn();
+    await f.processors.processCapture(job);
+    expect(f.ports.releaseClaim).not.toHaveBeenCalled();
+    const g = fixture(); g.ports.releaseClaim = vi.fn(); vi.mocked(g.ports.claim).mockResolvedValue({ outcome: 'absorbed' });
+    await g.processors.processCapture(job);
+    expect(g.ports.releaseClaim).not.toHaveBeenCalled();
+  });
   it('keeps the original failure when releasing the claim fails', async () => {
     const { ports, processors } = fixture();
     ports.releaseClaim = vi.fn().mockRejectedValue(new Error('RELEASE_FAILED'));
     vi.mocked(ports.run).mockRejectedValue(new Error('SYNTHETIC_TURN_FAILURE'));
     await expect(processors.processCapture(job)).rejects.toThrow('SYNTHETIC_TURN_FAILURE');
+  });
+});
+
+describe('batch lease', () => {
+  it('follows the job deadline plus a margin and never exceeds the old 120 s', () => {
+    expect(directBatchLeaseMs({ deadlineAt: 1_000_000 + 45_000 }, 1_000_000)).toBe(55_000);
+    expect(directBatchLeaseMs({ deadlineAt: 1_000_000 + 500_000 }, 1_000_000)).toBe(120_000);
+    expect(directBatchLeaseMs({ deadlineAt: 1_000_000 - 5_000 }, 1_000_000)).toBe(5_000);
+    expect(directBatchLeaseMs({}, 1_000_000)).toBe(120_000);
   });
 });

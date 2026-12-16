@@ -101,3 +101,20 @@ describe('drain wakes itself when a waiting batch window closes', () => {
     expect(counts.claimed).toBe(0); expect(sleep).not.toHaveBeenCalled();
   });
 });
+
+describe('a function killed at 60 s', () => {
+  it('leaves its job claimable well before 70 s, not after the old 120 s lease', async () => {
+    const queue = new VirtualQueue(); queue.add('m1');
+    const leases: number[] = [];
+    const claim = queue.claim.bind(queue);
+    queue.claim = async (worker: string, leaseMs: number) => { leases.push(leaseMs); return claim(worker, leaseMs); };
+    const { now, sleep } = queue.clock();
+    // The function dies mid-turn: the processor never settles the job.
+    const processCapture = vi.fn(async () => { throw new Error('WHATSAPP_JOB_DEADLINE_SIMULATED_KILL'); });
+    queue.retry = async () => true; // a killed function cannot settle
+    await drainWhatsAppInbox({ enabled: true, jobs: queue, processCapture, processStatus: vi.fn(), deadlineMs: 45_000, now, sleep, workerId: 'w1', limit: 1 });
+    expect(queue.rows.get('m1')!.leaseUntil).toBeLessThanOrEqual(70_000);
+    queue.t = 70_000;
+    expect(await queue.claim('w2', 55_000)).not.toBeNull();
+  });
+});

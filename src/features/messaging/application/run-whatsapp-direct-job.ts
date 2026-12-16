@@ -23,6 +23,12 @@ export interface DirectJobPorts {
   typingCapture?(job: WhatsAppInboxJob): Promise<() => void>;
 }
 
+const BATCH_LEASE_MARGIN_MS = 10_000;
+/** The batch claim lives as long as the job lease (rest of the function plus a margin), never the old fixed 120 s. */
+export function directBatchLeaseMs(job: Pick<WhatsAppInboxJob, 'deadlineAt'>, now = Date.now()): number {
+  return job.deadlineAt ? Math.min(120_000, Math.max(5_000, job.deadlineAt - now + BATCH_LEASE_MARGIN_MS)) : 120_000;
+}
+
 /** Persisted decisions precede every generation, including a crash before job acknowledgement. */
 export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppInboxProcessors {
   const ownershipHold = async (job: WhatsAppInboxJob, checkpoint: string): Promise<WhatsAppInboxProcessResult | null> => {
@@ -40,6 +46,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
     async processCapture(job) {
       let stopTyping: (() => void) | undefined;
       let claimedBatchId: string | undefined;
+      let decisionCommitted = false;
       // The committed reply goes out first; the batch is closed afterwards from the persisted decision.
       // A failed close is logged and retried by the next job of the batch or by the stale-batch sweep.
       const deliver=async (confirmed:DirectConfirmedTurn,batchId:string)=>{
@@ -82,6 +89,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         const committed = await ports.run(job, claimed as ClaimedTurn);
         stopTyping?.();
         stopTyping = undefined;
+        decisionCommitted = committed !== null;
         return committed ? await deliver(committed,batchId) : { outcome: 'waiting', retryAfterMs: 2000, reason: 'TURN_NOT_COMMITTED' };
       } catch (error) {
         if (error instanceof Error && error.message === 'WHATSAPP_DIRECT_CONFIGURATION_PENDING') return { outcome: 'waiting', retryAfterMs: 30_000 };
@@ -90,12 +98,17 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
           return { outcome: 'held', reason: 'WHATSAPP_NEWER_INBOUND', classification: 'superseded' };
         }
         if (error instanceof Error && error.message === 'WHATSAPP_JOB_DEADLINE') return { outcome: 'waiting', retryAfterMs: 1000 };
-        if (claimedBatchId) {
+        throw error;
+      } finally {
+        stopTyping?.();
+        // Every exit without a committed decision frees the batch, so the next attempt (new job token, hence
+        // a new claimed_by) is never answered `absorbed` until the lease expires. The release is idempotent and
+        // the database only honours it for the exact claimer while no decision exists.
+        if (claimedBatchId && !decisionCommitted) {
           try { await ports.releaseClaim?.(job, claimedBatchId); }
           catch (releaseError) { logger.warn({ event: 'whatsapp.direct.batch_release_failed', capture_id: job.captureId, batch_id: claimedBatchId, error: String(releaseError) }); }
         }
-        throw error;
-      } finally { stopTyping?.(); }
+      }
     },
     async processStatus(job) {
       // A receipt is historical evidence, and remains valid after an owner change.
@@ -239,7 +252,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
         await retireUnattemptedCallOnInbound({scope:job.scope,revision:job.expectedRevision},job.captureId,batchId,sql);
       }
       const { claimConfiguredBatch } = await import('@/features/orchestration/application/claim-configured-batch');
-      return claimConfiguredBatch({ batch_id: batchId, trace_id: job.captureId, claimed_by: `whatsapp-direct:${job.token}` }, onClaimed);
+      return claimConfiguredBatch({ batch_id: batchId, trace_id: job.captureId, claimed_by: `whatsapp-direct:${job.token}`, lease_ms: directBatchLeaseMs(job) }, onClaimed);
     },
     async closeBatch(_job, batchId) {
       const { orchestrationStore } = await import('@/features/orchestration/adapters/postgres-orchestration-store');
