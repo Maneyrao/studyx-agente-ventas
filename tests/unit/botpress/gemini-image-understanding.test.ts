@@ -37,10 +37,11 @@ describe('describeImageWithGemini', () => {
     expect(result).toEqual({
       status: 'ok',
       text: 'La imagen muestra un comprobante de pago.',
-      provider: 'gemini/gemini-2.5-flash',
+      provider: 'gemini/gemini-3.5-flash-lite',
     });
     const [url, init] = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0];
-    expect(url).toContain('key=fake-image-key');
+    expect(url).not.toContain('fake-image-key');
+    expect(init.headers['x-goog-api-key']).toBe('fake-image-key');
     const body = JSON.parse(init.body);
     expect(body.contents[0].parts[1].inline_data).toEqual({
       mime_type: 'image/jpeg',

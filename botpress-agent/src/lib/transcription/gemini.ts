@@ -2,12 +2,10 @@
  * Pure Gemini transcription. No dependency on `@botpress/runtime` or the
  * Google SDK — uses raw fetch so the same code is unit-testable with a mocked
  * global fetch and portable to any runtime the ADK might bundle for.
- *
- * Uses `gemini-2.5-flash` by default (multimodal, cheap, 1M input tokens).
  */
+import { DEFAULT_GEMINI_MULTIMODAL_MODEL, reportGeminiHttpError } from '../gemini-provider'
 
 const GEMINI_BASE_URL = 'https://generativelanguage.googleapis.com/v1beta'
-const DEFAULT_MODEL = 'gemini-2.5-flash'
 const TRANSCRIPTION_INSTRUCTION =
   'Transcribí exactamente el audio a texto en el idioma original. Devolvé sólo el texto transcrito, sin comillas, sin comentarios, sin marcadores de tiempo, sin descripción de tonos ni ruidos. Si el audio está en silencio o es ininteligible, devolvé exactamente "[audio_ininteligible]".'
 const IMAGE_DESCRIPTION_INSTRUCTION =
@@ -57,9 +55,9 @@ function bytesToBase64(bytes: Uint8Array): string {
 }
 
 export async function transcribeWithGemini(input: GeminiTranscribeInput): Promise<TranscriptionResult> {
-  const model = input.model ?? DEFAULT_MODEL
+  const model = input.model?.trim() || DEFAULT_GEMINI_MULTIMODAL_MODEL
   const providerLabel = `gemini/${model}`
-  const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.api_key)}`
+  const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:generateContent`
 
   const body = {
     contents: [
@@ -91,7 +89,7 @@ export async function transcribeWithGemini(input: GeminiTranscribeInput): Promis
   try {
     response = await fetchImpl(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': input.api_key },
       body: JSON.stringify(body),
       signal: controller.signal,
     })
@@ -106,10 +104,10 @@ export async function transcribeWithGemini(input: GeminiTranscribeInput): Promis
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => '')
+    reportGeminiHttpError('audio', response.status)
     return {
       status: 'failed',
-      reason: `HTTP_${response.status}${detail ? `:${detail.slice(0, 200)}` : ''}`,
+      reason: `HTTP_${response.status}`,
       provider: providerLabel,
     }
   }
@@ -137,9 +135,9 @@ export async function transcribeWithGemini(input: GeminiTranscribeInput): Promis
 export async function describeImageWithGemini(
   input: GeminiDescribeImageInput,
 ): Promise<TranscriptionResult> {
-  const model = input.model ?? DEFAULT_MODEL
+  const model = input.model?.trim() || DEFAULT_GEMINI_MULTIMODAL_MODEL
   const providerLabel = `gemini/${model}`
-  const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.api_key)}`
+  const url = `${GEMINI_BASE_URL}/models/${encodeURIComponent(model)}:generateContent`
   const body = {
     contents: [{
       role: 'user',
@@ -166,7 +164,7 @@ export async function describeImageWithGemini(
   try {
     response = await (input.fetch_impl ?? fetch)(url, {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: { 'content-type': 'application/json', 'x-goog-api-key': input.api_key },
       body: JSON.stringify(body),
       signal: controller.signal,
     })
@@ -181,10 +179,10 @@ export async function describeImageWithGemini(
   }
 
   if (!response.ok) {
-    const detail = await response.text().catch(() => '')
+    reportGeminiHttpError('image', response.status)
     return {
       status: 'failed',
-      reason: `HTTP_${response.status}${detail ? `:${detail.slice(0, 200)}` : ''}`,
+      reason: `HTTP_${response.status}`,
       provider: providerLabel,
     }
   }

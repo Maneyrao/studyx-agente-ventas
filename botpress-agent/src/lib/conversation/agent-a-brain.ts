@@ -1,3 +1,4 @@
+import { DEFAULT_GEMINI_MULTIMODAL_MODEL, reportGeminiHttpError } from '../gemini-provider';
 import { rejectedProfileValuesInReplyV1 } from './contact-profile-receipt-claims';
 import { COURSE_MENTION_ROLES_V1 } from '../../../../src/shared/conversation/course-mentions';
 import { messagesWithoutExactCallOfferV1 } from '../../../../src/shared/conversation/call-offer-format';
@@ -66,7 +67,7 @@ export const DEFAULT_AGENT_A_BRAIN_MODEL = 'openai/gpt-oss-120b';
 export const DEFAULT_AGENT_A_BRAIN_OPENAI_MODEL = 'gpt-5.6-terra';
 export const DEFAULT_AGENT_A_BRAIN_OPENAI_FALLBACK_MODEL = 'gpt-5.6-luna';
 export const DEFAULT_AGENT_A_BRAIN_DEEPSEEK_MODEL = AGENT_A_DEEPSEEK_MODEL;
-export const DEFAULT_AGENT_A_BRAIN_GEMINI_MODEL = 'gemini-2.5-flash';
+export const DEFAULT_AGENT_A_BRAIN_GEMINI_MODEL = DEFAULT_GEMINI_MULTIMODAL_MODEL;
 export const AGENT_A_BRAIN_DEADLINE_MS = 4_500;
 export const AGENT_A_BRAIN_DEEPSEEK_DEADLINE_MS = 15_000;
 export const AGENT_A_BRAIN_OPENAI_DEADLINE_MS = 6_000;
@@ -572,10 +573,10 @@ export async function generateGeminiAgentATurnProposalV1(input: {
     let response: Response;
     try {
       response = await fetch(
-        `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(input.apiKey)}`,
+        `${GEMINI_API_BASE}/${encodeURIComponent(model)}:generateContent`,
         {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: { 'content-type': 'application/json', 'x-goog-api-key': input.apiKey },
           body: JSON.stringify(geminiRequestBody(input.context)),
           signal: controller.signal,
         },
@@ -584,6 +585,7 @@ export async function generateGeminiAgentATurnProposalV1(input: {
       throw new AgentABrainError(timedOut ? 'BRAIN_GEMINI_TIMEOUT' : 'BRAIN_GEMINI_NETWORK_ERROR');
     }
     if (!response.ok) {
+      reportGeminiHttpError('brain', response.status);
       throw new AgentABrainError(`BRAIN_GEMINI_HTTP_${response.status}`, response.status);
     }
     let payload: unknown;

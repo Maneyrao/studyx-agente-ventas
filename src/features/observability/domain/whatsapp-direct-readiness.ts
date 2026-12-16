@@ -21,7 +21,7 @@ export function inspectWhatsAppDirectEnvironment(env:Readonly<Record<string,stri
  check('stabilization_scope',false,!!scope&&!!stabilization&&stabilization.workspaceId===scope.workspaceId&&stabilization.wabaId===scope.wabaId
    &&stabilization.phoneNumberId===scope.phoneNumberId&&Date.parse(stabilization.enabledAt)<=Date.now(),'STABILIZATION_CONTINUATIONS_CLOSED',!!stabilization);
  const audio=[env.AUDIO_TRANSCRIPTION_PRIMARY_PROVIDER,env.AUDIO_TRANSCRIPTION_FALLBACK_PROVIDER].filter(Boolean);
- check('audio',false,audio.length>0&&audio.every(provider=>provider==='groq'?present(['GROQ_API_KEY']):provider==='gemini'?present(['GEMINI_API_KEY','GEMINI_TRANSCRIPTION_MODEL']):false),'AUDIO_PROVIDER_NOT_READY');
+ check('audio',false,audio.length>0&&audio.every(provider=>provider==='groq'?present(['GROQ_API_KEY']):provider==='gemini'?present(['GEMINI_API_KEY']):false),'AUDIO_PROVIDER_NOT_READY');
  check('image',false,present(['GEMINI_API_KEY']),'IMAGE_PROVIDER_NOT_READY');
  check('public_materials',false,present(['STUDYX_PUBLIC_ASSET_BASE_URL']),'PUBLIC_MATERIAL_ORIGIN_MISSING');
  check('calls',false,env.VOICE_PROVIDER==='xendra'?present(['XENDRA_CALL_URL','XENDRA_ORCHESTRATOR_SECRET','RETELL_TOOLS_SECRET']):env.VOICE_PROVIDER==='retell'&&present(['RETELL_API_KEY','RETELL_AGENT_ID','RETELL_FROM_NUMBER','RETELL_TOOLS_SECRET']),'VOICE_PROVIDER_NOT_READY');

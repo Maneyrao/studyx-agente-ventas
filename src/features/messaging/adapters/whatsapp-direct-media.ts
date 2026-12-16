@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { DEFAULT_GEMINI_MULTIMODAL_MODEL } from '../../../../botpress-agent/src/lib/gemini-provider';
 
 /** Media is retrieved by signed webhook ID, never a URL supplied by a sender. */
 export type VerifiedWhatsAppMedia = { id: string; mime: string; sha256?: string };
@@ -116,7 +117,7 @@ export function configuredWhatsAppMediaPorts(verifyMediaIdentity: WhatsAppMediaP
       const providers = [env.AUDIO_TRANSCRIPTION_PRIMARY_PROVIDER,env.AUDIO_TRANSCRIPTION_FALLBACK_PROVIDER]
         .filter((p): p is 'groq'|'gemini' => p === 'groq' || p === 'gemini')
         .map(provider => ({provider,api_key: provider === 'groq' ? env.GROQ_API_KEY : env.GEMINI_API_KEY,
-          model: provider === 'groq' ? env.GROQ_TRANSCRIPTION_MODEL || DEFAULT_GROQ_TRANSCRIPTION_MODEL : env.GEMINI_TRANSCRIPTION_MODEL || '' }));
+          model: provider === 'groq' ? env.GROQ_TRANSCRIPTION_MODEL || DEFAULT_GROQ_TRANSCRIPTION_MODEL : env.GEMINI_TRANSCRIPTION_MODEL?.trim() || DEFAULT_GEMINI_MULTIMODAL_MODEL }));
       const {transcribeWithGroq}=await import('../../../../botpress-agent/src/lib/transcription/groq');
       const {transcribeWithGemini}=await import('../../../../botpress-agent/src/lib/transcription/gemini');
       const result = await transcribeWithProviderChain({audio_bytes:bytes,mime_type:mime,providers,adapters:{
@@ -127,7 +128,7 @@ export function configuredWhatsAppMediaPorts(verifyMediaIdentity: WhatsAppMediaP
     analyzeImage: async (bytes,mime) => {
       if (!env.GEMINI_API_KEY?.trim()) return '[imagen_no_interpretada]';
       const { describeImageWithGemini } = await import('../../../../botpress-agent/src/lib/transcription/gemini');
-      const result = await describeImageWithGemini({image_bytes:bytes,mime_type:mime,api_key:env.GEMINI_API_KEY,timeout_ms:timeout()});
+      const result = await describeImageWithGemini({image_bytes:bytes,mime_type:mime,api_key:env.GEMINI_API_KEY,model:env.GEMINI_IMAGE_MODEL,timeout_ms:timeout()});
       return result.status === 'ok' ? result.text : '[imagen_no_interpretada]';
     },
   };
