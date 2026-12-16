@@ -5,7 +5,7 @@ SET LOCAL lock_timeout = '900ms';
 -- Prose such as "tu contraseña es Abc123" or "password = x" stayed visible.
 -- Reserve any message that mentions an access credential, whatever separator
 -- follows. Over-reserving a sales message is acceptable; leaking access is not.
--- "clave" alone is excluded on purpose: in Spanish it is common prose ("es clave").
+-- Bare "clave" in prose is excluded on purpose ("es clave"); a labelled "clave:" is not.
 CREATE OR REPLACE VIEW studyx_review.messages WITH (security_barrier = true) AS
 SELECT m.id, c.id AS conversation_id, m.direction, m.conversation_seq, m.part_index,
        public.message_occurrence_v1(m.metadata, m.created_at) AS occurred_at,
@@ -15,6 +15,8 @@ SELECT m.id, c.id AS conversation_id, m.direction, m.conversation_seq, m.part_in
            OR (m.metadata->>'origin' = 'direct_outbound'
                AND m.metadata->>'idempotency_key' ~ '^post-sale:.*:(access_ready|access_delayed)$')
            OR m.content ~* '(contrase[nñ]a|password|passwd|clave de acceso|usuario y clave|pin de acceso)'
+           -- Keep the labelled form of the previous rule: "Clave: x", "PIN = 1234", "pwd: x".
+           OR m.content ~* '(clave|pin|pass|pwd)[[:blank:]*_]*[:=]'
          THEN '[Mensaje reservado por contener datos de acceso]'
          ELSE m.content
        END AS content
