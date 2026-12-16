@@ -31,11 +31,13 @@ async function sendTelegram(token: string, chatId: string, text: string, fetchIm
 }
 
 export async function runOpsAlerts(db: DbClient, env: Env = process.env, fetchImpl: typeof fetch = fetch):
-  Promise<{ configured: boolean; alerts: number; sent: number }> {
+  Promise<{ configured: boolean; alerts: number; sent: number; missing?: string[] }> {
   const token = env.OPS_ALERT_TELEGRAM_BOT_TOKEN?.trim(), chatId = env.OPS_ALERT_TELEGRAM_CHAT_ID?.trim();
   if (!token || !chatId) {
-    logger.info({ event: 'ops.alerts_disabled', reason: 'OPS_ALERT_TELEGRAM_NOT_CONFIGURED' });
-    return { configured: false, alerts: 0, sent: 0 };
+    // Names only. Without this line an unconfigured deployment looks like "no incidents".
+    const missing = [...(token ? [] : ['OPS_ALERT_TELEGRAM_BOT_TOKEN']), ...(chatId ? [] : ['OPS_ALERT_TELEGRAM_CHAT_ID'])];
+    logger.warn({ event: 'ops_alerts_unconfigured', missing });
+    return { configured: false, alerts: 0, sent: 0, missing };
   }
   const alerts = collectOpsAlerts(await inspectWhatsAppDirectReadiness(db, env));
   if (alerts.length === 0) return { configured: true, alerts: 0, sent: 0 };

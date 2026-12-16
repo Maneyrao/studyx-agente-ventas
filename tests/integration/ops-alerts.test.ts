@@ -32,7 +32,8 @@ run('ops alerts (C-03)', () => {
 
   it('is a no-op without Telegram settings', () => withStuckPayment(async db => {
     const fetchMock = ok();
-    expect(await runOpsAlerts(db, {}, fetchMock)).toEqual({ configured: false, alerts: 0, sent: 0 });
+    expect(await runOpsAlerts(db, {}, fetchMock)).toEqual({ configured: false, alerts: 0, sent: 0,
+      missing: ['OPS_ALERT_TELEGRAM_BOT_TOKEN', 'OPS_ALERT_TELEGRAM_CHAT_ID'] });
     expect(fetchMock).not.toHaveBeenCalled();
   }));
 
