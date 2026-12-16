@@ -72,29 +72,43 @@ export function AutoSubmitSelect({ children, ...props }: ComponentProps<'select'
   return <select {...props} onChange={event => event.currentTarget.form?.requestSubmit()}>{children}</select>;
 }
 
-export function ReasonForm({ reasonId, conversationId, reason, note }: {
-  reasonId: string; conversationId: string; reason: ReviewReason | null; note: string | null;
+export function ReasonForm({ reasonId, noteId, conversationId, reason, note }: {
+  reasonId: string; noteId: string; conversationId: string; reason: ReviewReason | null; note: string | null;
 }) {
   const [state, submit, pending] = useActionState(saveReason, {});
+  const [noteState, submitNote, notePending] = useActionState(saveReason, {});
   return (
-    <form action={submit} className={styles.ratingForm} aria-label="Motivo de no-venta" data-review-write aria-busy={pending}>
-      <input type="hidden" name="reasonId" value={reasonId} />
-      <input type="hidden" name="conversationId" value={conversationId} />
-      <div className={styles.ratingOptions} role="group" aria-label="Motivo de no-venta">
-        {(Object.keys(reasonLabel) as ReviewReason[]).map(value => (
-          <button type="submit" key={value} name="reason" value={value}
-            aria-pressed={reason === value} disabled={pending || reason === value}>
-            {reasonLabel[value]}
-          </button>
-        ))}
-      </div>
-      <label className={styles.subtle}>Nota del motivo (opcional)
-        <input name="note" defaultValue={note ?? ''} maxLength={200} /></label>
-      <div className={styles.ratingFoot}>
-        {reason && <button type="submit" name="reason" value="sin_motivo" className={styles.clearRating} disabled={pending}>Quitar motivo</button>}
-        {(pending || state.saved) && <span className={styles.subtle} role="status">{pending ? 'Guardando…' : 'Motivo guardado.'}</span>}
-      </div>
-      {state.error && <p className={styles.error} role="alert">{state.error}</p>}
-    </form>
+    <div className={styles.ratingForm}>
+      <form action={submit} aria-label="Motivo de no-venta" data-review-write aria-busy={pending}>
+        <input type="hidden" name="reasonId" value={reasonId} />
+        <input type="hidden" name="conversationId" value={conversationId} />
+        <div className={styles.ratingOptions} role="group" aria-label="Motivo de no-venta">
+          {(Object.keys(reasonLabel) as ReviewReason[]).map(value => (
+            <button type="submit" key={value} name="reason" value={value}
+              aria-pressed={reason === value} disabled={pending || reason === value}>
+              {reasonLabel[value]}
+            </button>
+          ))}
+        </div>
+        <div className={styles.ratingFoot}>
+          {reason && <button type="submit" name="reason" value="sin_motivo" className={styles.clearRating} disabled={pending}>Quitar motivo</button>}
+          {(pending || state.saved) && <span className={styles.subtle} role="status">{pending ? 'Guardando…' : 'Motivo guardado.'}</span>}
+        </div>
+        {state.error && <p className={styles.error} role="alert">{state.error}</p>}
+      </form>
+      {/* The note has its own form, so Enter in it never picks a reason. */}
+      <form action={submitNote} className={styles.form} aria-label="Nota del motivo" data-review-write aria-busy={notePending}>
+        <input type="hidden" name="reasonId" value={noteId} />
+        <input type="hidden" name="conversationId" value={conversationId} />
+        <input type="hidden" name="reason" value={reason ?? ''} />
+        <fieldset disabled={!reason || notePending} style={{ border: 0, padding: 0, margin: 0 }}>
+          <label className={styles.subtle}>Nota del motivo (opcional)
+            <input name="note" defaultValue={note ?? ''} maxLength={200} /></label>
+          <button className={styles.secondary}>Guardar nota del motivo</button>
+        </fieldset>
+        {(notePending || noteState.saved) && <span className={styles.subtle} role="status">{notePending ? 'Guardando…' : 'Nota guardada.'}</span>}
+        {noteState.error && <p className={styles.error} role="alert">{noteState.error}</p>}
+      </form>
+    </div>
   );
 }

@@ -22,7 +22,11 @@ type Conversation = {
   id: string; contact_name: string | null; phone_suffix: string; channel: string;
   status: string; last_turn_at: string;
   rating: ReviewRating | null; rated_by: string | null; rated_at: string | null; purchased: boolean;
-  outcome: ReviewOutcome; outcome_detail: ReviewOutcomeDetail | null; had_call: boolean; human_review: boolean;
+  outcome: ReviewOutcome; outcome_detail: ReviewOutcomeDetail | null;
+};
+// Only the open chat reads these: they are costlier than the list columns.
+type ConversationDetail = Conversation & {
+  had_call: boolean; human_review: boolean;
   outcome_reason: ReviewReason | null; reason_by: string | null; reason_at: string | null; reason_note: string | null;
 };
 type Message = {
@@ -49,8 +53,7 @@ export async function listReviewConversations(search: string, status: string, ou
   const rows = await db<Conversation[]>`
     SELECT c.id, c.contact_name, c.phone_suffix, c.channel, c.status,
       to_char(c.last_turn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_turn_at,
-      c.rating, c.rated_by, c.rated_at::text, c.purchased,
-      c.outcome, c.outcome_detail, c.had_call, c.human_review, c.outcome_reason, c.reason_by, c.reason_at::text, c.reason_note
+      c.rating, c.rated_by, c.rated_at::text, c.purchased, c.outcome, c.outcome_detail
     FROM studyx_review.conversation_index c
     WHERE (${search} = '' OR strpos(lower(coalesce(c.contact_name, '')), lower(${search})) > 0
        OR c.phone_suffix = ${search})
@@ -113,7 +116,7 @@ export async function latestActivityMark() {
 
 export async function getReviewConversation(id: string) {
   const db = database();
-  const [row] = await db<Conversation[]>`
+  const [row] = await db<ConversationDetail[]>`
     SELECT id, contact_name, phone_suffix, channel, status, last_turn_at::text,
       rating, rated_by, rated_at::text, purchased,
       outcome, outcome_detail, had_call, human_review, outcome_reason, reason_by, reason_at::text, reason_note

@@ -129,4 +129,66 @@ describe.skipIf(!inspectLocalTestDatabaseUrl(process.env.TEST_DATABASE_URL).allo
       await db.end();
     }
   });
+
+  it('derives the conversation outcome from payments and message silence', async () => {
+    const db = openLocalTestDatabase();
+    const rollback = new Error('ROLLBACK_REVIEW_OUTCOME');
+    try {
+      await expect(db.begin(async (tx) => {
+        const [studyx] = await tx`INSERT INTO workspaces (slug, display_name) VALUES ('studyx', 'StudyX')
+          ON CONFLICT (slug) DO UPDATE SET slug = excluded.slug RETURNING id`;
+        const [contact] = await tx`INSERT INTO contacts (phone, channel_origin)
+          VALUES (${`+99${randomUUID().replace(/[^0-9]/gu, '').slice(0, 12)}`}, 'whatsapp') RETURNING id`;
+        await tx`INSERT INTO workspace_contacts (workspace_id, contact_id) VALUES (${studyx.id}, ${contact.id})`;
+        const [offering] = await tx`INSERT INTO offerings (workspace_id, code, display_name, description, price_amount, currency)
+          VALUES (${studyx.id}, ${`review-fixture-${randomUUID()}`}, 'Sample course', 'Test only', 360, 'USD') RETURNING id`;
+        const chat = async () => {
+          const id = randomUUID();
+          await tx`INSERT INTO conversations (id, contact_id, channel, status) VALUES (${id}, ${contact.id}, 'whatsapp', 'closed')`;
+          await tx`INSERT INTO conversation_sales_context_states_v1 (workspace_id, conversation_id, contact_id)
+            VALUES (${studyx.id}, ${id}, ${contact.id})`;
+          return id;
+        };
+        const message = (id: string, direction: string, ago: string) => tx`
+          INSERT INTO messages (conversation_id, contact_id, direction, content, created_at)
+          VALUES (${id}, ${contact.id}, ${direction}, 'texto', now() - ${ago}::interval)`;
+        const payment = (id: string, status: string, ago: string, expired = false) => tx`
+          INSERT INTO payments (workspace_id, contact_id, offering_id, source_conversation_id, amount, currency, status,
+            paid_at, checkout_expires_at, created_at, provider, environment, checkout_mode, idempotency_key)
+          VALUES (${studyx.id}, ${contact.id}, ${offering.id}, ${id}, 360, 'USD', ${status},
+            CASE WHEN ${status} IN ('paid', 'refunded') THEN now() END,
+            now() + ${expired ? '-1 day' : '1 day'}::interval, now() - ${ago}::interval,
+            'stripe', 'live', 'payment', ${randomUUID()})`;
+        const bought = await chat(), expiredLink = await chat(), silent = await chat(), active = await chat();
+        const retried = await chat(), neverAnswered = await chat();
+        await message(bought, 'inbound', '6 days');
+        await payment(bought, 'paid', '5 days');
+        await message(expiredLink, 'inbound', '6 days');
+        await payment(expiredLink, 'pending', '5 days', true);
+        await message(silent, 'inbound', '5 days');
+        await message(silent, 'outbound', '4 days');
+        await message(active, 'inbound', '1 hour');
+        // A failed attempt followed by a new pending one is still in progress, not a lost sale.
+        await message(retried, 'inbound', '1 hour');
+        await payment(retried, 'failed', '3 hours');
+        await payment(retried, 'pending', '1 hour');
+        await message(neverAnswered, 'outbound', '4 days');
+        await tx`SET LOCAL ROLE studyx_review_role`;
+        const rows = await tx`SELECT id, outcome, outcome_detail FROM studyx_review.conversation_index
+          WHERE id IN (${bought}, ${expiredLink}, ${silent}, ${active}, ${retried}, ${neverAnswered})`;
+        expect(rows).toHaveLength(6);
+        expect(rows).toEqual(expect.arrayContaining([
+          { id: bought, outcome: 'compro', outcome_detail: null },
+          { id: expiredLink, outcome: 'venta_caida', outcome_detail: 'link_vencido' },
+          { id: silent, outcome: 'sin_respuesta', outcome_detail: null },
+          { id: active, outcome: 'en_curso', outcome_detail: null },
+          { id: retried, outcome: 'en_curso', outcome_detail: null },
+          { id: neverAnswered, outcome: 'sin_respuesta', outcome_detail: null },
+        ]));
+        throw rollback;
+      })).rejects.toBe(rollback);
+    } finally {
+      await db.end();
+    }
+  });
 });

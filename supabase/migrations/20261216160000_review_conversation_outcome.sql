@@ -42,9 +42,17 @@ SELECT c.id, c.contact_name, c.phone_suffix, c.channel, c.status, c.last_turn_at
        CASE
          WHEN sale.purchased THEN 'compro'
          WHEN lost.detail IS NOT NULL THEN 'venta_caida'
-         WHEN last_message.direction = 'outbound' AND last_message.created_at < now() - interval '48 hours'
-           THEN 'sin_respuesta'
-         WHEN recent.inbound THEN 'en_curso'
+         -- The client stayed silent after Emma spoke (bot follow-ups included) ...
+         WHEN last_in.id IS NOT NULL AND last_in.created_at < now() - interval '48 hours' AND EXISTS (
+           SELECT 1 FROM public.messages o
+           WHERE o.conversation_id = c.id AND o.contact_id = c.contact_id AND o.direction = 'outbound'
+             AND coalesce(o.metadata->>'origin', '') NOT IN ('dashboard_manual_call', 'operator_manual_call')
+             AND (o.created_at, coalesce(o.conversation_seq, 0), o.part_index, o.id)
+               > (last_in.created_at, coalesce(last_in.conversation_seq, 0), last_in.part_index, last_in.id)
+         ) THEN 'sin_respuesta'
+         -- ... or Emma wrote and the client never did.
+         WHEN last_in.id IS NULL AND last_out.at < now() - interval '48 hours' THEN 'sin_respuesta'
+         WHEN last_in.created_at > now() - interval '48 hours' THEN 'en_curso'
          ELSE 'cerrada'
        END AS outcome,
        CASE WHEN NOT sale.purchased THEN lost.detail END AS outcome_detail,
@@ -77,7 +85,9 @@ LEFT JOIN LATERAL (
       AND NOT EXISTS (SELECT 1 FROM public.payment_intent_supersessions s WHERE s.payment_id = p.id)
   ) AS purchased
 ) sale ON true
--- The newest real payment attempt of this chat decides: a dead link, a failed or a refunded payment.
+-- The LAST real payment attempt of this chat decides (paid wins earlier, through `purchased`).
+-- An attempt in progress (pending and not expired, reserved, creating_checkout,
+-- creation_ambiguous) is not a lost sale, and neither is a paid one.
 LEFT JOIN LATERAL (
   SELECT CASE
            WHEN p.status = 'refunded' THEN 'devuelto'
@@ -87,24 +97,22 @@ LEFT JOIN LATERAL (
   FROM public.payments p
   WHERE p.source_conversation_id = c.id AND p.workspace_id = c.workspace_id
     AND p.contact_id = c.contact_id AND p.provider = 'stripe' AND p.environment = 'live'
-    AND p.status IN ('pending', 'failed', 'expired', 'refunded')
     AND NOT (p.plan_code IS NULL AND p.amount = 0.5)
     AND NOT EXISTS (SELECT 1 FROM public.payment_intent_supersessions s WHERE s.payment_id = p.id)
   ORDER BY p.created_at DESC, p.id DESC LIMIT 1
 ) lost ON true
+-- Messages of manual calls do not count. Same order as the thread.
 LEFT JOIN LATERAL (
-  SELECT m.direction, m.created_at FROM public.messages m
-  WHERE m.conversation_id = c.id AND m.contact_id = c.contact_id
+  SELECT m.id, m.created_at, m.conversation_seq, m.part_index FROM public.messages m
+  WHERE m.conversation_id = c.id AND m.contact_id = c.contact_id AND m.direction = 'inbound'
     AND coalesce(m.metadata->>'origin', '') NOT IN ('dashboard_manual_call', 'operator_manual_call')
-  ORDER BY m.created_at DESC LIMIT 1
-) last_message ON true
+  ORDER BY m.created_at DESC, coalesce(m.conversation_seq, 0) DESC, m.part_index DESC, m.id DESC LIMIT 1
+) last_in ON true
 LEFT JOIN LATERAL (
-  SELECT EXISTS (
-    SELECT 1 FROM public.messages m
-    WHERE m.conversation_id = c.id AND m.contact_id = c.contact_id AND m.direction = 'inbound'
-      AND m.created_at > now() - interval '48 hours'
-  ) AS inbound
-) recent ON true
+  SELECT max(m.created_at) AS at FROM public.messages m
+  WHERE m.conversation_id = c.id AND m.contact_id = c.contact_id AND m.direction = 'outbound'
+    AND coalesce(m.metadata->>'origin', '') NOT IN ('dashboard_manual_call', 'operator_manual_call')
+) last_out ON true
 LEFT JOIN LATERAL (
   SELECT r.reason, r.reason_note, r.author_name, r.created_at FROM studyx_review.outcome_reasons r
   WHERE r.conversation_id = c.id AND r.workspace_id = c.workspace_id

@@ -109,7 +109,8 @@ export default async function ReviewPage({ searchParams }: {
   const search = arg(params.q)?.trim().slice(0, 80) ?? '';
   const statusParam = arg(params.estado);
   const status = statusParam === 'open' || statusParam === 'closed' ? statusParam : '';
-  const outcomeParam = arg(params.resultado);
+  // Old links used `venta`: paid is now the Compró result, pending has no result filter.
+  const outcomeParam = arg(params.resultado) ?? (arg(params.venta) === 'paid' ? 'compro' : undefined);
   const outcome: ReviewOutcomeFilter = outcomes.find(value => value === outcomeParam) ?? '';
   const ratingParam = arg(params.valoracion);
   const ratingFilter: ReviewRatingFilter = ratingParam === 'sin' || ratingParam === 'negative'
@@ -268,7 +269,8 @@ export default async function ReviewPage({ searchParams }: {
                   {active.reason_by && active.reason_at && <p className={styles.subtle}>
                     Último motivo de {active.reason_by} · {formatDate(active.reason_at)}
                   </p>}
-                  <ReasonForm key={`${active.id}:${active.outcome_reason ?? ''}`} reasonId={randomUUID()}
+                  <ReasonForm key={`${active.id}:${active.outcome_reason ?? ''}:${active.reason_note ?? ''}`}
+                    reasonId={randomUUID()} noteId={randomUUID()}
                     conversationId={active.id} reason={active.outcome_reason} note={active.reason_note} />
                 </>}
               </section>

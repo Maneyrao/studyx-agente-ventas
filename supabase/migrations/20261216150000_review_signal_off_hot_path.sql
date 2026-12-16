@@ -3,12 +3,26 @@ SET LOCAL lock_timeout = '900ms';
 
 -- The panel installs nothing on the bot's tables: it only reads, and writes to its
 -- own schema. Remove the realtime signal of 20261202202235 if it was applied
--- (everything is IF EXISTS, because that is not known for every environment).
+-- (not known for every environment, so each drop is conditional).
 -- The panel polls a cheap activity mark instead.
-DROP TRIGGER IF EXISTS studyx_panel_signal_message ON public.messages;
-DROP POLICY IF EXISTS studyx_panel_receive_message_activity ON realtime.messages;
-DROP FUNCTION IF EXISTS studyx_review_events.signal_message();
-DROP SCHEMA IF EXISTS studyx_review_events CASCADE;
+-- Each drop first checks the catalog: DROP ... IF EXISTS would still take an ACCESS
+-- EXCLUSIVE lock on public.messages / realtime.messages when the object is missing.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_trigger
+             WHERE tgname = 'studyx_panel_signal_message' AND tgrelid = to_regclass('public.messages')) THEN
+    DROP TRIGGER studyx_panel_signal_message ON public.messages;
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'realtime' AND tablename = 'messages'
+             AND policyname = 'studyx_panel_receive_message_activity') THEN
+    DROP POLICY studyx_panel_receive_message_activity ON realtime.messages;
+  END IF;
+  -- Dropping the schema also drops signal_message(), can_receive() and the members table.
+  IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'studyx_review_events') THEN
+    DROP SCHEMA studyx_review_events CASCADE;
+  END IF;
+END
+$$;
 
 -- One value that changes whenever a StudyX chat gets a new turn. It carries no chat data.
 -- Scoped to the StudyX workspace without the full studyx_review.conversations view (its
