@@ -14,7 +14,7 @@ SELECT m.id, c.id AS conversation_id, m.direction, m.conversation_seq, m.part_in
          WHEN d.idempotency_key ~ '^post-sale:.*:(access_ready|access_delayed)$'
            OR (m.metadata->>'origin' = 'direct_outbound'
                AND m.metadata->>'idempotency_key' ~ '^post-sale:.*:(access_ready|access_delayed)$')
-           OR m.content ~* '(contrase(n|ñ)a|password|passwd|clave de acceso|usuario y clave|pin de acceso)'
+           OR m.content ~* '(contrase(n|ñ|Ñ)a|password|passwd|clave de acceso|usuario y clave|pin de acceso)'
            -- Keep the labelled form of the previous rule: "Clave: x", "PIN = 1234", "pwd: x".
            OR m.content ~* '(clave|pin|pass|pwd)[[:blank:]*_]*[:=]'
          THEN '[Mensaje reservado por contener datos de acceso]'
