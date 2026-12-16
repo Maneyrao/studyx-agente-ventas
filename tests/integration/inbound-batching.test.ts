@@ -221,7 +221,7 @@ run('durable inbound batching', () => {
     expect(proof).toEqual([{ reason_code: 'SUPERSEDED_BY_NEWER_INBOUND', outbounds: 0 }]);
   });
 
-  it('suppresses a delayed older provider message even when it persisted last', async () => {
+  it('answers a delayed message that persisted last even though its provider clock is older (hotfix 2026-12-17: arrival order decides)', async () => {
     const latestEnvelope = envelope({ message: { type: 'text', text: 'Prefiero seguir por chat',
       occurred_at: new Date(Date.now() - 20_000).toISOString(), reply_to_external_message_id: null } });
     const latest = await processInboundMessage(latestEnvelope);
@@ -256,8 +256,8 @@ run('durable inbound batching', () => {
     }, { store });
 
     expect(committed.status).toBe('committed');
-    expect(committed.outbound).toBeNull();
-    expect(committed.outbounds).toEqual([]);
+    // Rule changed on purpose: the message that ARRIVED last is the newest one, whatever its phone clock says.
+    expect(committed.outbound).not.toBeNull();
     expect(committed.batch_completion).toBe('completed');
     const proof = await db!<Array<{ reason_code: string; outbounds: number }>>`
       SELECT ad.reason_code,
@@ -265,7 +265,7 @@ run('durable inbound batching', () => {
          WHERE m.in_reply_to = ad.turn_id AND m.direction = 'outbound') AS outbounds
       FROM agent_decisions ad WHERE ad.turn_id = ${first.turn_id}::uuid
     `;
-    expect(proof).toEqual([{ reason_code: 'SUPERSEDED_BY_NEWER_INBOUND', outbounds: 0 }]);
+    expect(proof).toEqual([{ reason_code: 'SLOW_MODEL_RESULT', outbounds: 1 }]);
   });
 
   it('orders recovered history by trusted provider time across batches', async () => {
