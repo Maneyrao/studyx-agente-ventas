@@ -91,8 +91,21 @@ export async function renewReviewer() {
 }
 
 export async function signOutReviewer() {
-  // Clear both browser cookies on this same path.
   const jar = await cookies();
+  // Revoke the session in Supabase first (publishable key only). Cookies are cleared even if this fails.
+  try {
+    const settings = config();
+    const access_token = jar.get(reviewCookie)?.value;
+    const refresh_token = jar.get(refreshCookie)?.value?.split(':').slice(1).join(':');
+    if (settings && access_token && refresh_token) {
+      const auth = authClient(settings);
+      await auth.setSession({ access_token, refresh_token });
+      await auth.signOut({ scope: 'local' });
+    }
+  } catch {
+    // Best effort: the browser cookies below are cleared regardless.
+  }
+  // Clear both browser cookies on this same path.
   for (const name of [reviewCookie, refreshCookie]) jar.set(name, '', {
     httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
     path: cookiePath, maxAge: 0,

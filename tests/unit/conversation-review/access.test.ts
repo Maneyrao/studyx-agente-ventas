@@ -4,11 +4,11 @@ import {
 } from '@/lib/conversation-review/access';
 
 const auth = vi.hoisted(() => ({
-  getUser: vi.fn(), signInWithPassword: vi.fn(), refreshSession: vi.fn(),
+  getUser: vi.fn(), signInWithPassword: vi.fn(), refreshSession: vi.fn(), setSession: vi.fn(), signOut: vi.fn(),
   cookieGet: vi.fn(), cookieSet: vi.fn(),
 }));
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({ auth: { getUser: auth.getUser, signInWithPassword: auth.signInWithPassword, refreshSession: auth.refreshSession } }),
+  createClient: () => ({ auth: { getUser: auth.getUser, signInWithPassword: auth.signInWithPassword, refreshSession: auth.refreshSession, setSession: auth.setSession, signOut: auth.signOut } }),
 }));
 vi.mock('next/headers', () => ({
   cookies: async () => ({ get: auth.cookieGet, set: auth.cookieSet }),
@@ -96,11 +96,21 @@ describe('private conversation review', () => {
       { httpOnly: true, secure: true, sameSite: 'lax', path: '/revision', maxAge: 3600 });
     expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', expect.stringMatching(/^\d+:test-refresh$/u),
       expect.objectContaining({ httpOnly: true, path: '/revision', maxAge: 8 * 3600 }));
+    auth.cookieGet.mockImplementation((name: string) => ({ value: name === 'studyx_review_refresh' ? '99:test-refresh' : 'test-access-token' }));
     await signOutReviewer();
+    expect(auth.setSession).toHaveBeenCalledWith({ access_token: 'test-access-token', refresh_token: 'test-refresh' });
+    expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
     for (const name of ['studyx_review_session', 'studyx_review_refresh']) {
       expect(auth.cookieSet).toHaveBeenCalledWith(name, '',
         expect.objectContaining({ path: '/revision', maxAge: 0 }));
     }
+  });
+
+  it('clears the cookies even when server-side revocation fails', async () => {
+    auth.cookieGet.mockReturnValue({ value: '99:x' });
+    auth.setSession.mockRejectedValue(new Error('offline'));
+    await signOutReviewer();
+    expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', '', expect.objectContaining({ maxAge: 0 }));
   });
 
   it('renews with the refresh token without extending the absolute end, and rechecks membership', async () => {
