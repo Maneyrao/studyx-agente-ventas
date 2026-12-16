@@ -1,5 +1,6 @@
 import {inspectWhatsAppPilotScope,loadWhatsAppPilotScope} from '@/features/messaging/domain/whatsapp-pilot-policy';
 import {loadWhatsAppStabilizationScope} from '@/features/messaging/domain/whatsapp-stabilization-policy';
+import {agentARequiredEnvironment,isValidPaymentLinkSelector} from '@/lib/config';
 import {loadCentralCargaConfig} from '@/features/fulfillment/central-carga/config';
 export type WhatsAppCapabilityCheck={name:string;required:boolean;ready:boolean;reason:string|null;configured:boolean};
 /** Presence/coherence only. No values, endpoint URLs, participant phones or credentials leave this function. */
@@ -25,7 +26,7 @@ export function inspectWhatsAppDirectEnvironment(env:Readonly<Record<string,stri
  check('public_materials',false,present(['STUDYX_PUBLIC_ASSET_BASE_URL']),'PUBLIC_MATERIAL_ORIGIN_MISSING');
  check('calls',false,env.VOICE_PROVIDER==='xendra'?present(['XENDRA_CALL_URL','XENDRA_ORCHESTRATOR_SECRET','RETELL_TOOLS_SECRET']):env.VOICE_PROVIDER==='retell'&&present(['RETELL_API_KEY','RETELL_AGENT_ID','RETELL_FROM_NUMBER','RETELL_TOOLS_SECRET']),'VOICE_PROVIDER_NOT_READY');
  check('appointments',false,env.STUDYX_CALL_APPOINTMENTS_ENABLED==='true','APPOINTMENTS_DISABLED');
- check('stripe',false,present(['STRIPE_WEBHOOK_SECRET','PAYMENT_LINK_12M','PAYMENT_LINK_6M','PAYMENT_LINK_CONTADO']),'STRIPE_CONFIGURATION_MISSING');
+ check('stripe',false,isValidPaymentLinkSelector(env.PAYMENT_LINK_ENVIRONMENT)&&present(['STRIPE_WEBHOOK_SECRET',...agentARequiredEnvironment(name=>env[name]).filter(name=>name.startsWith('PAYMENT_LINK_'))]),'STRIPE_CONFIGURATION_MISSING');
  let central=false;try{central=loadCentralCargaConfig(env).enabled;}catch{/* capability reason remains value-free */}
  check('central',false,central,'CENTRAL_CONFIGURATION_NOT_READY',env.CENTRAL_CARGA_ENABLED==='true');
  check('post_sale',false,env.POST_SALE_ENABLED==='true'&&central&&present(['POST_SALE_CAMPUS_URL','CENTRAL_CARGA_INITIAL_PASSWORD','POST_SALE_ADMIN_EMAIL']),'POST_SALE_CONFIGURATION_NOT_READY',env.POST_SALE_ENABLED==='true');
