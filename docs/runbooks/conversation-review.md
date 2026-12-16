@@ -54,7 +54,7 @@ Thiago y Lucas pueden tener una cuenta admin cada uno. Gabi usa revisión.
   (`private_review_message_broadcast`), y crea la vista `studyx_review.activity_mark`.
   `STUDYX_REVIEW_EVENTS_ENABLED` ya no se usa.
 - Con la pestaña visible, el panel consulta cada 25 s esa vista: el máximo
-  `last_turn_at` de `public.conversations`. Ni `conversations(last_turn_at)` ni
+  `last_turn_at` de las conversaciones de contactos del workspace StudyX. Ni `conversations(last_turn_at)` ni
   `messages(created_at)` tienen índice, así que es un recorrido de una fila por
   chat. La marca no lleva datos de chats. Si cambia, el panel aplica el refresco
   limitado (a lo sumo uno cada 15 s) y muestra «Hay mensajes nuevos».
