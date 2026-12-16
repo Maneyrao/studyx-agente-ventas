@@ -1,3 +1,4 @@
+import { pilotDeployment, pilotPathAllowed, pilotConfigurationErrors } from '@/features/messaging/domain/pilot-7602';
 import { NextRequest, NextResponse } from 'next/server';
 
 function constantTimeEqual(left: string, right: string): boolean {
@@ -99,6 +100,13 @@ const UNAUTHENTICATED_PATHS = new Set([
 ]);
 
 export async function proxy(request: NextRequest) {
+  const path = request.nextUrl.pathname;
+  if (pilotDeployment()) {
+    if (!pilotPathAllowed(path, request.method)) return NextResponse.json({ error: 'NOT_FOUND' }, { status: 404 });
+    if (path !== '/api/health' && pilotConfigurationErrors().length)
+      return NextResponse.json({ error: 'PILOT_NOT_READY' }, { status: 503 });
+  }
+  if (path === '/retell' || path.startsWith('/retell/')) return NextResponse.next();
   const startedAt = Date.now();
   const incomingTrace = request.headers.get('x-trace-id');
   const traceId = incomingTrace && /^[0-9a-f-]{36}$/i.test(incomingTrace) ? incomingTrace : undefined;
@@ -199,5 +207,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/api/:path*'],
+  matcher: ['/api/:path*', '/retell/:path*'],
 };

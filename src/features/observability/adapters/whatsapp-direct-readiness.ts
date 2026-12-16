@@ -1,3 +1,4 @@
+import { pilotDeployment, pilotHeartbeat } from '@/features/messaging/domain/pilot-7602';
 import type {DbClient} from '@/lib/db/types';
 import {jsonbParam} from '@/lib/db/json';
 import {REQUIRED_FUNCTION_MARKERS,REQUIRED_SCHEMA_COLUMNS,REQUIRED_SCHEMA_FUNCTIONS,REQUIRED_SCHEMA_INDEXES,REQUIRED_SCHEMA_TABLES} from '../domain/required-schema';
@@ -83,7 +84,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
   add('schema_objects',missingSchema!==null&&missingSchema.length===0,missingSchema===null?'SCHEMA_OBJECTS_UNKNOWN':'SCHEMA_OBJECTS_MISSING');
   try{
    const [beat]=await bounded(db<{age_seconds:number|null}[]>`SELECT ceil(extract(epoch FROM clock_timestamp()-last_started_at))::int AS age_seconds
-     FROM studyx_private.cron_runs WHERE name='whatsapp-recovery'`);
+     FROM studyx_private.cron_runs WHERE name=${pilotDeployment(env) ? pilotHeartbeat : 'whatsapp-recovery'}`);
    add('cron_whatsapp_recovery',beat?.age_seconds!=null&&beat.age_seconds<=300,beat?'CRON_WHATSAPP_RECOVERY_STALE':'CRON_WHATSAPP_RECOVERY_NEVER_RAN');
   }catch{add('cron_whatsapp_recovery',false,'CRON_HEARTBEAT_UNKNOWN');}
   try{obligations=await bounded(db<{kind:string;open_count:number;oldest_age_seconds:number|null}[]>`SELECT * FROM studyx_private.ops_obligations()`);}

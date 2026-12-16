@@ -1,3 +1,4 @@
+import { pilotDeployment } from '../domain/pilot-7602';
 import { prepareTransientWhatsAppMediaRecovery } from './whatsapp-transient-media-recovery';
 import { loadWhatsAppPilotScope, matchesWhatsAppChannel } from '../domain/whatsapp-pilot-policy';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
@@ -30,7 +31,7 @@ export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs, WhatsAppSys
     const scope = await this.resolveScope();
     const selector = this.selector(scope);
     // The extra argument exists only after the migration; it is sent only when the system lane is on.
-    const system = systemLaneEnabled();
+    const system = !pilotDeployment() && systemLaneEnabled();
     if (selector && 'mode' in selector) {
       const [row] = await (system ? this.db<Array<{ due_ms: number | null }>>`SELECT studyx_private.whatsapp_public_inbox_next_due_ms(
         ${scope.workspaceId}::uuid, ${scope.wabaId}, ${scope.phoneNumberId}, true::boolean) AS due_ms`

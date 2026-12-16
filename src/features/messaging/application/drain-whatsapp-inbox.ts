@@ -1,3 +1,4 @@
+import { pilotDeployment, pilotConfigurationErrors } from '../domain/pilot-7602';
 import { observeDirectWhatsApp } from './whatsapp-direct-observability';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -35,7 +36,14 @@ export async function drainWhatsAppInbox(options: Options = {}) {
     const deadline = started + budget;
     const limit = Math.max(1, Math.min(options.limit ?? 8, 50));
     const workerId = options.workerId ?? randomUUID();
-    const jobs = options.jobs ?? new (await import('../adapters/postgres-whatsapp-inbox-jobs')).PostgresWhatsAppInboxJobs();
+    const pilot = pilotDeployment();
+    if (pilot && pilotConfigurationErrors().length) throw new Error('PILOT_NOT_READY');
+    const store = options.jobs ?? new (await import('../adapters/postgres-whatsapp-inbox-jobs')).PostgresWhatsAppInboxJobs();
+    // A private message test only leases the allowed participant's inbound work.
+    const jobs: WhatsAppInboxJobs & Partial<WhatsAppSystemLane> = pilot ? {
+      claim: store.claim.bind(store), nextDueInMs: store.nextDueInMs.bind(store),
+      retry: store.retry.bind(store), finish: store.finish.bind(store),
+    } : store;
     // `limit` bounds real work; a job that only reports `waiting` (batch window still open) does not consume it.
     // Ledgers of terminal jobs whose settler gave up earlier are closed before new work starts.
     await sweepPendingSettlers(jobs, options, sleep).catch(error => logger.error({ event: 'whatsapp.system_job.settler_sweep_failed',

@@ -1,3 +1,4 @@
+import { pilotDeployment, pilotConfigurationErrors, pilotHeartbeat } from '@/features/messaging/domain/pilot-7602';
 import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { metric } from '@vercel/functions';
@@ -16,6 +17,13 @@ export async function GET(request: NextRequest) {
     const expected = Buffer.from(`Bearer ${secret ?? ''}`);
     if (!secret || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
       return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
+    }
+    if (pilotDeployment()) {
+      if (pilotConfigurationErrors().length) return NextResponse.json({ error: 'PILOT_NOT_READY' }, { status: 503 });
+      // Never sweep, purge or settle global work from the pilot.
+      const counts = await drainWhatsAppInbox({ limit: 8, deadlineMs: 45_000 });
+      if (counts.failed === 0) await recordCronHeartbeat(pilotHeartbeat);
+      return NextResponse.json(counts, { status: counts.failed === 0 ? 200 : 503 });
     }
     await recordCronHeartbeat('whatsapp-recovery');
     let recovered: Awaited<ReturnType<typeof recoverDirectWhatsAppEffects>> | null = null;
