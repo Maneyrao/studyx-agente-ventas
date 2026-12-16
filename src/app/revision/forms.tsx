@@ -1,0 +1,69 @@
+'use client';
+
+import { useActionState, useState } from 'react';
+import type { ReviewRating } from '@/lib/conversation-review/access';
+import { logIn, saveNote, saveRating } from './actions';
+import { ratingLabel } from './review-labels';
+import styles from './revision.module.css';
+
+export function LoginForm() {
+  const [state, submit, pending] = useActionState(logIn, {});
+  return (
+    <form action={submit} className={styles.form}>
+      <label>Correo <input name="email" type="email" autoComplete="username" required maxLength={254} /></label>
+      <label>Contraseña <input name="password" type="password" autoComplete="current-password" required maxLength={256} /></label>
+      {state.error && <p className={styles.error} role="alert">{state.error}</p>}
+      <button className={styles.primary} disabled={pending}>{pending ? 'Ingresando…' : 'Ingresar'}</button>
+    </form>
+  );
+}
+
+export function NoteForm({ noteId, conversationId, messageId }: {
+  noteId: string; conversationId: string; messageId?: string;
+}) {
+  const [body, setBody] = useState('');
+  const [state, submit, pending] = useActionState(async (previous: { error?: string; saved?: boolean }, form: FormData) => {
+    const result = await saveNote(previous, form);
+    if (result.saved) setBody('');
+    return result;
+  }, {});
+  return (
+    <form action={submit} className={styles.form} id="anotar" data-review-write aria-busy={pending}>
+      <input type="hidden" name="noteId" value={noteId} />
+      <input type="hidden" name="conversationId" value={conversationId} />
+      <input type="hidden" name="messageId" value={messageId ?? ''} />
+      <label htmlFor="review-note">{messageId ? 'Nota sobre este mensaje' : 'Nueva nota interna'}</label>
+      <textarea id="review-note" name="body" rows={3} maxLength={2000}
+        placeholder="Qué hizo el bot y qué esperabas que hiciera…"
+        value={body} onChange={(event) => setBody(event.target.value)} required />
+      {state.error && <p className={styles.error} role="alert">{state.error}</p>}
+      <button className={styles.primary} disabled={pending || !body.trim()}>{pending ? 'Guardando…' : 'Guardar nota'}</button>
+      {state.saved && !pending && !body && <p className={styles.success} role="status">Nota guardada.</p>}
+    </form>
+  );
+}
+
+export function RatingForm({ ratingId, conversationId, rating }: {
+  ratingId: string; conversationId: string; rating: ReviewRating | null;
+}) {
+  const [state, submit, pending] = useActionState(saveRating, {});
+  return (
+    <form action={submit} className={styles.ratingForm} aria-label="Valorar el comportamiento del bot" data-review-write aria-busy={pending}>
+      <input type="hidden" name="ratingId" value={ratingId} />
+      <input type="hidden" name="conversationId" value={conversationId} />
+      <div className={styles.ratingOptions} role="group" aria-label="Valoración del bot">
+        {(Object.keys(ratingLabel) as ReviewRating[]).map(value => (
+          <button type="submit" key={value} name="rating" value={value} data-tone={value}
+            aria-pressed={rating === value} disabled={pending || rating === value}>
+            {ratingLabel[value]}
+          </button>
+        ))}
+      </div>
+      <div className={styles.ratingFoot}>
+        {rating && <button type="submit" name="rating" value="unrated" className={styles.clearRating} disabled={pending}>Quitar valoración</button>}
+        {(pending || state.saved) && <span className={styles.subtle} role="status">{pending ? 'Guardando…' : 'Valoración guardada.'}</span>}
+      </div>
+      {state.error && <p className={styles.error} role="alert">{state.error}</p>}
+    </form>
+  );
+}
