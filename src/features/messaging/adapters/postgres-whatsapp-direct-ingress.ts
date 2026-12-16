@@ -1,3 +1,5 @@
+import { pilotDeployment } from '../domain/pilot-7602';
+import { pilotOwnershipReady } from './pilot-7602-ownership';
 import { isPilotCaptureAllowed, isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
 import { verifiesNormalizedWhatsAppMedia, type VerifiedNormalizedWhatsAppMedia } from './whatsapp-direct-media-normalizer';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
@@ -40,6 +42,8 @@ export async function resolveDirectWhatsAppTarget(db: DbClient, scope: WhatsAppS
   if (!identity) throw new WhatsAppDirectHold('DIRECT_IDENTITY_UNRESOLVED');
   const [contact] = await db<Contact[]>`SELECT * FROM public.contacts WHERE id=${identity.contactId}::uuid AND deleted_at IS NULL FOR UPDATE`;
   if (!contact) throw new WhatsAppDirectHold('DIRECT_CONTACT_UNAVAILABLE');
+  if (pilotDeployment() && (contact.phone !== '+' + identity.senderId
+    || !await pilotOwnershipReady(db, process.env, identity.senderId))) throw new WhatsAppDirectHold('PILOT_SCOPE_DENIED');
   let conversationId: string;
   if (capture.direct_batch_id) {
     const [prior] = await db<Array<{ id: string }>>`SELECT c.id FROM public.inbound_batches b JOIN public.conversations c ON c.id=b.conversation_id

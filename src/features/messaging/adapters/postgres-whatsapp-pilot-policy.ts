@@ -3,6 +3,8 @@ import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
 import { loadWhatsAppPilotScope, inspectWhatsAppPilotScope, isWhatsAppPilotAllowed, type WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
+import { pilotDeployment } from '../domain/pilot-7602';
+import { pilotOwnershipReady } from './pilot-7602-ownership';
 import { loadDeploymentLine } from '../domain/deployment-line';
 /** Signed, persisted ingress proves the participant; caller-supplied IDs cannot grant permission. */
 export async function isPilotCaptureAllowed(db: DbClient, scope: WhatsAppScope, captureId: string, effect: WhatsAppPilotEffect = 'turn'): Promise<boolean> {
@@ -11,7 +13,8 @@ export async function isPilotCaptureAllowed(db: DbClient, scope: WhatsAppScope, 
   const rows = await db<{ sender: string }[]>`SELECT payload#>>'{message,from}' AS sender FROM studyx_private.whatsapp_webhook_inbox i
  WHERE id=${captureId}::uuid AND workspace_id=${scope.workspaceId}::uuid AND business_account_id=${scope.wabaId}
  AND phone_number_id=${scope.phoneNumberId} AND kind='message' AND i.public_capture=${!!policy && 'mode' in policy} AND EXISTS(SELECT 1 FROM studyx_private.whatsapp_routes r WHERE r.workspace_id=i.workspace_id AND r.waba_id=i.business_account_id AND r.phone_number_id=i.phone_number_id AND r.owner='meta') AND pilot_quarantined_at IS NULL AND pilot_eligible_at IS NOT NULL`;
-  return rows.length === 1 && isWhatsAppPilotAllowed(scope, rows[0].sender, rows[0].sender, effect);
+  if (rows.length !== 1 || !isWhatsAppPilotAllowed(scope, rows[0].sender, rows[0].sender, effect)) return false;
+  return !pilotDeployment() || pilotOwnershipReady(db, process.env, rows[0].sender);
 }
 export async function isPilotConversationAllowed(db: DbClient, input: { workspaceId: string; contactId: string; conversationId: string },
   destination: unknown, effect: WhatsAppPilotEffect): Promise<boolean> {

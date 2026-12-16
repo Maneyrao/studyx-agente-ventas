@@ -34,7 +34,7 @@ export function pilotConfigurationErrors(env: Env = process.env): string[] {
     VERCEL_PROJECT_ID: project, STUDYX_7602_GUARD: '7602', BUSINESS_WORKSPACE_SLUG: 'studyx',
     WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID: waba, WHATSAPP_CLOUD_PHONE_NUMBER_ID: phone,
     STUDYX_WHATSAPP_CAPTURE_ENABLED: 'true', STUDYX_WHATSAPP_DIRECT_ENABLED: 'true',
-    STUDYX_LEGACY_ROUTES_OWNER: 'false', STUDYX_WHATSAPP_PUBLIC_ENABLED: 'false',
+    STUDYX_LEGACY_ROUTES_OWNER: 'false',
     PAYMENT_LINK_ENVIRONMENT: 'test', AGENT_A_BRAIN_V1_ENABLED: 'true', AGENT_A_PLANNERLESS_V2: 'true',
     STUDYX_PUBLIC_ASSET_BASE_URL: 'https://studyx-emma-piloto-7602.vercel.app',
   };
@@ -42,8 +42,12 @@ export function pilotConfigurationErrors(env: Env = process.env): string[] {
   if (!studyxSupabase(env)) errors.push('DATABASE_URL');
   if (!/^[1-9]\d*$/.test(env.STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION ?? '')) errors.push('STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION');
   const { scope } = inspectWhatsAppPilotScope(env);
-  if (!scope || !('participantPhoneE164' in scope) || scope.wabaId !== waba || scope.phoneNumberId !== phone
-    || createHash('sha256').update(scope.participantPhoneE164).digest('hex') !== testerDigest
+  // Public access requires matching mode and flag. The private rollback
+  // profile remains restricted to the tester. Neither expands effects.
+  const publicFlag = env.STUDYX_WHATSAPP_PUBLIC_ENABLED;
+  if (publicFlag !== 'true' && publicFlag !== 'false') errors.push('STUDYX_WHATSAPP_PUBLIC_ENABLED');
+  if (!scope || scope.wabaId !== waba || scope.phoneNumberId !== phone
+    || ('participantPhoneE164' in scope && createHash('sha256').update(scope.participantPhoneE164).digest('hex') !== testerDigest)
     || scope.allowedEffects.length !== 3 || !scope.allowedEffects.every(x => ['turn','message','media'].includes(x)))
     errors.push('STUDYX_WHATSAPP_PILOT_SCOPE_JSON');
   const links = ['12M', '6M', 'CONTADO'].map(s => env['PAYMENT_LINK_SANDBOX_' + s] ?? '');

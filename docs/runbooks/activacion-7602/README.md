@@ -1,6 +1,10 @@
-# StudyX · Prueba privada del 7602 en el Supabase de Lucas
+# StudyX · Preparación del chat público del 7602 en el Supabase de Lucas
 
-16/12/2026 · Estado de preparación. El piloto sigue sin autorización de activación.
+16/12/2026 · Configuración preparada en local. Mantener apagada hasta resolver la identidad por línea.
+
+El 4497 sigue siendo el primer teléfono de prueba. El acceso público requiere `STUDYX_WHATSAPP_PUBLIC_ENABLED=true` junto con `mode: "public"` en `STUDYX_WHATSAPP_PILOT_SCOPE_JSON`, sin `participantPhoneE164`. Se conservan los identificadores del workspace, la cuenta y el número 7602. El alcance inicial sigue siendo `["turn","message","media"]`. Sólo se responde al propio remitente de un evento verificado. El perfil privado anterior se mantiene para volver atrás.
+
+**Bloqueo para la apertura.** La base tiene un teléfono único por contacto y una conversación abierta por contacto y canal. La prueba local en `tests/integration/pilot-7602-public.test.ts` reproduce las dos direcciones de la colisión. Un usuario previo del 4375 queda retenido en el piloto sin detener los demás. Si alguien llega primero al 7602 y después al 4375, la función de ingreso del segundo número puede devolver una identidad nula. Un diagnóstico favorable sobre el 4497 no alcanza para abrir al público. Antes de activar hay que demostrar que cada número puede recibir al mismo remitente en ambos órdenes, sin cruzar memoria, autorizaciones, envíos ni trabajos. No levantar el bloqueo sólo para pasar la prueba.
 
 Se usa el mismo Supabase de StudyX y el workspace `studyx`. Queda reemplazado el procedimiento anterior `piloto-7602/01-lucas-sql.sql`. Ese archivo podría asociar al piloto una ficha existente del 4375. No ejecutarlo. No borrar conversaciones, mover contactos, cambiar rutas de Sigma, deshabilitar índices ni dar permisos de administrador al piloto.
 
@@ -25,16 +29,11 @@ La consulta se ejecuta en READ ONLY, termina con ROLLBACK y devuelve indicadores
 
 ## 2. Cambios para revisar por separado
 
-El ZIP contiene dos ramas Git acotadas. Ambas parten de bd04b321228b529bff4fd546b6c07875d552b4fa. No incluye la rama experimental de Vercel. Si los cambios ya están integrados, no duplicarlos. Desde un clon que contenga ese commit, usando el directorio del ZIP en PAQUETE, se pueden importar para revisión sin cambiar main.
+Lucas ya tiene los cuatro archivos en GitHub, en `claude/stabilization-7602` (ac93957506b636f5b947ad04eee9f8fc7d8b321f). Revisar únicamente las migraciones frente a main y llevar las que falten a ramas separadas. No integrar la configuración de despliegue del piloto en Sigma. El ZIP anterior es opcional y sus instrucciones de activación privada quedan reemplazadas. Los hashes siguientes identifican las ramas acotadas del paquete anterior.
 
 ```sh
-(cd "$PAQUETE" && shasum -a 256 -c SHA256SUMS)
-git bundle verify "$PAQUETE/02-whatsapp.bundle"
-git bundle verify "$PAQUETE/03-permisos-pagos.bundle"
-git fetch "$PAQUETE/02-whatsapp.bundle" refs/heads/codex/7602-migraciones-v2:refs/remotes/paquete7602/whatsapp
-git fetch "$PAQUETE/03-permisos-pagos.bundle" refs/heads/codex/reconciliation-permissions:refs/remotes/paquete7602/permisos
-git diff --stat bd04b321 paquete7602/whatsapp
-git diff --stat bd04b321 paquete7602/permisos
+git fetch origin main claude/stabilization-7602
+git diff --stat origin/main ac93957506b636f5b947ad04eee9f8fc7d8b321f -- supabase/migrations/
 ```
 
 - `02-whatsapp.bundle` · bf1aec2add59aaded9d75ac791a2cfc798d4bdff. Reclamación de lotes y diagnóstico de intentos, con permisos acotados. Si faltan, tras revisión e integración en main, Lucas aplica y registra las tres migraciones en orden, juntas en una transacción. Primero 20261217010001, luego 20261217010002 y por último 20261217010003. No exponer las funciones entre pasos.
@@ -56,8 +55,8 @@ Un diagnóstico favorable es una foto del momento. No garantiza exclusividad fut
 
 ## 4. Lo gestiona Thiago
 
-Con el resultado favorable, comprobar el proyecto de Vercel studyx-emma-piloto-7602 y el usuario thiago_dev con conexión TLS al Supabase de Lucas. Preparar configuración y versión juntas sin entregar la conexión al código anterior. Usar el workspace verificado, la WABA y la línea del 7602, el participante 4497, STUDYX_7602_GUARD=7602, STUDYX_LEGACY_ROUTES_OWNER=false y acceso público apagado. Comprobar los tres enlaces de prueba y el modelo de imágenes. Sin secretos de cobro real, voz, altas, Sheets o postventa en la primera etapa.
+Con el resultado favorable, comprobar el proyecto de Vercel studyx-emma-piloto-7602 y el usuario thiago_dev con conexión TLS al Supabase de Lucas. Preparar configuración y versión juntas sin entregar la conexión al código anterior. Usar el workspace verificado, la WABA y la línea del 7602, STUDYX_7602_GUARD=7602 y STUDYX_LEGACY_ROUTES_OWNER=false. Preparar el perfil público arriba descrito para después de la validación de ambas líneas. Comprobar los tres enlaces de prueba y el modelo de imágenes. Sin secretos de cobro real, voz, altas, Sheets o postventa en la primera etapa.
 
 Para una sesión manual, con CRON_SECRET del piloto en el entorno y el SHA completo de la versión verificada, ejecutar desde la rama del piloto `node scripts/piloto-7602/vigilar.mjs "$SHA" 30`. Ejecuta una comprobación por minuto durante 30 minutos. El proceso valida la versión antes de cada recuperación y se detiene si cambia. La programación diaria de Vercel no cubre las interrupciones entre turnos. Para servicio permanente hay que activar una ejecución por minuto independiente del equipo local.
 
-Validar la ruta, los permisos, el último pulso, el webhook y una única respuesta al 4497. Verificar que la suscripción anterior de Meta no conteste también. La prueba de texto y materiales no incluye llamadas, pagos, altas ni postventa. Si hay problemas, frenar la sesión, pausar el despliegue del piloto y conservar los registros. No restaurar código antiguo con la nueva conexión.
+Validar la ruta, los permisos, el último pulso, el webhook y una única respuesta al 4497 y a otro participante autorizado para la prueba, cada uno en su chat. Verificar que la suscripción anterior de Meta no conteste también. La prueba de texto y materiales no incluye llamadas, pagos, altas ni postventa. Si hay problemas, frenar la sesión, pausar el despliegue del piloto y conservar los registros. No restaurar código antiguo con la nueva conexión.

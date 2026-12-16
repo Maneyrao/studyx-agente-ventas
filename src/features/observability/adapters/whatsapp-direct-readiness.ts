@@ -96,7 +96,9 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
   if(scope){
    if (pilotDeployment(env)) {
     const { pilotOwnershipReady } = await import('@/features/messaging/adapters/pilot-7602-ownership');
-    add('pilot_contact_exclusive', await bounded(pilotOwnershipReady(db,env)), 'PILOT_CONTACT_NOT_EXCLUSIVE');
+    const publicLine = 'mode' in scope;
+    add(publicLine ? 'pilot_public_line' : 'pilot_contact_exclusive', await bounded(pilotOwnershipReady(db,env)),
+      publicLine ? 'PILOT_PUBLIC_LINE_NOT_READY' : 'PILOT_CONTACT_NOT_EXCLUSIVE');
    }
    const [route]=await bounded(db<{owner:string;revision:number|string}[]>`SELECT owner,revision FROM studyx_private.whatsapp_routes
      WHERE workspace_id=${scope.workspaceId}::uuid AND waba_id=${scope.wabaId} AND phone_number_id=${scope.phoneNumberId}`);
