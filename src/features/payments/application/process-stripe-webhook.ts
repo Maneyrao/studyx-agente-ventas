@@ -1,3 +1,4 @@
+import { selectStripePaymentsForLine } from './stripe-line-owner';
 import type postgres from 'postgres';
 import type Stripe from 'stripe';
 import { logger } from '@/lib/observability/structured-log';
@@ -145,15 +146,7 @@ async function applyStripeEvent(event: Stripe.Event, deps: Pick<StripeWebhookDep
     return { status: 200, body: { outcome: 'metadata_missing' } };
   }
 
-  const payments = await deps.db<Array<{
-    id: string; status: string; amount: string; currency: string;
-    checkout_mode: 'payment' | 'subscription';
-    provider_session_id: string | null;
-    environment: 'test' | 'live';
-  }>>`
-    SELECT id, status, amount::text AS amount, currency, checkout_mode, provider_session_id, environment
-    FROM payments WHERE id = ${paymentId}::uuid
-  `;
+  const payments = await selectStripePaymentsForLine(deps.db, { paymentId });
   const payment = payments[0];
   if (!payment) {
     logger.warn({ event: 'payments.webhook.payment_not_found', event_id: event.id });

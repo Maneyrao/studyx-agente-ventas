@@ -1,3 +1,4 @@
+import { selectStripePaymentsForLine } from './stripe-line-owner';
 import Stripe from 'stripe';
 import type postgres from 'postgres';
 import { logger } from '@/lib/observability/structured-log';
@@ -48,10 +49,6 @@ export function loadSandboxReconcilerStripe(
   return null;
 }
 
-type Candidate = {
-  id: string; contact_id: string; registration_email: string | null; created_at: Date;
-};
-
 /**
  * Recovers sandbox payments whose `checkout.session.completed` webhook never arrived. The
  * payment link id is not stored, so instead of listing each link's sessions this lists the
@@ -60,14 +57,9 @@ type Candidate = {
  */
 export async function reconcileSandboxPayments(deps: SandboxReconcilerDeps): Promise<SandboxReconcileResult> {
   const result: SandboxReconcileResult = { candidates: 0, matched: 0, recovered: 0, email_mismatch: 0, errors: 0 };
-  const candidates = await deps.db<Candidate[]>`
-    SELECT id, contact_id, registration_email, created_at FROM payments
-    WHERE status = 'reserved' AND environment = 'test' AND provider = 'stripe'
-      AND pilot_quarantined_at IS NULL
-      AND created_at < now() - make_interval(mins => ${MIN_AGE_MINUTES})
-      AND created_at > now() - make_interval(days => ${MAX_AGE_DAYS})
-    ORDER BY created_at DESC LIMIT ${CANDIDATE_CAP}
-  `;
+  const candidates = await selectStripePaymentsForLine(deps.db, {
+    minAgeMinutes: MIN_AGE_MINUTES, maxAgeDays: MAX_AGE_DAYS, limit: CANDIDATE_CAP,
+  });
   result.candidates = candidates.length;
   if (candidates.length === 0) return result;
 
