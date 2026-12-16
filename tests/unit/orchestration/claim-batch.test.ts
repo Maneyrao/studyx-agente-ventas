@@ -257,7 +257,7 @@ function buildDeps(options: {
     loadClaimedBatchContext: vi.fn().mockResolvedValue(
       selectedFacts === null
         ? null
-        : { facts: selectedFacts, batch_messages: messages, call_facts: selectedCallFacts, prior_lead_replies: 2 }
+        : { facts: selectedFacts, batch_messages: messages, call_facts: selectedCallFacts, prior_lead_replies: 2, prior_agent_replies: 1 }
     ),
     expireStaleClaims: vi.fn(),
   } as unknown as OrchestrationStore;
@@ -494,6 +494,7 @@ describe('claimBatch', () => {
     expect(result.turn_id).toBe('turn-1');
     expect(result.context.batch_messages.map((m) => m.conversation_seq)).toEqual([1, 2]);
     expect(result.context.prior_lead_replies).toBe(2);
+    expect(result.context.prior_agent_replies).toBe(1);
     expect(result.context.summary.version).toBe(4);
     expect(result.context.recent_turns).toHaveLength(1);
   });
@@ -2652,6 +2653,33 @@ describe('claimBatch sales_context', () => {
     expect(result.sales_context.mode).toBe('advising');
     expect(result.sales_context.open_call_offer).toBeNull();
     expect(result.sales_context.allowed_actions).toEqual(['offer_call']);
+  });
+
+  // Owner rule 2026-12-16: one proactive invitation per conversation.
+  it('stops granting offer_call once the one proactive invitation is in the ledger, but keeps a direct request', async () => {
+    const persisted = {
+      workspace_id: 'workspace-1', conversation_id: 'conversation-1', contact_id: 'contact-1',
+      selected_offering_code: null, selected_payment_plan: null,
+      stage: 'exploring' as const, call_preference: 'unknown' as const,
+      call_offer_status: 'offered' as const, call_offer_count: 1 as const,
+      awaiting_reply: 'none' as const, payment_reported_at: null,
+      human_review_requested_at: null, consecutive_technical_fallbacks: 0,
+      source_turn_id: 'turn-0', version: 2,
+      created_at: '2026-08-11T11:00:00.000Z', updated_at: '2026-08-11T11:59:00.000Z',
+    };
+    const claim = (content: string) => claimBatch(input, {
+      ...buildDeps({ messagesResult: [{ id: 'm1', conversation_seq: 1, content,
+        created_at: '2026-08-11T12:00:00.000Z', message_type: 'text' }] }),
+      agentABrainEnabled: true,
+      conversationState: { load: vi.fn().mockResolvedValue(persisted) },
+      now: () => '2026-08-11T12:00:00.000Z',
+    });
+    const advising = await claim('Contame más del curso');
+    if (advising.outcome !== 'claimed') throw new Error('expected a claim');
+    expect(advising.sales_context.allowed_actions).not.toContain('offer_call');
+    const direct = await claim('llamame por favor');
+    if (direct.outcome !== 'claimed') throw new Error('expected a claim');
+    expect(direct.sales_context.allowed_actions).toEqual(['request_call_now']);
   });
 
   it('grants request_call_now for a direct call request regardless of any offer', async () => {

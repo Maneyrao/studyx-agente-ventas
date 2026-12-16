@@ -445,7 +445,7 @@ export async function prepareAgentTurnV2(input: {
     call_policy: {
       // A refusal closes the invitation in that turn, not the whole sales
       // conversation. The per-turn authority below still blocks an immediate
-      // repeat; the durable counter keeps the lifetime ceiling at two.
+      // repeat; the durable counter keeps the lifetime ceiling at one proactive invitation.
       may_offer_call: noActiveCall && !supportHoldActive,
       unpaid_link_for_call: paymentVerification?.unpaid_link_for_call === true
         && paymentVerification.status === 'reserved' && paymentVerification.paid_at === null

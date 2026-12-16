@@ -1,10 +1,12 @@
-import type { AgentAContextV1 } from '../../schemas/agent-a-brain';
+import { PROACTIVE_CALL_OFFER_LIMIT_V1 } from '../../../../src/shared/conversation/call-offer-format';
+import type { AgentAContextV1, AgentATurnProposalV1 } from '../../schemas/agent-a-brain';
 import {
   supportsCallDeclineV1,
   supportsCallRequestV1,
   supportsChatPreferenceV1,
 } from './channel-preference-evidence';
 import { isPriceObjectionTextV1 } from './sales-objection-turn-policy';
+import { isCheckoutStateV1, isCheckoutV1 } from '../../../../src/shared/conversation/deterministic-sales-rules';
 
 export type CallOfferTurnReasonV1 =
   | 'FIRST_NAME_OR_NEED_MISSING'
@@ -13,13 +15,7 @@ export type CallOfferTurnReasonV1 =
   | 'FIRST_USEFUL_MOMENT'
   | 'FIRST_REPEATED_PRICE_OBJECTION'
   | 'FIRST_EXCEPTION_REQUEST'
-  | 'SECOND_PRICE_OBJECTION'
-  | 'SECOND_MULTIPLE_QUESTIONS'
-  | 'SECOND_INDECISION'
-  | 'SECOND_DETAILS_REQUEST'
-  | 'SECOND_PREPAYMENT_FRICTION'
-  | 'SECOND_BEFORE_FINAL_DATA'
-  | 'SECOND_NOT_YET_DUE'
+  | 'SECOND_REPLY_OFFER_REQUIRED'
   | 'SOFT_CHAT_PREFERENCE_THIS_TURN'
   | 'CALL_ACCEPTED'
   | 'CALL_REJECTED'
@@ -157,22 +153,6 @@ function hasCanonicalOrientation(input: {
   });
 }
 
-function asksForMissingIntake(
-  context: AgentAContextV1,
-  responseMessages: readonly string[],
-): boolean {
-  const missing = context.capabilities.intake_missing ?? [];
-  if (missing.length === 0 || responseMessages.length === 0) return false;
-  const text = normalized(responseMessages.join(' '));
-  const terms: Record<(typeof missing)[number], RegExp> = {
-    nombre: /\bnombre\b/u,
-    apellido: /\bapellido\b/u,
-    correo: /\b(?:correo|email|mail)\b/u,
-    telefono: /\b(?:telefono|celular)\b/u,
-  };
-  return missing.some((field) => terms[field].test(text));
-}
-
 /**
  * Per-turn call-offer decision shared by generation, validation and audit.
  * It never writes customer copy and never infers consent from model output.
@@ -224,7 +204,7 @@ export function evaluateCallOfferTurnPolicyV1(input: {
       || context.commercial_state.payment_reported) {
     return { offer_required: false, offer_allowed: false, reason: 'HANDOFF_OR_CLOSED', customer_signal: customerSignal };
   }
-  if (context.commercial_state.call_offer_count >= 2) {
+  if (context.commercial_state.call_offer_count >= PROACTIVE_CALL_OFFER_LIMIT_V1) {
     return { offer_required: false, offer_allowed: false, reason: 'CALL_OFFER_LIMIT_REACHED', customer_signal: customerSignal };
   }
   if (!context.capabilities.may_offer_call) {
@@ -238,58 +218,71 @@ export function evaluateCallOfferTurnPolicyV1(input: {
     return { offer_required: false, offer_allowed: false, reason: 'SOFT_CHAT_PREFERENCE_THIS_TURN', customer_signal: customerSignal };
   }
 
-  if (context.commercial_state.call_offer_count === 0) {
-    const introductionAlreadyDelivered = context.continuity?.assistant_has_spoken === true
-      || context.turn.recent_turns.some((turn) => turn.direction === 'outbound');
-    if (!introductionAlreadyDelivered) {
-      return { offer_required: false, offer_allowed: false, reason: 'FIRST_NAME_OR_NEED_MISSING', customer_signal: customerSignal };
-    }
-    if (exceptionRequest(text)) {
-      return { offer_required: false, offer_allowed: true, reason: 'FIRST_EXCEPTION_REQUEST', customer_signal: customerSignal };
-    }
-    if (isPriceObjectionTextV1(text) && priorPriceObjection(context)) {
-      return { offer_required: false, offer_allowed: true, reason: 'FIRST_REPEATED_PRICE_OBJECTION', customer_signal: customerSignal };
-    }
-    if (context.commercial_state.selected_offering_code !== null
-      || context.catalog.selected_offering !== null) {
-      return { offer_required: false, offer_allowed: true, reason: 'FIRST_OFFER_DUE', customer_signal: customerSignal };
-    }
-    const strongUsefulMoment = isPriceObjectionTextV1(text)
-      || severalQuestions(context, text)
-      || indecision(text)
-      || prepaymentFriction(text);
-    if (strongUsefulMoment && hasCanonicalOrientation(input)) {
-      return { offer_required: false, offer_allowed: true, reason: 'FIRST_OFFER_DUE', customer_signal: customerSignal };
-    }
-    const usefulMoment = strongUsefulMoment || detailsRequest(text);
-    if (
-      usefulMoment
-    ) {
-      return { offer_required: false, offer_allowed: true, reason: 'FIRST_USEFUL_MOMENT', customer_signal: customerSignal };
-    }
-    return { offer_required: false, offer_allowed: false, reason: 'FIRST_NOT_YET_USEFUL', customer_signal: customerSignal };
+  // Owner rule 2026-12-16: the second real reply closes with the optional call
+  // invitation. The backend counts the replies (`agent_reply_number`); the
+  // exceptions above (accepted/requested call, decline, hold, opt-out, active
+  // call, checkout, safety) have already returned without a requirement.
+  const state = context.commercial_state;
+  const callAlreadyDeclinedOrActive = state.call_preference === 'chat' || state.call_preference === 'declined'
+    || state.call_offer_status === 'declined' || state.active_call != null;
+  const checkoutOpen = isCheckoutStateV1({
+    stage: state.stage, awaiting_reply: state.awaiting_reply,
+    payment_link_request_pending: state.payment_link_request?.status === 'pending',
+  });
+  if (context.continuity?.agent_reply_number === 2 && !callAlreadyDeclinedOrActive && !checkoutOpen) {
+    return { offer_required: true, offer_allowed: true, reason: 'SECOND_REPLY_OFFER_REQUIRED', customer_signal: customerSignal };
   }
-  if (isPriceObjectionTextV1(text)) {
-    return { offer_required: false, offer_allowed: true, reason: 'SECOND_PRICE_OBJECTION', customer_signal: customerSignal };
+
+  const introductionAlreadyDelivered = context.continuity?.assistant_has_spoken === true
+    || context.turn.recent_turns.some((turn) => turn.direction === 'outbound');
+  if (!introductionAlreadyDelivered) {
+    return { offer_required: false, offer_allowed: false, reason: 'FIRST_NAME_OR_NEED_MISSING', customer_signal: customerSignal };
   }
-  if (severalQuestions(context, text)) {
-    return { offer_required: false, offer_allowed: true, reason: 'SECOND_MULTIPLE_QUESTIONS', customer_signal: customerSignal };
+  if (exceptionRequest(text)) {
+    return { offer_required: false, offer_allowed: true, reason: 'FIRST_EXCEPTION_REQUEST', customer_signal: customerSignal };
   }
-  if (indecision(text)) {
-    return { offer_required: false, offer_allowed: true, reason: 'SECOND_INDECISION', customer_signal: customerSignal };
+  if (isPriceObjectionTextV1(text) && priorPriceObjection(context)) {
+    return { offer_required: false, offer_allowed: true, reason: 'FIRST_REPEATED_PRICE_OBJECTION', customer_signal: customerSignal };
   }
-  if (detailsRequest(text)) {
-    return { offer_required: false, offer_allowed: true, reason: 'SECOND_DETAILS_REQUEST', customer_signal: customerSignal };
+  if (context.commercial_state.selected_offering_code !== null
+    || context.catalog.selected_offering !== null) {
+    return { offer_required: false, offer_allowed: true, reason: 'FIRST_OFFER_DUE', customer_signal: customerSignal };
   }
-  if (prepaymentFriction(text)) {
-    return { offer_required: false, offer_allowed: true, reason: 'SECOND_PREPAYMENT_FRICTION', customer_signal: customerSignal };
+  const strongUsefulMoment = isPriceObjectionTextV1(text)
+    || severalQuestions(context, text)
+    || indecision(text)
+    || prepaymentFriction(text);
+  if (strongUsefulMoment && hasCanonicalOrientation(input)) {
+    return { offer_required: false, offer_allowed: true, reason: 'FIRST_OFFER_DUE', customer_signal: customerSignal };
   }
+  const usefulMoment = strongUsefulMoment || detailsRequest(text);
   if (
-    context.commercial_state.selected_payment_plan !== null
-    && (context.capabilities.intake_missing?.length ?? 0) > 0
-    || asksForMissingIntake(context, input.response_messages ?? [])
+    usefulMoment
   ) {
-    return { offer_required: false, offer_allowed: true, reason: 'SECOND_BEFORE_FINAL_DATA', customer_signal: customerSignal };
+    return { offer_required: false, offer_allowed: true, reason: 'FIRST_USEFUL_MOMENT', customer_signal: customerSignal };
   }
-  return { offer_required: false, offer_allowed: false, reason: 'SECOND_NOT_YET_DUE', customer_signal: customerSignal };
+  return { offer_required: false, offer_allowed: false, reason: 'FIRST_NOT_YET_USEFUL', customer_signal: customerSignal };
+}
+
+/**
+ * Whether THIS proposal still owes the mandatory second-reply invitation. The
+ * backend demanded it (`capabilities.call_offer_required`), but a reply that is
+ * itself the customer's call request, a channel choice, a call veto or an actual
+ * checkout step is not a place for it: the backend would refuse the invitation
+ * there (`mayDeliverCallOffer`), so requiring it would only trap the turn.
+ */
+export function callOfferRequiredForProposalV1(
+  context: AgentAContextV1,
+  proposal: AgentATurnProposalV1,
+): boolean {
+  if (context.capabilities.call_offer_required !== true) return false;
+  const moves = new Set([proposal.move.move, ...proposal.move.secondary_moves]);
+  if (proposal.move.vetoes.includes('call')) return false;
+  if (['request_call', 'continue_by_chat', 'decline_call'].some((move) => moves.has(move as never))) return false;
+  const state = context.commercial_state;
+  return !isCheckoutV1({
+    stage: state.stage,
+    awaiting_reply: state.awaiting_reply,
+    payment_link_request_pending: state.payment_link_request?.status === 'pending',
+  }, proposal);
 }

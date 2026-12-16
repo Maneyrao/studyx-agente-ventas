@@ -266,6 +266,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
       recent_turns: JsonRecentTurn[];
       silence_offer_reserved: boolean;
       prior_lead_replies: number;
+      prior_agent_replies: number;
       logical_recent_turns: JsonRecentTurn[];
       open_offer: { decision_id: string; offered_at: Date | string } | null;
       open_retry_prompt: { call_id: string; offered_at: Date | string } | null;
@@ -294,6 +295,25 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
                 AND (d.provider_message_id IS NOT NULL OR d.state IN ('submitted', 'delivered'))))
           LIMIT 3
         ) prior_replies) AS prior_lead_replies,
+        -- Real agent replies of THIS conversation (owner rule 2026-12-16: the
+        -- second one carries the call invitation). Technical fallbacks, policy
+        -- continuity, opt-out/complaint acknowledgements and anything without
+        -- a delivered visible reply do not count.
+        (SELECT count(*)::int FROM (
+          SELECT DISTINCT reply.in_reply_to
+          FROM messages reply
+          JOIN agent_decisions real_reply ON real_reply.turn_id = reply.in_reply_to
+          WHERE reply.conversation_id = b.conversation_id AND reply.contact_id = b.contact_id
+            AND reply.direction = 'outbound'
+            AND reply.in_reply_to <> b.representative_turn_id
+            AND real_reply.decision_kind IN ('reply', 'clarify')
+            AND real_reply.response_type IN ('social_reply', 'commercial_reply', 'clarification', 'call_offer')
+            AND real_reply.model_name NOT LIKE 'policy:%'
+            AND (NOT EXISTS (SELECT 1 FROM outbound_deliveries d WHERE d.message_id = reply.id)
+              OR EXISTS (SELECT 1 FROM outbound_deliveries d WHERE d.message_id = reply.id
+                AND (d.provider_message_id IS NOT NULL OR d.state IN ('submitted', 'delivered'))))
+          LIMIT 3
+        ) real_replies) AS prior_agent_replies,
         EXISTS (SELECT 1 FROM conversation_sales_context_states_v1 sc
           WHERE sc.conversation_id=b.conversation_id AND sc.contact_id=b.contact_id
             AND sc.silence_offer_reservation IS NOT NULL) AS silence_offer_reserved,
@@ -626,6 +646,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
         last_decline_at: jsonIso(row.last_decline_at),
       },
       prior_lead_replies: row.prior_lead_replies,
+      prior_agent_replies: row.prior_agent_replies,
       silence_offer_reserved: row.silence_offer_reserved,
       logical_recent_turns: (row.logical_recent_turns ?? []).map((turn) => ({
         direction: turn.direction,

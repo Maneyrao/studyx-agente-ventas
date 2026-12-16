@@ -8,6 +8,7 @@ import {
   classifyBatchSalesSignal,
 } from '../../../../src/features/orchestration/domain/sales-signal';
 import { supportsChatPreferenceV1 } from './channel-preference-evidence';
+import { evaluateCallOfferTurnPolicyV1 } from './call-offer-turn-policy';
 import { mayOfferCallV1 } from '../../../../src/shared/conversation/bonus-ladder';
 import { isBonusCheckoutStateV1, isCheckoutStateV1 } from '../../../../src/shared/conversation/deterministic-sales-rules';
 import { STUDYX_GENERAL_FACTS_V1 } from '../../../../src/shared/catalog/studyx-general-facts';
@@ -718,6 +719,9 @@ export function buildAgentAContextV1(
       && claimed.payment_verification.plan_code === selectedPlan
       && effectiveAwaitingReply === 'none' && state.payment_link_request?.status !== 'pending',
   });
+  // Owner rule 2026-12-16: durable count of real agent replies in this conversation.
+  const agentReplyNumber = claimed.context.prior_agent_replies === undefined
+    ? null : Math.min(claimed.context.prior_agent_replies + 1, 4);
   // An idle session or a new course must never restart the lead's opening.
   const prior = claimed.context.prior_lead_replies;
   const openingReply = (prior === 1 || prior === 2) && previousAgentReplies.length === prior
@@ -772,7 +776,7 @@ export function buildAgentAContextV1(
     ],
     retention_used: bonusCapability?.sales_flow?.retention_used ?? bonusCapability?.ladder?.retention_used ?? null,
   };
-  return AgentAContextV1Schema.parse({
+  const parsedContext = AgentAContextV1Schema.parse({
     schema_version: 1,
     turn: {
       batch_messages: currentLogicalMessages.map((message) => ({
@@ -790,6 +794,7 @@ export function buildAgentAContextV1(
     continuity: {
       assistant_has_spoken: previousAgentReplies.length > 0,
       ...(openingReply ? { opening_reply: openingReply } : {}),
+      ...(agentReplyNumber === null ? {} : { agent_reply_number: agentReplyNumber }),
       first_name_status: firstNameStatus,
       last_agent_reply: lastAgentReply,
       ...(claimed.continuity && claimed.continuity.prior_already_said.length > 0
@@ -981,4 +986,9 @@ export function buildAgentAContextV1(
       },
     },
   });
+  // The requirement is derived from the finished context by the same policy
+  // that validates the reply, so generation and validation cannot disagree.
+  return evaluateCallOfferTurnPolicyV1({ context: parsedContext }).offer_required
+    ? { ...parsedContext, capabilities: { ...parsedContext.capabilities, call_offer_required: true as const } }
+    : parsedContext;
 }

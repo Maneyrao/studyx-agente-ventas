@@ -1,3 +1,5 @@
+import { PROACTIVE_CALL_OFFER_LIMIT_V1 } from './call-offer-format';
+
 /** Shared call authorization projection. Does not interpret customer text. */
 export function mayOfferCallV1(input: {
   may_respond: boolean; blocked: boolean; active_call: unknown | null;
@@ -9,7 +11,7 @@ export function mayOfferCallV1(input: {
     && input.call_offer_status !== 'accepted'
     && !['handoff', 'closed'].includes(input.stage)
     && (input.stage !== 'payment_link_sent' || input.unpaid_link_for_call === true)
-    && !input.payment_reported && input.call_offer_count < 2;
+    && !input.payment_reported && input.call_offer_count < PROACTIVE_CALL_OFFER_LIMIT_V1;
 }
 
 /**

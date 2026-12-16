@@ -5,7 +5,8 @@ import { isTurnEvidencePersistenceError } from '../observability/turn-evidence'
 import type { TurnRejectionV1 } from '../../schemas/turn-rejection'
 import { claimsProgramSendNowV1 } from '../../../../src/shared/conversation/program-send-claim'
 import { claimsImmediatePaymentLinkDeliveryV1 } from '../../../../src/shared/conversation/payment-link-claim'
-import { messagesWithoutExactCallOfferV1 } from '../../../../src/shared/conversation/call-offer-format'
+import { SECOND_REPLY_CALL_OFFER_FALLBACK_V1, messagesWithoutExactCallOfferV1 } from '../../../../src/shared/conversation/call-offer-format'
+import { callOfferRequiredForProposalV1 } from './call-offer-turn-policy'
 import { AgentATurnProposalV1Schema, type AgentAContextV1, type AgentATurnProposalV1 } from '../../schemas/agent-a-brain'
 import { pruneCallPromiseWhileCollectingIntakeV1, removeEffectClaimBubblesV1, salvageFactClaimsV1, salvageProgramSendClaimsV1 } from './agent-a-claim-repair'
 import { pruneLinkActionWhileMissingRequirementsV1 } from './payment-link-requirements'
@@ -102,6 +103,16 @@ function validatePlannerless(input: {
       rejections: [duplicate],
       authorized_alternatives: { fact_ids: [...input.authorized_fact_ids], actions: ['none'], missing_information: [] },
     } : { ...rejection, rejections: [...rejection.rejections, duplicate] }
+  }
+  // Owner rule 2026-12-16: the second reply answers first and then closes with
+  // the optional call invitation. Only the presence of the invitation is checked.
+  if (callOfferRequiredForProposalV1(input.context, input.proposal) && !carriesCallInvitation(input.proposal)) {
+    const required = { code: 'CALL_OFFER_REQUIRED' as const, subject: 'call_offer' }
+    rejection = rejection === null ? {
+      schema_version: 1, rejection_id: input.rejection_id, attempt: 1,
+      rejections: [required],
+      authorized_alternatives: { fact_ids: [...input.authorized_fact_ids], actions: ['none'], missing_information: [] },
+    } : { ...rejection, rejections: [...rejection.rejections, required] }
   }
   const moves = new Set([
     input.proposal.move.move,
@@ -223,6 +234,18 @@ function validatePlannerless(input: {
       fact_ids: [...input.authorized_fact_ids],
     },
   }
+}
+
+function carriesCallInvitation(proposal: AgentATurnProposalV1): boolean {
+  const offer = proposal.response.call_offer
+  return (typeof offer === 'string' && solicitsACallV1(offer, true))
+    || proposal.response.messages.some(message => solicitsACallV1(message))
+}
+
+/** Same proposal with the approved fixed invitation as the closing `call_offer`; the model's answer is untouched. */
+function withFixedCallInvitation<T extends AgentAProposalEnvelopeV1>(source: T): T {
+  return { ...source, proposal: { ...source.proposal,
+    response: { ...source.proposal.response, call_offer: SECOND_REPLY_CALL_OFFER_FALLBACK_V1 } } } as T
 }
 
 function claimsImmediatePaymentLinkDelivery(proposal: AgentATurnProposalV1): boolean {
@@ -360,7 +383,8 @@ function requiresModelCorrection(
     return proposal.proposed_action.type === 'none'
   }
   return ['UNSUPPORTED_OPERATIONAL_CLAIM', 'COURSE_ROLE_UNDECLARED',
-    'REPEATED_AGENT_REPLY', 'CALL_OFFER_MESSAGE_BOUNDARY_INVALID', 'PROGRAM_SEND_REQUIRED'].includes(reason.code)
+    'REPEATED_AGENT_REPLY', 'CALL_OFFER_MESSAGE_BOUNDARY_INVALID', 'PROGRAM_SEND_REQUIRED',
+    'CALL_OFFER_REQUIRED'].includes(reason.code)
 }
 
 function isNonBlockingGuidanceReason(
@@ -591,8 +615,12 @@ export async function resolveAgentAPlannerlessProposalV2<
   let terminalRejection = rejection
   const rejectedCodes = () => diagnosticRejectionCodesV1([
     ...(originalRejection?.rejections ?? []), ...terminalRejection.rejections])
+  // The mandatory second-reply invitation survives every degraded path.
+  const ensureInvitation = (candidate: T): T => (
+    callOfferRequiredForProposalV1(input.context, candidate.proposal) && !carriesCallInvitation(candidate.proposal)
+      ? withFixedCallInvitation(candidate) : candidate)
   const degraded = (repair_attempted: boolean) => ({
-    effective: initial,
+    effective: ensureInvitation(initial),
     evidence: {
       rejection_codes: rejectedCodes(),
       repair_attempted, repaired: false,
@@ -608,7 +636,8 @@ export async function resolveAgentAPlannerlessProposalV2<
   const salvageable = (value: TurnRejectionV1) => value.rejections.length > 0
     && value.rejections.every((reason) => reason.code === 'FACT_VALUE_MISMATCH'
       || (reason.code === 'ACTION_NOT_AUTHORIZED' || reason.code === 'MISSING_INTAKE' || reason.code === 'PLAN_NOT_SELECTED'
-        || reason.code === 'UNSUPPORTED_OPERATIONAL_CLAIM' || reason.code === 'PROGRAM_SEND_REQUIRED'))
+        || reason.code === 'UNSUPPORTED_OPERATIONAL_CLAIM' || reason.code === 'PROGRAM_SEND_REQUIRED'
+        || reason.code === 'CALL_OFFER_REQUIRED'))
   const salvage = (candidates: readonly T[]): PlannerlessResolutionV2<T> | null => {
     for (const source of candidates) {
       const variants: AgentATurnProposalV1[] = []
@@ -619,7 +648,7 @@ export async function resolveAgentAPlannerlessProposalV2<
         initialActionRejection === null ? value : { ...value, proposed_action: { type: 'none' as const } })
       for (const variant of [effectFixed, programFixed, factFixed]) if (variant !== null) variants.push(dropAction(variant))
       for (const proposal of variants) {
-        const cleaned = { ...source, proposal }
+        const cleaned = ensureInvitation({ ...source, proposal })
         const checked = preparePlannerlessProposal({
           initial: cleaned, context: input.context, authorized_fact_ids: factIds,
           rejection_id: rejection.rejection_id, semantic_rejections: input.semantic_rejections ?? 'blocking',
@@ -638,9 +667,33 @@ export async function resolveAgentAPlannerlessProposalV2<
     return null
   }
   let lastRepaired: T | null = null
+  // The model was asked once (or could not be): keep ITS answer and close with the
+  // approved fixed invitation instead of any contingency copy.
+  const fixedInvitation = (repair_attempted: boolean): PlannerlessResolutionV2<T> | null => {
+    const sources: Array<[T, TurnRejectionV1]> = []
+    if (lastRepaired !== null) sources.push([lastRepaired, terminalRejection])
+    sources.push([initial, rejection])
+    for (const [source, own] of sources) {
+      if (!own.rejections.some((reason) => reason.code === 'CALL_OFFER_REQUIRED')) continue
+      const checked = preparePlannerlessProposal({
+        initial: withFixedCallInvitation(source), context: input.context, authorized_fact_ids: factIds,
+        rejection_id: rejection.rejection_id, semantic_rejections: input.semantic_rejections ?? 'blocking',
+      })
+      if (checked.rejection !== null && !onlyProgramSendGuidanceV1(checked.rejection)) continue
+      return { effective: checked.effective,
+        evidence: { rejection_codes: rejectedCodes(), repair_attempted, repaired: false,
+          proposal_generation_calls: repair_attempted ? 2 : 1 },
+        rejection: terminalRejection,
+        action_rejection: actionRejectionV1(checked.effective.proposal, checked.originalRejection, input.context)
+          ?? initialActionRejection }
+    }
+    return null
+  }
   const mayRepair = input.repair_enabled
     && initial.proposal.repair_of === null
   if (!mayRepair) {
+    const invited = fixedInvitation(false)
+    if (invited) return invited
     if (mayDegradeToBackendBoundary(initial.proposal, rejection, input.context)) return degraded(false)
     const salvaged = salvageable(rejection) ? salvage([initial]) : null
     if (salvaged) return salvaged
@@ -717,6 +770,8 @@ export async function resolveAgentAPlannerlessProposalV2<
       }
     }
   }
+  const invitedAfterRepair = fixedInvitation(true)
+  if (invitedAfterRepair) return invitedAfterRepair
   const actionRejectedCandidate = pruneRejectedActionV1({
     initial,
     rejection,

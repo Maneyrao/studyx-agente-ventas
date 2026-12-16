@@ -1,4 +1,5 @@
 import { bindCustomerCallInterpretationV1, type CustomerCallInterpretationV1 } from './customer-call-interpretation'
+import { PROACTIVE_CALL_OFFER_LIMIT_V1 } from '../../../../src/shared/conversation/call-offer-format'
 import type { AgentAContextV1 } from '../../schemas/agent-a-brain'
 import { TurnRejectionCodeSchema, type TurnRejectionV1 } from '../../schemas/turn-rejection'
 import { generateDeepSeekAgentATurnProposalV1 } from './agent-a-brain'
@@ -71,7 +72,7 @@ export function continuationCallOfferAuthorizedV1(context: AgentAContextV1): boo
     && state.stage !== 'payment_link_sent'
     && state.stage !== 'closed'
 
-  if (!context.capabilities.may_offer_call || state.call_offer_count >= 2) return false
+  if (!context.capabilities.may_offer_call || state.call_offer_count >= PROACTIVE_CALL_OFFER_LIMIT_V1) return false
   if (state.stage === 'handoff' || state.stage === 'closed'
       || (state.stage === 'payment_link_sent' && !state.payment_verification?.unpaid_link_for_call)
       || state.payment_reported) return false

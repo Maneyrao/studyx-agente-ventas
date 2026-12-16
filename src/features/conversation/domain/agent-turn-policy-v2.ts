@@ -3,7 +3,7 @@ import { validateBonusMotiveV1 } from '@/shared/conversation/bonus-motive';
 import { draftDeclinesPurchaseV1, isBonusCheckoutV1, isCheckoutV1 } from '@/shared/conversation/deterministic-sales-rules';
 import { copyNamesCourseV1, inspectCourseBonusClaimsV1 } from '@/shared/conversation/course-bonus-claim';
 import { validateCourseMentionsV1 } from '@/shared/conversation/course-mentions';
-import { messagesWithoutExactCallOfferV1 } from '@/shared/conversation/call-offer-format';
+import { PROACTIVE_CALL_OFFER_LIMIT_V1, messagesWithoutExactCallOfferV1 } from '@/shared/conversation/call-offer-format';
 import { fichaFactIdV1 } from '@/shared/catalog/gabi-fichas';
 import { STUDYX_GENERAL_FACT_IDS_V1 } from '@/shared/catalog/studyx-general-facts';
 import { courseBonusLadderRejectionSubjectsV1 } from '@/shared/conversation/bonus-ladder-rejection';
@@ -442,7 +442,7 @@ export function authorizeAgentTurnV2(input: {
   const mayDeliverCallOffer = input.call_policy.may_offer_call
     && !isCheckoutV1({ stage: effectiveStage, may_reopen_negotiation: afterLink, awaiting_reply: effectiveAwaitingReply,
       payment_link_request_pending: !startsFreshSalesCycle && state.payment_link_request?.status === 'pending' }, proposal)
-    && effectiveCallOfferCount < 2
+    && effectiveCallOfferCount < PROACTIVE_CALL_OFFER_LIMIT_V1
     && !['call', 'chat', 'declined'].includes(effectiveCallPreference)
     && effectiveCallOfferStatus !== 'accepted'
     && effectiveStage !== 'handoff'
@@ -459,7 +459,7 @@ export function authorizeAgentTurnV2(input: {
   );
   if (input.support_hold_active === true && ((authoredCallOffer !== null && solicitsACall(authoredCallOffer, true))
     || authoredMessages.some(message => solicitsACall(message)))) reasons.push('CALL_OFFER_NOT_AUTHORIZED');
-  if (proactiveCallOffer && (effectiveCallOfferCount >= 2 || input.support_hold_active === true || (effectiveStage === 'payment_link_sent' && !mayDeliverCallOffer))) {
+  if (proactiveCallOffer && (effectiveCallOfferCount >= PROACTIVE_CALL_OFFER_LIMIT_V1 || input.support_hold_active === true || (effectiveStage === 'payment_link_sent' && !mayDeliverCallOffer))) {
     reasons.push('CALL_OFFER_NOT_AUTHORIZED');
   }
   const inspectedMessages = authoredMessages.map((message) => (

@@ -144,7 +144,7 @@ function textOnlyContext(context: AgentAContextV1): AgentAContextV1 {
     },
     ...(context.obligations ? { obligations: { ...context.obligations,
       owes: context.obligations.owes.filter(item => item !== 'payment_link') } } : {}),
-    capabilities: { ...context.capabilities, may_offer_call: false, may_request_call_now: false,
+    capabilities: { ...context.capabilities, may_offer_call: false, call_offer_required: undefined, may_request_call_now: false,
       may_send_payment_link: false, authorized_payment_plan: null, action_requirements: [],
       call_execution: { next_step: 'none', request_call_now_authorized: false },
       course_programs: { available_offering_codes: [], sent_offering_codes: context.capabilities.course_programs?.sent_offering_codes ?? [] },
