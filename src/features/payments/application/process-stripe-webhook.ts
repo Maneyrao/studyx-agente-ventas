@@ -1,3 +1,5 @@
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { ownsPrivate7602Operation } from '@/features/messaging/adapters/pilot-7602-ownership';
 import { selectStripePaymentsForLine } from './stripe-line-owner';
 import type postgres from 'postgres';
 import type Stripe from 'stripe';
@@ -146,6 +148,11 @@ async function applyStripeEvent(event: Stripe.Event, deps: Pick<StripeWebhookDep
     return { status: 200, body: { outcome: 'metadata_missing' } };
   }
 
+  if (pilotDeployment() && (eventEnvironment !== 'test' || deps.expectedEnvironment !== 'test'
+    || (session.client_reference_id && session.client_reference_id !== paymentId)
+    || !await ownsPrivate7602Operation(deps.db, paymentId, 'payment'))) {
+    return { status: 200, body: { outcome: 'other_line' } };
+  }
   const payments = await selectStripePaymentsForLine(deps.db, { paymentId });
   const payment = payments[0];
   if (!payment) {

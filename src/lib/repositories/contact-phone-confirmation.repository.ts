@@ -1,3 +1,4 @@
+import { isolated7602, tester7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import type { DbClient } from '@/lib/db/types';
 import { extractDeclaredPhones, isCallablePhoneE164V1 } from '@/lib/heuristics/contact-identity';
 import { isAgentOwnedContactProfileV1, isContactProfileSourceStaleV1, type StoredContactProfileV1 } from './contact-profile.repository';
@@ -67,7 +68,8 @@ export async function confirmDeliveredContactPhone(input: {
       AND previous.created_at < current.created_at
     JOIN outbound_deliveries delivery ON delivery.message_id = previous.id
       AND delivery.contact_id = current.contact_id AND delivery.conversation_id = current.conversation_id
-      AND delivery.destination = contact.phone
+      AND delivery.destination = CASE WHEN contact.phone=${isolated7602.internalKey}
+       AND contact.id=${isolated7602.contactId}::uuid THEN ${tester7602()}::text ELSE contact.phone END
       AND delivery.state IN ('submitted', 'delivered')
       AND NULLIF(btrim(delivery.provider_message_id), '') IS NOT NULL
       AND COALESCE(delivery.submitted_at, delivery.delivered_at) <= current.created_at

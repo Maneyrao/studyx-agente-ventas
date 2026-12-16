@@ -1,3 +1,4 @@
+import { contactChannelPhone7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import type { AgentTurnDecisionV3 } from '../../../../agent-core/src/ports/model-provider';
 import type { AgentTurnIntegrityTraceV3 } from '../../../../agent-core/src/loop';
 import {
@@ -450,6 +451,7 @@ async function loadTurnContext(db: DbClient, turnId: string): Promise<TurnContex
   if (!rows[0]) throw new Error('AGENT_TURN_V3_CONTEXT_NOT_FOUND');
   return {
     ...rows[0],
+    destination: contactChannelPhone7602(rows[0].contact_id,rows[0].destination),
     version: Number(rows[0].version),
     source_order: Number(rows[0].source_order),
   };

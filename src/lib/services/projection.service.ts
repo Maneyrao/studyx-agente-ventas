@@ -1,3 +1,6 @@
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { pilotOwnershipReady } from '@/features/messaging/adapters/pilot-7602-ownership';
+import { contactChannelPhone7602, isolated7602, tester7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import type { PostTurnMaintenanceScope } from './post-turn-maintenance-scope';
 import { isPilotProjectionEffectAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import type postgres from 'postgres';
@@ -582,7 +585,7 @@ export async function upsertCommittedLeadStateProjection(
       spreadsheetId: sheets.spreadsheetId,
       tabName: sheets.tabName,
       metaTurnId: row.meta_turn_id ?? undefined,
-      telefono: row.declared_phone ?? row.phone,
+      telefono: row.declared_phone ?? contactChannelPhone7602(row.contact_id,row.phone),
       fechaIngreso: row.fecha_ingreso,
       horaInicio: row.hora_inicio,
       campana: labels.campana,
@@ -708,7 +711,7 @@ export async function upsertVerifiedPaymentProjection(
           contactId: payment.contact_id,
           spreadsheetId: sheets.spreadsheetId,
           tabName: sheets.tabName,
-          telefono: payment.declared_phone ?? payment.phone,
+          telefono: payment.declared_phone ?? contactChannelPhone7602(payment.contact_id,payment.phone),
           fechaIngreso: payment.fecha_ingreso,
           horaInicio: payment.hora_inicio,
           campana: labels.campana,
@@ -732,7 +735,7 @@ export async function upsertVerifiedPaymentProjection(
         hora_inicio: existing.payload.hora_inicio ?? payment.hora_inicio,
         nombre: existing.payload.nombre ?? identity?.nombre ?? '',
         apellido: existing.payload.apellido ?? identity?.apellido ?? '',
-        telefono: existing.payload.telefono ?? payment.declared_phone ?? payment.phone,
+        telefono: existing.payload.telefono ?? payment.declared_phone ?? contactChannelPhone7602(payment.contact_id,payment.phone),
         mail: existing.payload.mail ?? existing.payload.email ?? payment.email ?? '',
         campana: existing.payload.campana ?? labels.campana ?? '',
         anuncio: existing.payload.anuncio ?? labels.anuncio ?? '',
@@ -908,10 +911,22 @@ export async function flushSheetProjections(
   const leaseSeconds = Math.min(Math.max(input.lease_seconds ?? DEFAULT_LEASE_SECONDS, 20), 300);
   const deadline = new WorkerDeadline(input.deadline_ms ?? DEFAULT_DEADLINE_MS);
 
+  // This also covers a flush triggered after a voice tool or payment, where no
+  // turn scope is supplied. Never run the global layout upgrade on the pilot.
+  const privatePilot = pilotDeployment();
+  if (privatePilot && (!tester7602() || !await pilotOwnershipReady(sql)
+    || (input.scope && (input.scope.contact_id !== isolated7602.contactId || input.scope.workspace_id !== isolated7602.workspaceId)))) {
+    return {claimed:0,completed:0,failed:0,skipped:1};
+  }
+  const claimScope = privatePilot ? {
+    workspace_id: isolated7602.workspaceId, contact_id: isolated7602.contactId,
+    created_after: process.env.CENTRAL_CARGA_ENROLL_PAID_AFTER,
+  } : input.scope;
+
   // Upgrade legacy rows lazily through the existing durable worker. No Sheet
   // append, new row or database migration is needed, so deployments remain
   // reversible and existing leads retain their exact row identity.
-  if(!input.scope){
+  if(!claimScope){
     await requeueLegacyLeadRows(sql, limit);
     await quarantinePilotEffectQueue(sql,'projection');
   }
@@ -932,9 +947,9 @@ export async function flushSheetProjections(
 
     let rows: ClaimedRow[];
     try {
-      rows = await runDeadlineQuery(deadline, 'claim-sheet-projection', () => input.scope ? sql<ClaimedRow[]>`
+      rows = await runDeadlineQuery(deadline, 'claim-sheet-projection', () => claimScope ? sql<ClaimedRow[]>`
         SELECT id,workspace_id,projection_key,spreadsheet_id,tab_name,row_number,payload,attempt_count,max_attempts
-        FROM claim_sheet_projection_rows(${input.worker_id},1,${leaseSeconds},${jsonbParam(sql,input.scope)})` : sql<ClaimedRow[]>`
+        FROM claim_sheet_projection_rows(${input.worker_id},1,${leaseSeconds},${jsonbParam(sql,claimScope)})` : sql<ClaimedRow[]>`
         SELECT id, workspace_id, projection_key, spreadsheet_id, tab_name, row_number, payload, attempt_count, max_attempts
         FROM claim_sheet_projection_rows(${input.worker_id}, 1, ${leaseSeconds}, ${line.phoneNumberId}::text, ${line.ownsLegacyRoutes}::boolean)
       `);

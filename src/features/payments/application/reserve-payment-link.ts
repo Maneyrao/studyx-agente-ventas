@@ -1,3 +1,5 @@
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { isolated7602, tester7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
 import { loadContactProfileV1 } from '@/lib/repositories/contact-profile.repository';
 import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
@@ -134,6 +136,11 @@ export async function reservePaymentLink(
   if (provider === 'zelle' && input.plan_code !== 'one_time') throw new PaymentLinkReservationError('PLAN_INVALID');
   const environment = provider === 'zelle' ? zelleEnvironment() : stripePaymentLinkEnvironment(input.payment_link_url ?? '');
 
+  if (pilotDeployment() && (!tester7602() || input.contact_id !== isolated7602.contactId
+    || input.workspace_id !== isolated7602.workspaceId || !input.conversation_id
+    || environment !== 'test' || provider !== 'stripe' || Date.now() >= Date.parse(isolated7602.until)
+    || !['12M','6M','CONTADO'].some(key => process.env['PAYMENT_LINK_SANDBOX_'+key] === input.payment_link_url)))
+    throw new PaymentLinkReservationError('PAYMENT_LINK_INVALID');
   if (!environment) throw new PaymentLinkReservationError('PAYMENT_LINK_INVALID');
   const assertPilotAllowed = async (): Promise<void> => {
     if(!await isPilotFinancialReservationAllowed(db,{workspaceId:input.workspace_id,contactId:input.contact_id,conversationId:input.conversation_id??null,offeringId:input.offering_id})) {

@@ -1,3 +1,4 @@
+import { private7602, isolated7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import {inspectWhatsAppPilotScope,loadWhatsAppPilotScope} from '@/features/messaging/domain/whatsapp-pilot-policy';
 import {loadWhatsAppStabilizationScope} from '@/features/messaging/domain/whatsapp-stabilization-policy';
 import {agentARequiredEnvironment,isValidPaymentLinkSelector} from '@/lib/config';
@@ -26,8 +27,8 @@ export function inspectWhatsAppDirectEnvironment(env:Readonly<Record<string,stri
  check('public_materials',false,present(['STUDYX_PUBLIC_ASSET_BASE_URL']),'PUBLIC_MATERIAL_ORIGIN_MISSING');
  check('calls',false,env.VOICE_PROVIDER==='xendra'?present(['XENDRA_CALL_URL','XENDRA_ORCHESTRATOR_SECRET','RETELL_TOOLS_SECRET']):env.VOICE_PROVIDER==='retell'&&present(['RETELL_API_KEY','RETELL_AGENT_ID','RETELL_FROM_NUMBER','RETELL_TOOLS_SECRET']),'VOICE_PROVIDER_NOT_READY');
  check('appointments',false,env.STUDYX_CALL_APPOINTMENTS_ENABLED==='true','APPOINTMENTS_DISABLED');
- check('stripe',false,isValidPaymentLinkSelector(env.PAYMENT_LINK_ENVIRONMENT)&&present(['STRIPE_WEBHOOK_SECRET',...agentARequiredEnvironment(name=>env[name]).filter(name=>name.startsWith('PAYMENT_LINK_'))]),'STRIPE_CONFIGURATION_MISSING');
- let central=false;try{central=loadCentralCargaConfig(env).enabled;}catch{/* capability reason remains value-free */}
+ check('stripe',false,isValidPaymentLinkSelector(env.PAYMENT_LINK_ENVIRONMENT)&&present([private7602(env)?'STRIPE_SANDBOX_WEBHOOK_SECRET':'STRIPE_WEBHOOK_SECRET',...agentARequiredEnvironment(name=>env[name]).filter(name=>name.startsWith('PAYMENT_LINK_'))]),'STRIPE_CONFIGURATION_MISSING');
+ let central=false;try{central=loadCentralCargaConfig(env).enabled && (!private7602(env) || Date.now()<Date.parse(isolated7602.until));}catch{/* capability reason remains value-free */}
  check('central',false,central,'CENTRAL_CONFIGURATION_NOT_READY',env.CENTRAL_CARGA_ENABLED==='true');
  check('post_sale',false,env.POST_SALE_ENABLED==='true'&&central&&present(['POST_SALE_CAMPUS_URL','CENTRAL_CARGA_INITIAL_PASSWORD','POST_SALE_ADMIN_EMAIL']),'POST_SALE_CONFIGURATION_NOT_READY',env.POST_SALE_ENABLED==='true');
  check('sheets',false,present(['GOOGLE_SHEETS_CLIENT_EMAIL','GOOGLE_SHEETS_PRIVATE_KEY','GOOGLE_SHEETS_SPREADSHEET_ID','GOOGLE_SHEETS_TAB_NAME']),'SHEETS_CONFIGURATION_MISSING');

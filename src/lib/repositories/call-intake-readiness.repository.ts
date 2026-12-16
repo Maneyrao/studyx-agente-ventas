@@ -1,3 +1,4 @@
+import { contactChannelPhone7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import {
   evaluateCallIntakeReadinessV1,
   evaluatePaymentContactRequirementsV1,
@@ -98,7 +99,8 @@ export async function loadCallIntakeReadinessV1(
     const [contact] = await db<Array<{ phone: string | null }>>`
       SELECT phone FROM contacts WHERE id = ${contactId}::uuid AND deleted_at IS NULL LIMIT 1
     `;
-    intake = { ...intake, telefono: isCallablePhoneE164V1(contact?.phone) ? contact!.phone : null };
+    const verified = contact?.phone ? contactChannelPhone7602(contactId, contact.phone) : null;
+    intake = { ...intake, telefono: isCallablePhoneE164V1(verified) ? verified : null };
   }
   return evaluateCallIntakeReadinessV1({
     intake,

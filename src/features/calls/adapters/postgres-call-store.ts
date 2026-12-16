@@ -1,3 +1,6 @@
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { ownsPrivate7602Operation } from '@/features/messaging/adapters/pilot-7602-ownership';
+import { contactChannelPhone7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { isDirectCallDestinationAllowed, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { createHash } from 'node:crypto';
 import type postgres from 'postgres';
@@ -117,6 +120,8 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
 
   async claimDispatch(callId: string, workerId: string): Promise<DispatchClaim> {
     return this.db.begin(async (tx) => {
+      if (pilotDeployment() && !await ownsPrivate7602Operation(tx, callId, 'call'))
+        return { outcome:'busy' as const, providerCallId:null };
       await quarantinePilotEffectQueue(tx,'followup');
       const rows = await tx<Array<CallRow>>`
         SELECT cs.pilot_quarantined_at, cs.id, cs.contact_id, cs.conversation_id, cs.source_turn_id,
@@ -354,6 +359,8 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
         throw rejected('CALL_PROVIDER_ID_CONFLICT');
       }
 
+      if (pilotDeployment() && !await ownsPrivate7602Operation(tx, row.id, 'call'))
+        throw new RetellCallCorrelationError('CALL_CORRELATION_NOT_FOUND');
       await bindLegacyWorkspace(tx, row);
 
       if (row.provider_call_id === null) {
@@ -484,6 +491,8 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
         throw new RetellCallCorrelationError('CALL_PROVIDER_ID_CONFLICT');
       }
 
+      if (pilotDeployment() && !await ownsPrivate7602Operation(tx, row.id, 'call'))
+        throw new RetellCallCorrelationError('CALL_CORRELATION_NOT_FOUND');
       await bindLegacyWorkspace(tx, row);
       const authorized = row.workspace_id === null ? [] : await tx<Array<{ allowed: boolean }>>`
         SELECT TRUE AS allowed
@@ -773,7 +782,7 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
       nombre: identity.nombre,
       apellido: identity.apellido,
       email: canonicalEmail,
-      telefono: canonical ? canonical.telefono ?? row.phone : row.declared_phone ?? row.phone,
+      telefono: (canonical ? canonical.telefono : row.declared_phone) ?? contactChannelPhone7602(row.contact_id, row.phone),
       cursoInteres: course,
       plan: row.selected_payment_plan ?? undefined,
       ultimaSenal: 'retell_post_call_analysis_email_captured',

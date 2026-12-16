@@ -1,3 +1,4 @@
+import { contactChannelPhone7602, tester7602, isolated7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { randomUUID } from 'node:crypto';
 import { isDirectCallDestinationAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
 import { after } from 'next/server';
@@ -63,7 +64,7 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
         integrationId: `${scope.wabaId}:${scope.phoneNumberId}`, provider: 'whatsapp_cloud', expected: ownership })) return false;
       const [request] = await tx<{ requested_at: Date; phone: string; status: string }[]>`SELECT cs.requested_at,c.phone,cs.status
         FROM call_sessions cs JOIN contacts c ON c.id=cs.contact_id WHERE cs.id=${row.id}::uuid`;
-      if (!request || request.status !== 'requested' || (deps.requireStabilizationScope && !stabilizationOperationAllowed({ scope, participantPhoneE164: request.phone,
+      if (!request || request.status !== 'requested' || (deps.requireStabilizationScope && !stabilizationOperationAllowed({ scope, participantPhoneE164: contactChannelPhone7602(row.contact_id,request.phone),
         block: 'calls', operationCreatedAt: request.requested_at }))) return false;
       const cancelUnsent = async (code: string) => {
         await tx`UPDATE call_sessions SET status='cancelled',error_code=${code},completed_at=now()
@@ -155,7 +156,7 @@ export async function dispatchAcknowledgedDirectCall(callId: string, traceId: st
       FROM call_sessions cs JOIN contacts c ON c.id=cs.contact_id WHERE cs.id=${callId}::uuid
       FOR UPDATE OF cs,c`;
     if (!call?.lease_current) return { allowed: false as const, cancel: false, errorCode: 'CALL_DISPATCH_LEASE_LOST' };
-    if (!call || call.destination !== dispatchable.phoneE164 || (deps.requireStabilizationScope && !stabilizationOperationAllowed({ scope, participantPhoneE164: call.phone, block: 'calls', operationCreatedAt: call.requested_at }))
+    if (!call || call.destination !== dispatchable.phoneE164 || (deps.requireStabilizationScope && !stabilizationOperationAllowed({ scope, participantPhoneE164: contactChannelPhone7602(call.contact_id,call.phone), block: 'calls', operationCreatedAt: call.requested_at }))
       || !immediateCallRequestIsCurrent(call.requested_at)
       || !await isDirectCallDestinationAllowed(tx, { workspaceId: scope.workspaceId, contactId: call.contact_id, conversationId: call.conversation_id },call.destination,callId)) {
       return { allowed: false as const, cancel: true, errorCode: 'CALL_AUTHORIZATION_EXPIRED' };
@@ -252,13 +253,15 @@ export async function expireScopedUnattemptedDirectCalls(ownership: Ownership,
     if (!await ownsWhatsAppTurnRoute(tx, { workspaceId:s.workspaceId,phoneNumberId:s.phoneNumberId,
       integrationId:`${s.wabaId}:${s.phoneNumberId}`,provider:'whatsapp_cloud',expected:ownership })) return 0;
     const candidates = await tx<{ id:string;phone:string;requested_at:Date }[]>`
-      SELECT cs.id,contact.phone,cs.requested_at FROM call_sessions cs
+      SELECT cs.id,'+'||si.sender_id AS phone,cs.requested_at FROM call_sessions cs
       JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id AND (cs.decision_id IS NULL OR cs.decision_id=ad.id)
       JOIN contacts contact ON contact.id=cs.contact_id AND contact.deleted_at IS NULL
       JOIN conversations c ON c.id=cs.conversation_id AND c.contact_id=cs.contact_id
       JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
         AND si.contact_id=c.contact_id AND si.workspace_id=${s.workspaceId}::uuid
-        AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId} AND '+'||si.sender_id=contact.phone
+        AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId} AND ('+'||si.sender_id=contact.phone OR
+          ('+'||si.sender_id=${tester7602()}::text AND si.contact_id=${isolated7602.contactId}::uuid
+            AND si.canonical_thread_id=${isolated7602.threadId}::uuid AND contact.phone=${isolated7602.internalKey}))
       WHERE cs.pilot_quarantined_at IS NULL AND cs.status='requested' AND cs.provider_call_id IS NULL AND cs.dispatch_lease_owner IS NULL AND cs.dispatch_lease_until IS NULL
         AND cs.requested_at<clock_timestamp()-make_interval(secs=>${IMMEDIATE_CALL_REQUEST_LIFETIME_MS/1000})
         AND (ad.id=${identity.decisionId ?? null}::uuid OR EXISTS(
@@ -292,13 +295,15 @@ export async function resumeAcknowledgedDirectCalls(ownership: Ownership, deps: 
   const db = deps.db ?? sql;
   const s = ownership.scope;
   await expireScopedUnattemptedDirectCalls(ownership, deps, { db });
-  const pending = await db<Array<{ call_id: string; trace_id: string; requested_at: Date; phone: string }>>`SELECT cs.id AS call_id,ad.trace_id,cs.requested_at,contact.phone
+  const pending = await db<Array<{ call_id: string; trace_id: string; requested_at: Date; phone: string }>>`SELECT cs.id AS call_id,ad.trace_id,cs.requested_at,'+'||si.sender_id AS phone
     FROM call_sessions cs JOIN agent_decisions ad ON ad.turn_id=cs.source_turn_id
     JOIN contacts contact ON contact.id=cs.contact_id AND contact.deleted_at IS NULL
     JOIN messages origin ON origin.id=ad.turn_id JOIN conversations c ON c.id=origin.conversation_id
     JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id
       AND si.contact_id=c.contact_id AND si.workspace_id=${s.workspaceId}::uuid
-      AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId} AND '+'||si.sender_id=contact.phone
+      AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId} AND ('+'||si.sender_id=contact.phone OR
+          ('+'||si.sender_id=${tester7602()}::text AND si.contact_id=${isolated7602.contactId}::uuid
+            AND si.canonical_thread_id=${isolated7602.threadId}::uuid AND contact.phone=${isolated7602.internalKey}))
     WHERE cs.pilot_quarantined_at IS NULL AND cs.contact_id=c.contact_id AND cs.conversation_id=c.id AND (ad.id=${deps.decisionId ?? null}::uuid OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox e
       JOIN studyx_private.whatsapp_direct_attempts a ON a.provider_message_id=e.message_id
         AND a.workspace_id=e.workspace_id AND a.waba_id=e.business_account_id AND a.phone_number_id=e.phone_number_id

@@ -1,3 +1,4 @@
+import { isolated7602, tester7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { z } from 'zod';
 import { jsonbParam } from '@/lib/db/json';
 import { sql } from '@/lib/db/orchestrator';
@@ -42,7 +43,8 @@ export async function loadContactProfileContextV1(input: {
     WHERE m.contact_id = ${input.contactId}::uuid AND m.conversation_id = ${input.conversationId}::uuid
       AND m.direction = 'outbound' AND jsonb_typeof(m.metadata->'contact_profile_requests_v1') = 'array'
       AND d.provider = ${bound.provider} AND d.integration_id = ${bound.integration_id}
-      AND d.destination = c.phone AND d.state IN ('submitted', 'delivered')
+      AND d.destination = CASE WHEN c.phone=${isolated7602.internalKey}
+       AND c.id=${isolated7602.contactId}::uuid THEN ${tester7602()}::text ELSE c.phone END AND d.state IN ('submitted', 'delivered')
       AND NULLIF(btrim(d.provider_message_id), '') IS NOT NULL
       AND COALESCE(d.submitted_at, d.delivered_at) <= ${bound.occurred_at}::timestamptz
     ORDER BY COALESCE(d.submitted_at, d.delivered_at) DESC, m.created_at DESC LIMIT 12

@@ -1,3 +1,4 @@
+import { contactChannelPhone7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { isPilotCaptureAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
 import type { WhatsAppInboxJob, WhatsAppInboxProcessors, WhatsAppInboxProcessResult } from '../ports/whatsapp-inbox-jobs';
 import type { ClaimedTurn } from '../../../../botpress-agent/src/schemas/contracts';
@@ -363,11 +364,11 @@ async function configuredPorts(): Promise<DirectJobPorts> {
         const [{ stabilizationOperationAllowed }, { dispatchAcknowledgedDirectCall }] = await Promise.all([
           import('../domain/whatsapp-stabilization-policy'), import('./whatsapp-direct-call-dispatch'),
         ]);
-        const [request] = await sql<Array<{requested_at:Date;phone:string}>>`SELECT cs.requested_at,c.phone FROM call_sessions cs
+        const [request] = await sql<Array<{requested_at:Date;phone:string;contact_id:string}>>`SELECT cs.requested_at,c.phone,cs.contact_id FROM call_sessions cs
           JOIN contacts c ON c.id=cs.contact_id JOIN agent_decisions d ON d.turn_id=cs.source_turn_id
           WHERE cs.id=${turn.callId}::uuid AND d.id=${turn.decisionId}::uuid`;
         if(request && new Date(request.requested_at).getTime()>=Date.now()-3*60_000
-          && !stabilizationOperationAllowed({scope:job.scope,participantPhoneE164:request.phone,block:'calls',operationCreatedAt:request.requested_at})) {
+          && !stabilizationOperationAllowed({scope:job.scope,participantPhoneE164:contactChannelPhone7602(request.contact_id,request.phone),block:'calls',operationCreatedAt:request.requested_at})) {
           const immediate=await dispatchAcknowledgedDirectCall(turn.callId,turn.traceId,{scope:job.scope,revision:job.expectedRevision});
           if(immediate.retryAfterMs)return {outcome:'waiting',retryAfterMs:immediate.retryAfterMs,decisionId:turn.decisionId};
         }

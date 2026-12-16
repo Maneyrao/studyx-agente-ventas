@@ -1,3 +1,6 @@
+import { ownsPrivate7602Operation } from '@/features/messaging/adapters/pilot-7602-ownership';
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { isolated7602, tester7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { isPilotPaymentEffectAllowed, isPilotScopeConfigInvalid, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { lockPaymentSaleV1, paymentSaleScopeV1 } from '@/features/payments/application/negotiation-payment-state';
 import { randomUUID } from 'node:crypto';
@@ -112,6 +115,9 @@ export async function runEnrollmentWorker(
   const bonusConfig = deps.bonusConfig ?? loadCentralCargaBonusConfig();
 
   const sql = deps.sql ?? orchestratorSql;
+  if (pilotDeployment() && (!input.scoped || !input.payment_id || !await ownsPrivate7602Operation(sql,input.payment_id,'payment'))) {
+    throw new Error('PILOT_PAYMENT_SCOPE_REQUIRED');
+  }
   const workerId = input.worker_id ?? `central-carga-enrollment:${randomUUID()}`;
   const limit = Math.min(Math.max(input.limit ?? DEFAULT_LIMIT, 1), 50);
   const leaseSeconds = Math.min(Math.max(input.lease_seconds ?? DEFAULT_LEASE_SECONDS, 60), 900);
@@ -257,7 +263,15 @@ async function decide(
   now: () => number,
   initialSource?: SourceRow | null,
 ): Promise<Terminal> {
-  const source = initialSource === undefined ? await loadSource(sql, job.payment_id) : initialSource;
+  let source = initialSource === undefined ? await loadSource(sql, job.payment_id) : initialSource;
+  if (source && pilotDeployment()) {
+    const phone = tester7602();
+    if (!phone || source.contact_id !== isolated7602.contactId || source.contact_phone !== isolated7602.internalKey
+      || source.environment !== 'test' || source.provider !== 'stripe' || config.environment !== 'test'
+      || config.sandboxLiveUntil?.getTime() !== Date.parse(isolated7602.until))
+      return { kind: 'dead_letter', code: 'pilot_scope_invalid' };
+    source = { ...source, contact_phone: phone, contact_declared_phone: null };
+  }
   if (!source) return { kind: 'dead_letter', code: 'payment_not_found' };
   const allowed=async()=>{
     const [current]=await sql`SELECT id FROM fulfillment_jobs WHERE id=${job.id}::uuid AND pilot_quarantined_at IS NULL`;

@@ -1,3 +1,4 @@
+import { contactChannelPhone7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import type postgres from 'postgres';
 import type { RetellContactToolStore } from '../application/retell-tools';
 import { splitFullName } from '@/lib/heuristics/contact-identity';
@@ -166,7 +167,7 @@ export class PostgresRetellContactToolStore implements RetellContactToolStore {
         nombre: identity!.nombre,
         apellido: identity!.apellido,
         email: nextEmail!,
-        telefono: nextDeclaredPhone ?? row.phone,
+        telefono: nextDeclaredPhone ?? contactChannelPhone7602(row.contact_id, row.phone),
         cursoInteres: row.selected_offering_name!,
         plan: row.selected_payment_plan ?? undefined,
         ultimaSenal: 'retell_contact_identity_captured',

@@ -1,3 +1,4 @@
+import { isolated7602, tester7602 } from '../domain/pilot-7602-commerce';
 import { pilotDeployment } from '../domain/pilot-7602';
 import { pilotOwnershipReady } from './pilot-7602-ownership';
 import { isPilotCaptureAllowed, isPilotConversationAllowed } from './postgres-whatsapp-pilot-policy';
@@ -42,6 +43,14 @@ export async function resolveDirectWhatsAppTarget(db: DbClient, scope: WhatsAppS
   if (!identity) throw new WhatsAppDirectHold('DIRECT_IDENTITY_UNRESOLVED');
   const [contact] = await db<Contact[]>`SELECT * FROM public.contacts WHERE id=${identity.contactId}::uuid AND deleted_at IS NULL FOR UPDATE`;
   if (!contact) throw new WhatsAppDirectHold('DIRECT_CONTACT_UNAVAILABLE');
+  const participant = tester7602();
+  if (participant) {
+    if (identity.contactId !== isolated7602.contactId || identity.canonicalThreadId !== isolated7602.threadId
+      || contact.phone !== isolated7602.internalKey || participant !== '+' + identity.senderId)
+      throw new WhatsAppDirectHold('PILOT_SCOPE_DENIED');
+    // In-memory envelope only. Persistence always uses the pinned contact ID.
+    contact.phone = participant;
+  }
   if (pilotDeployment() && (contact.phone !== '+' + identity.senderId
     || !await pilotOwnershipReady(db, process.env, identity.senderId))) throw new WhatsAppDirectHold('PILOT_SCOPE_DENIED');
   let conversationId: string;

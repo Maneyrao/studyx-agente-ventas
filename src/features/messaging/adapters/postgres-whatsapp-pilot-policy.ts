@@ -1,10 +1,11 @@
+import { isolated7602, tester7602 } from '../domain/pilot-7602-commerce';
 import { callDestinationQuoteContainsPhoneV1, callDestinationWithinVerifiedCountryV1 } from '@/shared/conversation/call-destination';
 import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
 import type { WhatsAppScope } from '../ports/whatsapp-route';
 import { loadWhatsAppPilotScope, inspectWhatsAppPilotScope, isWhatsAppPilotAllowed, type WhatsAppPilotEffect } from '../domain/whatsapp-pilot-policy';
 import { pilotDeployment } from '../domain/pilot-7602';
-import { pilotOwnershipReady } from './pilot-7602-ownership';
+import { ownsPrivate7602Operation, pilotOwnershipReady } from './pilot-7602-ownership';
 import { loadDeploymentLine } from '../domain/deployment-line';
 /** Signed, persisted ingress proves the participant; caller-supplied IDs cannot grant permission. */
 export async function isPilotCaptureAllowed(db: DbClient, scope: WhatsAppScope, captureId: string, effect: WhatsAppPilotEffect = 'turn'): Promise<boolean> {
@@ -19,6 +20,15 @@ export async function isPilotCaptureAllowed(db: DbClient, scope: WhatsAppScope, 
 export async function isPilotConversationAllowed(db: DbClient, input: { workspaceId: string; contactId: string; conversationId: string },
   destination: unknown, effect: WhatsAppPilotEffect): Promise<boolean> {
   if (process.env.STUDYX_WHATSAPP_DIRECT_ENABLED !== 'true') return false;
+  if (pilotDeployment() && process.env.STUDYX_7602_E2E_ENABLED === 'true') {
+    const tester = tester7602();
+    if (!tester || input.contactId !== isolated7602.contactId || input.workspaceId !== isolated7602.workspaceId
+      || !isWhatsAppPilotAllowed(isolated7602, tester, destination, effect)
+      || !await pilotOwnershipReady(db)) return false;
+    const [match] = await db`SELECT id FROM conversations WHERE id=${input.conversationId}::uuid
+      AND contact_id=${isolated7602.contactId}::uuid AND channel_thread_id=${isolated7602.threadId}::uuid`;
+    return !!match;
+  }
   const rows = await db<{ workspace_id: string; waba_id: string; phone_number_id: string; sender_id: string }[]>`
  SELECT si.workspace_id,si.waba_id,si.phone_number_id,si.sender_id FROM conversations c
  JOIN studyx_private.whatsapp_scoped_identities si ON si.canonical_thread_id=c.channel_thread_id AND si.contact_id=c.contact_id
@@ -68,6 +78,8 @@ export async function inspectPilotConversation(db: DbClient, input: { workspaceI
 
 /** Non-Meta traffic retains its existing policy; ambiguous Meta identity never falls back. */
 export async function isPilotEffectAllowed(db: DbClient, input: { workspaceId: string; contactId: string; conversationId: string | null }, effect: WhatsAppPilotEffect): Promise<boolean> {
+  if (pilotDeployment() && process.env.STUDYX_7602_E2E_ENABLED === 'true'
+    && (!tester7602() || input.workspaceId !== isolated7602.workspaceId || input.contactId !== isolated7602.contactId)) return false;
   const rows = await db<{conversation_id:string;phone:string;provider:string|null;scope_workspace:string|null;owner:string|null;migrated:boolean;binding_workspace:string|null;binding_verified:boolean;independent:boolean;meta_origin:boolean}[]>`
  SELECT c.id AS conversation_id,co.phone,t.provider,si.workspace_id AS scope_workspace,r.owner,binding.workspace_id AS binding_workspace,
  (binding.workspace_id=w.id AND binding.provider=t.provider AND binding.integration_id=t.integration_id) AS binding_verified,
@@ -89,7 +101,7 @@ export async function isPilotEffectAllowed(db: DbClient, input: { workspaceId: s
   if(rows.length!==1)return false;
   const row=rows[0];
   if(row.binding_workspace && row.binding_workspace!==input.workspaceId || row.scope_workspace && row.scope_workspace!==input.workspaceId)return false;
-  if(row.owner==='meta')return (input.conversationId!==null || effect==='projection') && isPilotConversationAllowed(db,{...input,conversationId:row.conversation_id},row.phone,effect);
+  if(row.owner==='meta')return (input.conversationId!==null || effect==='projection') && isPilotConversationAllowed(db,{...input,conversationId:row.conversation_id},tester7602() ?? row.phone,effect);
   if(row.owner==='botpress' && row.scope_workspace===input.workspaceId)return true;
   if(row.scope_workspace || row.owner || row.migrated || row.meta_origin || row.provider==='whatsapp_cloud')return false;
   return !!row.binding_verified || row.independent;
@@ -109,6 +121,9 @@ export function isPilotScopeConfigInvalid(): boolean {
 
 /** Quarantine only proven Meta work before attempts; in-flight/uncertain ledgers stay intact. */
 export async function quarantinePilotEffectQueue(db: DbClient, effect: 'enrollment' | 'projection' | 'post_sale' | 'followup'): Promise<void> {
+  // The private pilot checks each individual operation. Never quarantine a
+  // queue of unrelated contacts as a side effect of serving this tester.
+  if (pilotDeployment()) return;
   // Paid-sale effects only: commercial follow-ups/calls keep failing closed (nobody is waiting on them having paid).
   if (effect !== 'followup' && isPilotScopeConfigInvalid()) return;
   const scope = loadWhatsAppPilotScope();
@@ -196,6 +211,8 @@ export async function isPilotOutboundQuarantined(db:DbClient,input:{workspaceId:
 /** Existing financial obligations with no chat origin retain their independent contract.
  * This capability cannot authorize creation from a turn or infer a transport from Stripe. */
 export async function isPilotPaymentEffectAllowed(db:DbClient,input:{paymentId:string;workspaceId:string;contactId:string},effect:'payment'|'enrollment'|'post_sale'):Promise<boolean>{
+ if (pilotDeployment() && (input.contactId !== isolated7602.contactId || input.workspaceId !== isolated7602.workspaceId
+    || !await ownsPrivate7602Operation(db, input.paymentId, 'payment'))) return false;
  const [p]=await db<{source_conversation_id:string|null;held:boolean;meta_origin:boolean;financial_source_verified:boolean}[]>`SELECT p.source_conversation_id,p.pilot_quarantined_at IS NOT NULL AS held,
  EXISTS(SELECT 1 FROM conversations source JOIN workspace_contacts wc ON wc.workspace_id=p.workspace_id AND wc.contact_id=source.contact_id AND wc.lifecycle_status='active'
    WHERE source.id=p.source_conversation_id AND source.contact_id=p.contact_id
@@ -230,6 +247,9 @@ export async function isPilotPaymentEffectAllowed(db:DbClient,input:{paymentId:s
 
 /** Revalidates one existing CRM row and its frozen target; never creates a Meta action. */
 export async function isPilotProjectionEffectAllowed(db:DbClient,input:{projectionRowId:string;workspaceId:string;contactId:string;spreadsheetId:string;tabName:string;rowNumber:number}):Promise<boolean>{
+ if (pilotDeployment() && (!tester7602() || input.contactId !== isolated7602.contactId
+    || input.spreadsheetId !== process.env.GOOGLE_SHEETS_SPREADSHEET_ID || input.tabName !== 'Piloto 7602'
+    || !await pilotOwnershipReady(db))) return false;
  const [row]=await db<{source_key:string|null;held:boolean;meta_origin:boolean}[]>`SELECT j.source_key,j.pilot_quarantined_at IS NOT NULL AS held,
  (EXISTS(SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.workspace_id=j.workspace_id AND si.contact_id=co.id)
  OR EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox i WHERE i.workspace_id=j.workspace_id AND i.kind='message' AND i.payload#>>'{message,from}'=ltrim(co.phone,'+'))
@@ -260,6 +280,7 @@ export async function isPilotProjectionEffectAllowed(db:DbClient,input:{projecti
 /** An explicitly invoked financial reservation API can exist independently of chat.
  * Turn callers always supply the real conversation and never use this boundary. */
 export async function isPilotFinancialReservationAllowed(db:DbClient,input:{workspaceId:string;contactId:string;conversationId:string|null;offeringId:string}):Promise<boolean>{
+ if (pilotDeployment() && (!tester7602() || !input.conversationId || input.contactId !== isolated7602.contactId)) return false;
  if(input.conversationId!==null)return isPilotEffectAllowed(db,input as {workspaceId:string;contactId:string;conversationId:string},'payment');
  const [row]=await db<{allowed:boolean}[]>`SELECT NOT (
  EXISTS(SELECT 1 FROM studyx_private.whatsapp_scoped_identities si WHERE si.workspace_id=w.id AND si.contact_id=co.id)

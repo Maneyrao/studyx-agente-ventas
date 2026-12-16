@@ -1,4 +1,8 @@
-# StudyX · Preparación del chat público del 7602 en el Supabase de Lucas
+# StudyX · Preparación del 7602 en el Supabase de Lucas
+
+**Prueba actual desde el 4497.** Usar [el procedimiento privado](03-prueba-privada.md) y su verificación específica. Las instrucciones siguientes son sólo para una posible apertura pública futura, que continúa bloqueada.
+
+## Chat público
 
 16/12/2026 · Configuración preparada en local. Mantener apagada hasta resolver la identidad por línea.
 

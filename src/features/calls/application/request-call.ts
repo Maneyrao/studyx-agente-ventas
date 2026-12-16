@@ -1,3 +1,5 @@
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { isolated7602, tester7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { redactModelSecrets } from '@/lib/security/redact-model-secrets';
 import type { ContactIntakeV1 } from '@/features/conversation/domain/conversation-planner';
@@ -280,6 +282,10 @@ export async function reserveCallForDecision(
   const intakeRejection = callIntakeRejectionReasonV1(callIntake);
   if (intakeRejection) throw new CallRequestRejectedError(intakeRejection);
   const callPhone = callIntake.intake.telefono;
+  if (pilotDeployment() && (input.contact_id !== isolated7602.contactId || !tester7602() || tester7602() !== callPhone
+    || (input.call_destination && input.call_destination.phone_e164 !== callPhone))) {
+    throw new CallRequestRejectedError('CALL_PHONE_INVALID');
+  }
   if (callPhone === null || !E164.test(callPhone)) {
     throw new CallRequestRejectedError('CALL_PHONE_INVALID');
   }

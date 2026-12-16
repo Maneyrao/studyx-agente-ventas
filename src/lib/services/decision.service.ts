@@ -1,3 +1,4 @@
+import { contactChannelPhone7602 } from '@/features/messaging/domain/pilot-7602-commerce';
 import { loadContactRegistrationIdentityV1 } from '@/lib/repositories/contact-intake.repository';
 import { loadOpenSupportHoldV1, contactIsVerifiedStudentV1, openSupportHoldV1, resolveSupportHoldV1 } from '@/lib/repositories/contact-support-hold.repository';
 import { reconcileCourseMaterialDelivery } from '@/features/programs/application/reconcile-course-material-delivery';
@@ -488,7 +489,7 @@ async function loadTurnPolicy(turnId: string, db: DbClient): Promise<TurnPolicyR
     FOR UPDATE OF m, c
   `;
   if (!rows[0]) throw new DecisionTurnNotFoundError();
-  return rows[0];
+  return { ...rows[0], phone: contactChannelPhone7602(rows[0].contact_id,rows[0].phone) };
 }
 
 function validatePolicy(decision: AnyDecision, turn: TurnPolicyRow): void {
@@ -3374,7 +3375,7 @@ async function loadPaymentLinkProjectionSignal(
     planCode: row.plan_code,
     offeringSku: row.offering_sku,
     contactId: row.contact_id,
-    phone: row.phone,
+    phone: contactChannelPhone7602(row.contact_id,row.phone),
     contactName: row.name,
     contactEmail: row.email,
     traceId: row.trace_id,

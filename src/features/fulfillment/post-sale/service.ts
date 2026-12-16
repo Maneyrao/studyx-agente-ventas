@@ -1,3 +1,5 @@
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { ownsPrivate7602Operation } from '@/features/messaging/adapters/pilot-7602-ownership';
 import { laneOn, SYSTEM_JOB_LEASE_LOST } from '@/features/messaging/domain/whatsapp-system-lane';
 import { isPilotPaymentEffectAllowed, isPilotScopeConfigInvalid, quarantinePilotEffectQueue } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { resolveOwnedWhatsAppRoute } from '@/features/messaging/adapters/whatsapp-owned-outbound';
@@ -268,10 +270,11 @@ export async function dispatchNotifications(paymentId?: string, deps: Deps = {})
   const fetchImpl = deps.fetchImpl ?? fetch;
   // C-01: broken pilot scope config -> notices stay pending (nothing is quarantined, claimed or sent).
   if (isPilotScopeConfigInvalid()) return { dispatched: 0 };
+  if (pilotDeployment() && (!paymentId || !await ownsPrivate7602Operation(db,paymentId,'payment'))) return { dispatched:0 };
   await quarantinePilotEffectQueue(db,'post_sale');
   await supersedePostSalePredecessors(db, { paymentId });
   // Regardless of the writer flag: rows queued before the flag went off must still be reclaimed.
-  await db`SELECT studyx_private.post_sale_lane_reclaim()`;
+  if (!pilotDeployment()) await db`SELECT studyx_private.post_sale_lane_reclaim()`;
   let dispatched = 0;
   for (const source of await sources(db, config, undefined, paymentId)) {
     if (deps.hasBudget && !deps.hasBudget()) break;
@@ -492,6 +495,7 @@ export async function deliverNotification(id: string, input: { claim_token: stri
 }
 export async function runPostSalePipeline(paymentId?: string) {
   if (!loadPostSaleConfig().enabled) return { enabled: false };
+  if (pilotDeployment() && (!paymentId || !await ownsPrivate7602Operation(defaultDb, paymentId, 'payment'))) return { enabled: false };
   const startedAt = Date.now();
   let enrollment;
   // The webhook responds immediately; its bounded background task retries transient

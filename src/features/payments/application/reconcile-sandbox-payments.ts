@@ -1,3 +1,4 @@
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
 import { selectStripePaymentsForLine } from './stripe-line-owner';
 import Stripe from 'stripe';
 import type postgres from 'postgres';
@@ -57,6 +58,8 @@ export function loadSandboxReconcilerStripe(
  */
 export async function reconcileSandboxPayments(deps: SandboxReconcilerDeps): Promise<SandboxReconcileResult> {
   const result: SandboxReconcileResult = { candidates: 0, matched: 0, recovered: 0, email_mismatch: 0, errors: 0 };
+  // Pilot consumes only signed webhooks. Never scan the shared Stripe account.
+  if (pilotDeployment()) return result;
   const candidates = await selectStripePaymentsForLine(deps.db, {
     minAgeMinutes: MIN_AGE_MINUTES, maxAgeDays: MAX_AGE_DAYS, limit: CANDIDATE_CAP,
   });
