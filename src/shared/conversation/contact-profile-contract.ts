@@ -62,6 +62,9 @@ export const ContactProfileReceiptV1Schema = z.object({
   }).strict(),
   accepted_fields: z.array(ContactProfileFieldV1Schema).max(4)
     .refine((fields) => new Set(fields).size === fields.length, 'DUPLICATE_PROFILE_FIELD'),
+  // Subset of accepted_fields whose effective value/status changed. Optional:
+  // receipts stored before this field existed fall back to accepted_fields.
+  changed_fields: z.array(ContactProfileFieldV1Schema).max(4).optional(),
   rejections: z.array(z.object({
     field: ContactProfileFieldV1Schema,
     code: z.string().min(1).max(160),

@@ -91,6 +91,44 @@ export function contactProfileValuesV1(profile: StoredContactProfileV1): Contact
     correo: profile.fields.correo.value, telefono: profile.fields.telefono.value };
 }
 
+/**
+ * Accepted fields whose effective value or status differs from the profile
+ * before the write. A no-op confirmation (e.g. the stored WhatsApp phone) is
+ * accepted but not changed. An e-mail whose provenance moved to a new message
+ * counts as changed: it only now gains written evidence.
+ */
+function changedFieldsV1(
+  before: StoredContactProfileV1['fields'],
+  after: StoredContactProfileV1['fields'],
+  accepted: readonly ContactProfileFieldV1[],
+): ContactProfileFieldV1[] {
+  return accepted.filter(field => {
+    const prior = before[field];
+    const current = after[field];
+    return !equivalentFieldValueV1(field, prior.value, current.value) || prior.status !== current.status
+      || (field === 'correo' && prior.source_message_id !== current.source_message_id);
+  });
+}
+
+/**
+ * True when a profile receipt of this turn recorded an effective change. A
+ * receipt without `changed_fields` (written before it existed) keeps the old
+ * criterion: any accepted field counts.
+ */
+export async function turnHasProfileChangeV1(db: DbClient, turnId: string): Promise<boolean> {
+  const [row] = await db<Array<{ changed: boolean }>>`
+    SELECT EXISTS (
+      SELECT 1 FROM messages m,
+        jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1', '{}'::jsonb)) receipt
+      WHERE m.id = ${turnId}::uuid
+        AND jsonb_array_length(CASE WHEN jsonb_typeof(receipt.value#>'{receipt,changed_fields}') = 'array'
+          THEN receipt.value#>'{receipt,changed_fields}'
+          ELSE COALESCE(receipt.value#>'{receipt,accepted_fields}', '[]'::jsonb) END) > 0
+    ) AS changed
+  `;
+  return row?.changed === true;
+}
+
 function initialField(value: string | null, source: 'legacy' | 'channel'): StoredContactProfileFieldV1 {
   return { value, status: value === null ? 'missing' : 'confirmed', source: value === null ? null : source,
     source_message_id: null, source_conversation_id: null, source_quote: null, source_seq: null, version: 0 };
@@ -354,6 +392,7 @@ export async function applyStructuredVoiceContactProfileV1(db: DbClient, input: 
     observedAt = event.observed_at;
   }
   const profile = structuredClone(contact.contact_profile_v1);
+  const fieldsBefore = structuredClone(profile.fields);
   const key = sha256Hex({ call_id: input.callId, kind: input.source.kind, event_key: input.source.event_key, values: input.values });
   const cached = profile.external_receipts_v1?.[key];
   if (cached) return { receipt: cached, replayed: true };
@@ -397,7 +436,8 @@ export async function applyStructuredVoiceContactProfileV1(db: DbClient, input: 
   }
   if (accepted.length) profile.version += 1;
   const values = contactProfileValuesV1(profile);
-  const receipt: ContactProfileReceiptV1 = { version: profile.version, values, accepted_fields: accepted, rejections };
+  const receipt: ContactProfileReceiptV1 = { version: profile.version, values, accepted_fields: accepted,
+    changed_fields: changedFieldsV1(fieldsBefore, profile.fields, accepted), rejections };
   // Keep all retained replay identities; reaching the bound explicitly rejects new voice writes.
   if (!receiptLimit) profile.external_receipts_v1 = { ...profile.external_receipts_v1, [key]: receipt };
   const name = values.nombre ? [values.nombre, values.apellido].filter(Boolean).join(' ') : null;
@@ -473,6 +513,7 @@ export async function applyContactProfileUpdatesV1(db: DbClient, input: ContactP
 
   const profile = structuredClone(isAgentOwnedContactProfileV1(contact.contact_profile_v1)
     ? contact.contact_profile_v1 : bootstrapContactProfileV1(contact));
+  const fieldsBefore = structuredClone(profile.fields);
   const sources = await db<AuthorizedSourceV1[]>`
     SELECT message.id, message.batch_id, message.content, message.conversation_seq,
       COALESCE(message.metadata->>'message_type', 'text') AS message_type,
@@ -571,7 +612,8 @@ export async function applyContactProfileUpdatesV1(db: DbClient, input: ContactP
       finalProfile = (await loadContactProfileV1(contact.id, db))!;
     } else rejections.push({ field: 'telefono', code: 'PHONE_CONFIRMATION_NOT_AUTHORIZED' });
   }
-  const receipt: ContactProfileReceiptV1 = { version: finalProfile.version, values: contactProfileValuesV1(finalProfile), accepted_fields: accepted, rejections };
+  const receipt: ContactProfileReceiptV1 = { version: finalProfile.version, values: contactProfileValuesV1(finalProfile), accepted_fields: accepted,
+    changed_fields: changedFieldsV1(fieldsBefore, finalProfile.fields, accepted), rejections };
   const receipts = { ...cache, [key]: { claim_token_hash: tokenHash, batch_id: input.batch_id, receipt } };
   await db`UPDATE messages SET metadata = COALESCE(metadata, '{}'::jsonb)
     || jsonb_build_object('contact_profile_receipts_v1', ${jsonbParam(db, receipts)}) WHERE id = ${input.turn_id}::uuid`;

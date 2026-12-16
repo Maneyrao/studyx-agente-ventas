@@ -1226,16 +1226,9 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
     }
 
     const assertPaymentContactReady = async (): Promise<void> => {
-      // A profile change in this customer turn needs its own later confirmation.
-      const [profileCapture] = await db<Array<{ changed: boolean }>>`
-        SELECT EXISTS (
-          SELECT 1 FROM messages m,
-            jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1', '{}'::jsonb)) receipt
-          WHERE m.id = ${turn.id}::uuid
-            AND jsonb_array_length(COALESCE(receipt.value#>'{receipt,accepted_fields}', '[]'::jsonb)) > 0
-        ) AS changed
-      `;
-      if (profileCapture?.changed) throw new DecisionPolicyError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
+      // An effective profile change in this customer turn needs its own later confirmation.
+      const { turnHasProfileChangeV1 } = await import('@/lib/repositories/contact-profile.repository');
+      if (await turnHasProfileChangeV1(db, turn.id)) throw new DecisionPolicyError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
 
       // Covers new reservations, revisions and delivery of an existing link.
       const { loadPaymentContactRequirementsV1: paymentContactGate } = await import('@/lib/repositories/call-intake-readiness.repository');

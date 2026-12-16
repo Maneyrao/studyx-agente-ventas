@@ -45,8 +45,12 @@ export async function POST(request: NextRequest, context: { params: Promise<{ tu
         );
       const currentProfile = await loadContactProfileV1(turn.contact_id, db);
       if (!currentProfile) throw new ContactProfileClaimNotAuthorizedError();
+      // changed_fields is backend-internal (payment gate); an already published
+      // bot validates this response with a strict schema that predates it.
+      const botReceipt = { ...profileReceipt };
+      delete botReceipt.changed_fields;
       return {
-        ...profileReceipt,
+        ...botReceipt,
         contact_profile_snapshot: {
           version: currentProfile.version,
           values: contactProfileValuesV1(currentProfile),

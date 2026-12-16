@@ -3,6 +3,7 @@ import { loadOpenSupportHoldV1 } from '@/lib/repositories/contact-support-hold.r
 import { isPilotFinancialReservationAllowed } from '@/features/messaging/adapters/postgres-whatsapp-pilot-policy';
 import { isZelleEnabled, zelleEnvironment } from '../domain/zelle';
 import { readNegotiationPaymentStateV1 } from './negotiation-payment-state';
+import { turnHasProfileChangeV1 } from '@/lib/repositories/contact-profile.repository';
 import { loadPaymentContactRequirementsV1 } from '@/lib/repositories/call-intake-readiness.repository';
 import type { DbClient } from '@/lib/db/types';
 import {
@@ -64,12 +65,7 @@ export async function reserveZellePayment(
   if ((await loadPaymentContactRequirementsV1(input.contact_id, db)).length > 0) {
     throw new PaymentLinkReservationError('ZELLE_PAYMENT_CONTACT_REQUIRED');
   }
-  const [profileReceipt] = await db<Array<{ changed: boolean }>>`
-    SELECT EXISTS (SELECT 1 FROM messages m,
-      jsonb_each(COALESCE(m.metadata->'contact_profile_receipts_v1','{}'::jsonb)) receipt
-      WHERE m.id=${input.source_turn_id}::uuid
-        AND jsonb_array_length(COALESCE(receipt.value#>'{receipt,accepted_fields}','[]'::jsonb))>0) AS changed`;
-  if (profileReceipt?.changed) throw new PaymentLinkReservationError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
+  if (await turnHasProfileChangeV1(db, input.source_turn_id)) throw new PaymentLinkReservationError('PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
   const [scope] = await db`SELECT o.id FROM offerings o JOIN workspace_contacts wc ON wc.workspace_id=o.workspace_id
     JOIN conversations c ON c.id=${input.conversation_id}::uuid AND c.contact_id=wc.contact_id
     JOIN conversation_sales_context_states_v1 selected ON selected.workspace_id=o.workspace_id

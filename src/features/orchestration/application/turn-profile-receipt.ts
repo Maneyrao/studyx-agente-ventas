@@ -5,6 +5,7 @@ export const ContactProfileReceiptSchema = z.object({
   values: z.object({ nombre: z.string().nullable(), apellido: z.string().nullable(),
     correo: z.string().nullable(), telefono: z.string().nullable() }).strict(),
   accepted_fields: z.array(Fields).max(4),
+  changed_fields: z.array(Fields).max(4).optional(),
   rejections: z.array(z.object({ field: Fields, code: z.string().min(1).max(160) }).strict()).max(9),
   // Optional only for durable workflow steps cached before this response
   // field existed. New backend responses bind version, values and readiness
