@@ -1,3 +1,5 @@
+import { pilotConfigurationErrors, pilotDeployment } from '../domain/pilot-7602';
+import { pilotOwnershipReady } from './pilot-7602-ownership';
 import { inspectWhatsAppPilotScope, loadWhatsAppPilotScope } from '../domain/whatsapp-pilot-policy';
 import { jsonbParam } from '@/lib/db/json';
 import type { DbClient } from '@/lib/db/types';
@@ -13,6 +15,16 @@ export async function captureWhatsAppWebhookBatch(
   if (events.length === 0) return;
   const db = client ?? (await import('@/lib/db/orchestrator')).sql;
   const pilot = loadWhatsAppPilotScope();
+  if (pilotDeployment()) {
+    if (pilotConfigurationErrors().length || !pilot || !('participantPhoneE164' in pilot)
+      || pilot.phoneNumberId !== account.phoneNumberId || pilot.wabaId !== account.businessAccountId
+      || workspaceSlug !== 'studyx') throw new Error('PILOT_NOT_READY');
+    const tester = pilot.participantPhoneE164.slice(1);
+    events = events.filter(event => event.kind === 'message' ? event.payload.message.from === tester
+      : event.payload.recipient_id === tester);
+    if (!events.length) return;
+    if (!await pilotOwnershipReady(db)) throw new Error('PILOT_CONTACT_NOT_EXCLUSIVE');
+  }
   // A broken scope is our fault, not the sender's: quarantine under a reason that whatsapp_release_quarantine can undo.
   const denialReason = inspectWhatsAppPilotScope().status === 'invalid' ? 'CONFIG_INVALID' : 'PILOT_CAPTURE_SCOPE';
   const enabled = process.env.STUDYX_WHATSAPP_DIRECT_ENABLED === 'true' && !!pilot?.allowedEffects.includes('turn');

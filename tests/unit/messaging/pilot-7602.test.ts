@@ -1,16 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import { pilotConfigurationErrors, pilotDeployment, pilotPathAllowed } from '@/features/messaging/domain/pilot-7602';
 
-const ref = 'abcdefghijklmnopqrst';
+const ref = 'eqspozrpzgzvtpowwprg';
 const scope = { workspaceId: 'b0000000-0000-4000-8000-000000000001', wabaId: '1587924856341647', phoneNumberId: '1313661885166209',
   participantPhoneE164: '+12025550110', allowedEffects: ['turn','message','media'] };
 const env = {
-  STUDYX_WHATSAPP_ISOLATED_PILOT:'7602', VERCEL_PROJECT_ID:'prj_s3CDh2JO21dR2ZXSEQHHoWDEjQCD',
+  STUDYX_7602_GUARD:'7602', VERCEL_PROJECT_ID:'prj_s3CDh2JO21dR2ZXSEQHHoWDEjQCD',
   BUSINESS_WORKSPACE_SLUG:'studyx', STUDYX_WHATSAPP_CAPTURE_ENABLED:'true', STUDYX_WHATSAPP_DIRECT_ENABLED:'true',
   STUDYX_WHATSAPP_PUBLIC_ENABLED:'false', STUDYX_LEGACY_ROUTES_OWNER:'false', PAYMENT_LINK_ENVIRONMENT:'test',
   WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID:scope.wabaId, WHATSAPP_CLOUD_PHONE_NUMBER_ID:scope.phoneNumberId,
   STUDYX_WHATSAPP_PILOT_SCOPE_JSON: JSON.stringify(scope), STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION:'1',
-  STUDYX_PILOT_SUPABASE_REF: ref, DATABASE_URL:'postgresql://orchestrator_role.'+ref+':example@aws-1-us-east-2.pooler.supabase.com:6543/postgres?sslmode=verify-full',
+  DATABASE_URL:'postgresql://thiago_dev.'+ref+':example@aws-1-us-east-2.pooler.supabase.com:6543/postgres?sslmode=verify-full',
   PAYMENT_LINK_SANDBOX_12M:'https://buy.stripe.com/test_a', PAYMENT_LINK_SANDBOX_6M:'https://buy.stripe.com/test_b',
   PAYMENT_LINK_SANDBOX_CONTADO:'https://buy.stripe.com/test_c', AGENT_A_BRAIN_V1_ENABLED:'true',AGENT_A_PLANNERLESS_V2:'true',
   STUDYX_PUBLIC_ASSET_BASE_URL:'https://studyx-emma-piloto-7602.vercel.app', WHATSAPP_CLOUD_APP_SECRET:'fixture',
@@ -32,11 +32,11 @@ describe('7602 first activation', () => {
   ])('blocks unsafe setting %s', (key,value) => {
     expect(pilotConfigurationErrors({...env,[key]:value})).toContain(key);
   });
-  it('fails closed on the shared database, a different host, an admin or an unverified channel', () => {
-    const prod = 'eqspozrpzgzvtpowwprg';
-    for (const url of [env.DATABASE_URL.replace(ref,prod),env.DATABASE_URL.replace('orchestrator_role','postgres'),
+  it('fails closed on another project, a different host, an admin or an unverified channel', () => {
+    const wrong = 'abcdefghijklmnopqrst';
+    for (const url of [env.DATABASE_URL.replace(ref,wrong),env.DATABASE_URL.replace('thiago_dev','postgres'),
       env.DATABASE_URL.replace('supabase.com','supabase.com.example.org'), env.DATABASE_URL.replace('verify-full','disable')]) {
-      expect(pilotConfigurationErrors({...env, DATABASE_URL:url, STUDYX_PILOT_SUPABASE_REF:url.includes(prod)?prod:ref})).toContain('DATABASE_URL');
+      expect(pilotConfigurationErrors({...env, DATABASE_URL:url})).toContain('DATABASE_URL');
     }
   });
   it('blocks mixed checkout links',()=>{

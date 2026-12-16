@@ -1,3 +1,5 @@
+> REEMPLAZADO en la copia del piloto. No ejecutar ni vincular un contacto de Sigma. Ver ../activacion-7602/README.md.
+
 # Piloto 7602 -- variables de entorno de Vercel
 
 Proyecto: `studyx-emma-piloto-7602` (`prj_s3CDh2JO21dR2ZXSEQHHoWDEjQCD`). Este documento solo nombra variables y

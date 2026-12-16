@@ -9,20 +9,18 @@ const testerDigest = 'face2198d9d973bdcdc15294ba29d303a3cd4475ef5a63823c60664f06
 export const pilotHeartbeat = 'whatsapp-recovery-7602';
 
 export function pilotDeployment(env: Env = process.env): boolean {
-  return env.VERCEL_PROJECT_ID === project || env.STUDYX_WHATSAPP_ISOLATED_PILOT === '7602'
+  return env.VERCEL_PROJECT_ID === project || env.STUDYX_7602_GUARD === '7602'
     || env.WHATSAPP_CLOUD_PHONE_NUMBER_ID === phone;
 }
 
-// This branch is for an isolated Supabase development database. Refuse the shared
-// StudyX project, admin credentials, connection-string overrides and other clouds.
-function isolatedSupabase(env: Env): boolean {
-  const ref = env.STUDYX_PILOT_SUPABASE_REF ?? '';
-  if (!/^[a-z0-9]{20}$/.test(ref) || ref === 'eqspozrpzgzvtpowwprg') return false;
+// Same StudyX Supabase project as Sigma. Only the revocable pilot login is valid.
+// The line and participant still need an independent ownership check in Postgres.
+function studyxSupabase(env: Env): boolean {
+  const ref = 'eqspozrpzgzvtpowwprg';
   try {
     const db = new URL(env.DATABASE_URL ?? '');
-    const direct = db.hostname === 'db.' + ref + '.supabase.co' && db.username === 'orchestrator_role';
-    const pool = /^aws-\d+-[a-z0-9-]+\.pooler\.supabase\.com$/.test(db.hostname)
-      && db.username === 'orchestrator_role.' + ref;
+    const direct = db.hostname === 'db.' + ref + '.supabase.co' && db.username === 'thiago_dev';
+    const pool = db.hostname === 'aws-1-us-east-2.pooler.supabase.com' && db.username === 'thiago_dev.' + ref;
     return (direct || pool) && ['postgres:', 'postgresql:'].includes(db.protocol) && !!db.password
       && db.pathname === '/postgres' && db.port === '6543' && !db.hash && db.search === '?sslmode=verify-full';
   } catch { return false; }
@@ -33,7 +31,7 @@ function isolatedSupabase(env: Env): boolean {
 export function pilotConfigurationErrors(env: Env = process.env): string[] {
   const errors: string[] = [];
   const expected: Record<string,string> = {
-    VERCEL_PROJECT_ID: project, STUDYX_WHATSAPP_ISOLATED_PILOT: '7602', BUSINESS_WORKSPACE_SLUG: 'studyx',
+    VERCEL_PROJECT_ID: project, STUDYX_7602_GUARD: '7602', BUSINESS_WORKSPACE_SLUG: 'studyx',
     WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID: waba, WHATSAPP_CLOUD_PHONE_NUMBER_ID: phone,
     STUDYX_WHATSAPP_CAPTURE_ENABLED: 'true', STUDYX_WHATSAPP_DIRECT_ENABLED: 'true',
     STUDYX_LEGACY_ROUTES_OWNER: 'false', STUDYX_WHATSAPP_PUBLIC_ENABLED: 'false',
@@ -41,7 +39,7 @@ export function pilotConfigurationErrors(env: Env = process.env): string[] {
     STUDYX_PUBLIC_ASSET_BASE_URL: 'https://studyx-emma-piloto-7602.vercel.app',
   };
   for (const [key,value] of Object.entries(expected)) if (env[key] !== value) errors.push(key);
-  if (!isolatedSupabase(env)) errors.push('DATABASE_URL');
+  if (!studyxSupabase(env)) errors.push('DATABASE_URL');
   if (!/^[1-9]\d*$/.test(env.STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION ?? '')) errors.push('STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION');
   const { scope } = inspectWhatsAppPilotScope(env);
   if (!scope || !('participantPhoneE164' in scope) || scope.wabaId !== waba || scope.phoneNumberId !== phone

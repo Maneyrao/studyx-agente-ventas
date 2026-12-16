@@ -1,3 +1,7 @@
+-- REEMPLAZADO en la copia del piloto. No ejecutar ni vincular un contacto de Sigma. Ver ../activacion-7602/README.md.
+\echo 'Procedimiento reemplazado. Usar activacion-7602/00-diagnostico.sql.'
+\quit
+
 -- =============================================================================
 -- Piloto 7602 -- registro de la linea del piloto en la base compartida con produccion.
 -- Responsable: Lucas (rol administrador/postgres; NO el rol orquestador).

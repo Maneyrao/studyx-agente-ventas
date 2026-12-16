@@ -1,3 +1,5 @@
+> REEMPLAZADO en la copia del piloto. No ejecutar ni vincular un contacto de Sigma. Ver ../activacion-7602/README.md.
+
 # Piloto 7602 -- orden de activacion
 
 Nada de esto esta ejecutado. Cada paso tiene responsable y una condicion de salida. No saltar pasos ni cambiar el orden:

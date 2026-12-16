@@ -55,7 +55,7 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
         JOIN pg_catalog.pg_namespace namespace ON namespace.oid=relation.relnamespace
         WHERE namespace.nspname=expected.schema_name AND relation.relname=expected.table_name
           AND actual.attname=expected.column_name AND actual.attnum>0 AND NOT actual.attisdropped))) AS schema_ready,
-    (current_user IN ('orchestrator_role','service_role')) AS application_role,
+    (current_user IN ('orchestrator_role','service_role') OR (current_user='thiago_dev' AND ${pilotDeployment(env)}::boolean)) AS application_role,
     (coalesce(has_schema_privilege(current_user,to_regnamespace('studyx_private'),'USAGE'),false)
       AND coalesce(has_table_privilege(current_user,to_regclass('studyx_private.whatsapp_webhook_inbox'),'SELECT'),false)
       AND coalesce(has_table_privilege(current_user,to_regclass('studyx_private.whatsapp_webhook_inbox'),'INSERT'),false)
@@ -94,6 +94,10 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
    reason:obligations===null?'OPS_OBLIGATIONS_UNKNOWN':open.length>0?'OPS_OBLIGATIONS_OPEN':null});
   const scope=configuration.scope;
   if(scope){
+   if (pilotDeployment(env)) {
+    const { pilotOwnershipReady } = await import('@/features/messaging/adapters/pilot-7602-ownership');
+    add('pilot_contact_exclusive', await bounded(pilotOwnershipReady(db,env)), 'PILOT_CONTACT_NOT_EXCLUSIVE');
+   }
    const [route]=await bounded(db<{owner:string;revision:number|string}[]>`SELECT owner,revision FROM studyx_private.whatsapp_routes
      WHERE workspace_id=${scope.workspaceId}::uuid AND waba_id=${scope.wabaId} AND phone_number_id=${scope.phoneNumberId}`);
    owner=route?.owner??null;revision=route?Number(route.revision):null;

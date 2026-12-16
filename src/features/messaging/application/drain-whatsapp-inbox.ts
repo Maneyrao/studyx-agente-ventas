@@ -38,6 +38,10 @@ export async function drainWhatsAppInbox(options: Options = {}) {
     const workerId = options.workerId ?? randomUUID();
     const pilot = pilotDeployment();
     if (pilot && pilotConfigurationErrors().length) throw new Error('PILOT_NOT_READY');
+    if (pilot) {
+      const { pilotOwnershipReady } = await import('../adapters/pilot-7602-ownership');
+      if (!await pilotOwnershipReady((await import('@/lib/db/orchestrator')).sql)) throw new Error('PILOT_CONTACT_NOT_EXCLUSIVE');
+    }
     const store = options.jobs ?? new (await import('../adapters/postgres-whatsapp-inbox-jobs')).PostgresWhatsAppInboxJobs();
     // A private message test only leases the allowed participant's inbound work.
     const jobs: WhatsAppInboxJobs & Partial<WhatsAppSystemLane> = pilot ? {
