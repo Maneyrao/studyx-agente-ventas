@@ -316,6 +316,62 @@ describe('one portable Agent A motor', () => {
     expect(f.commits.length).toBeGreaterThan(0);
     expect(f.ports.log).toHaveBeenCalledWith('studyx.turn.llm_provider_unavailable', expect.objectContaining({ ops_alert: true }));
   });
+  describe('deterministic policy rejections are not retried identically', () => {
+    const reject = (f: ReturnType<typeof fixture>, reason: string, subjects: string[] = []) =>
+      vi.mocked(f.ports.commitDecisionUnobserved.execute).mockImplementation(async ({ input }) => {
+        f.commits.push(input);
+        throw new StudyxHttpError('DECISION_REJECTED', false, 422, 1, { reason, subjects, violations: [] });
+      });
+    async function firstAttempt(reason: string, subjects: string[], arrange?: (f: ReturnType<typeof fixture>) => void) {
+      const f = fixture('direct'); arrange?.(f);
+      f.ports.persistRecoveryFeedback = vi.fn(async () => {});
+      reject(f, reason, subjects);
+      vi.mocked(f.ports.scheduleTurnRecovery.execute).mockResolvedValue({ outcome: 'scheduled', attempt: 1, delay_ms: 2000 });
+      await runAgentATurn(f.ports);
+      expect(f.ports.scheduleTurnRecovery.execute).toHaveBeenCalledTimes(1);
+      return vi.mocked(f.ports.persistRecoveryFeedback).mock.calls[0]![0];
+    }
+    it('commits a reply instead of scheduling the same retry when the previous attempt had the same fingerprint', async () => {
+      const feedback = await firstAttempt('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', ['price']);
+      const f = fixture('direct');
+      f.ports.input = { trace_id: UUID, recovery_feedback: feedback };
+      reject(f, 'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', ['price']);
+      await runAgentATurn(f.ports);
+      expect(f.ports.scheduleTurnRecovery.execute).not.toHaveBeenCalled();
+      expect(f.commits.map(commit => commit.decision.response ?? '').join('|')).not.toMatch(/no te entend/iu);
+      expect(f.commits.at(-1)!.decision.response).toBe('Recibí tu mensaje, pero tuve una demora para procesarlo.');
+    });
+    it('asks only for the missing contact data when the same contact rejection repeats', async () => {
+      const arrange = (f: ReturnType<typeof fixture>) => { f.ports.owned.contact_intake_missing = ['correo']; };
+      const feedback = await firstAttempt('PAYMENT_CONTACT_REQUIRED', [], arrange);
+      const f = fixture('direct'); arrange(f);
+      f.ports.input = { trace_id: UUID, recovery_feedback: feedback };
+      reject(f, 'PAYMENT_CONTACT_REQUIRED');
+      await runAgentATurn(f.ports);
+      expect(f.ports.scheduleTurnRecovery.execute).not.toHaveBeenCalled();
+      expect(f.commits.map(commit => commit.decision)).toContainEqual(expect.objectContaining({ response: expect.stringMatching(/tu correo/u), missing_information: ['correo'] }));
+    });
+    it('asks only for the confirmation when the contact data was just written in this turn', async () => {
+      const feedback = await firstAttempt('PAYMENT_CONTACT_CONFIRMATION_REQUIRED', []);
+      expect(feedback.rejection.rejections).toContainEqual(expect.objectContaining({ subject: 'payment_contact_confirmation_required' }));
+      const f = fixture('direct');
+      f.ports.input = { trace_id: UUID, recovery_feedback: feedback };
+      reject(f, 'PAYMENT_CONTACT_CONFIRMATION_REQUIRED');
+      await runAgentATurn(f.ports);
+      expect(f.ports.scheduleTurnRecovery.execute).not.toHaveBeenCalled();
+      expect(f.commits.map(commit => commit.decision.response ?? '').join('|')).toMatch(/confirm/iu);
+    });
+    it('keeps the first retry for a rejection the previous attempt did not have', async () => {
+      const feedback = await firstAttempt('AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', ['price']);
+      const f = fixture('direct');
+      f.ports.input = { trace_id: UUID, recovery_feedback: feedback };
+      f.ports.persistRecoveryFeedback = vi.fn(async () => {});
+      reject(f, 'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', ['logistics']);
+      vi.mocked(f.ports.scheduleTurnRecovery.execute).mockResolvedValue({ outcome: 'scheduled', attempt: 2, delay_ms: 2000 });
+      await runAgentATurn(f.ports);
+      expect(f.ports.scheduleTurnRecovery.execute).toHaveBeenCalledTimes(1);
+    });
+  });
   it('does not sleep inside the function when a scheduled recovery is owned by the durable job (direct)', async () => {
     const f = fixture('direct');
     f.ports.deferRecoveryToQueue = true;

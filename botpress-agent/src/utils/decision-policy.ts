@@ -222,6 +222,24 @@ export function paymentRequirementsQuestionDecision(claimed: ClaimedTurn): Decis
   return null
 }
 
+/** The contact data was written in this very turn: the link waits for the customer's own confirmation. */
+export function paymentContactConfirmationQuestionDecision(claimed: ClaimedTurn): Decision {
+  return {
+    schema_version: 4,
+    intent: 'commercial',
+    kind: 'reply',
+    response: 'Para preparar el enlace necesito que me confirmes los datos que acabas de enviar. Me los confirmas?',
+    response_type: claimed.policy.allowed_response_types.includes('commercial_reply') ? 'commercial_reply' : 'technical_fallback',
+    business_action: null,
+    memory_candidates: [],
+    missing_information: [],
+    next_state: 'waiting_user',
+    reason_code: 'PAYMENT_CONTACT_CONFIRMATION_REQUIRED',
+    confidence: 1,
+    retrieval_used: null,
+  }
+}
+
 /**
  * Last-resort continuity after Agent A prose and effects have both crossed
  * their dedicated repair budget. It reuses the fact-free technical reply and

@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto'
 import { DecisionSchema, type ClaimedTurn, type CommitDecisionResponse, type Decision, type TurnDiagnosticsV1 } from '../../../../botpress-agent/src/schemas/contracts'
 import { AGENT_A_PROMPT_VERSION, buildAgentASalesBridgeCompactInstructions, buildAgentASalesBridgeInstructions } from '../../../../botpress-agent/src/prompts/agent-a-sales-bridge'
 import { StudyxHttpError } from '../../../../botpress-agent/src/utils/http-portable'
-import { applyDecisionPolicy, classifyBrainFailureReason, constrainModelToAdvisory, suppress, technicalFallback, technicalContinuityFallback, paymentRequirementsQuestionDecision, modelUnavailableFallback, type ContinuityReasonCodeV1 } from '../../../../botpress-agent/src/utils/decision-policy'
+import { applyDecisionPolicy, classifyBrainFailureReason, constrainModelToAdvisory, suppress, technicalFallback, technicalContinuityFallback, paymentRequirementsQuestionDecision, paymentContactConfirmationQuestionDecision, modelUnavailableFallback, type ContinuityReasonCodeV1 } from '../../../../botpress-agent/src/utils/decision-policy'
 import { routeCommercialTurn, withoutPrefabCommercialCopy } from '../../../../botpress-agent/src/utils/commercial-router'
 import { generateGeminiDecision as generateGeminiUnobserved, MAX_GEMINI_DECISION_TIMEOUT_MS } from '../../../../botpress-agent/src/lib/decision/gemini-direct'
 import { generateGroqDecision as generateGroqUnobserved } from '../../../../botpress-agent/src/lib/decision/groq-direct'
@@ -219,6 +219,20 @@ export function factWordingRejectedOnlyV1(failureCodes: readonly string[]): bool
     && failureCodes.some((code) => code === `${mismatch}price`)
 }
 
+/**
+ * Fingerprint of a policy rejection: its codes and normalized subjects only (never model text), so two attempts that
+ * hit the same deterministic refusal compare equal. A retry that cannot change the outcome is not scheduled.
+ */
+export function rejectionFingerprintV1(rejection: { rejections: ReadonlyArray<{ code: string; subject: string }> } | null | undefined): string | null {
+  if (!rejection || rejection.rejections.length === 0) return null
+  return [...new Set(rejection.rejections.map(item => `${item.code}:${item.subject.trim().toLowerCase()}`))].sort().join('|')
+}
+
+/** Everything the claim says is still missing for any action, so a retry or a reply asks only for that. */
+function unmetRequirementsV1(owned: ClaimedTurn): string[] {
+  return [...new Set((owned.action_requirements ?? []).filter(entry => !entry.ready).flatMap(entry => entry.missing))]
+}
+
 export function continuityReasonCodeV1(failureCodes: readonly string[]): ContinuityReasonCodeV1 {
   if (failureCodes.some((code) => /API_KEY_MISSING/u.test(code) || code === 'DECISION_EXIT_NOT_REACHED')) {
     return 'AGENT_A_CONFIGURATION_MISSING'
@@ -392,6 +406,10 @@ function backendCommitTurnRejectionV1(input: {
   } else if (reason.startsWith('ZELLE_')) {
     push('ACTION_NOT_AUTHORIZED', 'send_zelle_instructions')
     push('ACTION_NOT_AUTHORIZED', reason.toLowerCase())
+  } else if (reason === 'PAYMENT_CONTACT_CONFIRMATION_REQUIRED') {
+    // Contact data written in this very turn needs its own later confirmation: the link is not authorized yet.
+    push('ACTION_NOT_AUTHORIZED', 'send_payment_link')
+    push('ACTION_NOT_AUTHORIZED', 'payment_contact_confirmation_required')
   } else if (reason === 'PAYMENT_CONTACT_REQUIRED') {
     // Link without a customer-written email (owner 2026-12-15): ask for it in this chat.
     push('MISSING_INTAKE', missingSubject)
@@ -1923,13 +1941,27 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
         const recoveryCause = turnDiagnostics?.failure_codes.map((code) => code.split(':', 1)[0]!).find(
           (code) => /^[A-Z0-9_]{1,128}$/u.test(code),
         ) ?? 'AGENT_A_CONTINUATION_REJECTED'
+        // Every policy rejection feeds back what is still missing (not only the payment link's requirements).
+        const recoveryMissing = (): string[] => latestRejection === null ? [] : [...new Set([
+          ...latestRejection.authorized_alternatives.missing_information, ...unmetRequirementsV1(owned),
+          ...(latestRejection.rejections.some(item => item.code === 'MISSING_INTAKE' || item.subject === 'payment_contact_confirmation_required')
+            ? owned.contact_intake_missing ?? [] : [])])]
         if (latestRejection && agentABrainContext && ports.persistRecoveryFeedback) {
           await ports.persistRecoveryFeedback({ batch_id:owned.batch.id,conversation_id:owned.batch.conversation_id,
             turn_id:owned.turn_id,selected_offering_code:agentABrainContext.commercial_state.selected_offering_code,
-            rejection:{...latestRejection,authorized_alternatives:{fact_ids:[],actions:['none'],
-              missing_information:owned.action_requirements?.find(entry=>entry.action==='send_payment_link'&&!entry.ready)?.missing??[]}} });
+            rejection:{...latestRejection,authorized_alternatives:{fact_ids:[],actions:['none'],missing_information:recoveryMissing()}} });
         }
-        const recovery = await step('schedule-rejected-turn-recovery-v1', () =>
+        // The previous attempt hit the very same deterministic refusal (same codes and subjects): another identical
+        // retry cannot change it. Skip the schedule and settle with the exhaustion floors, which ask only for what is missing.
+        const fingerprint = rejectionFingerprintV1(latestRejection)
+        const deterministicRepeat = fingerprint !== null && fingerprint === rejectionFingerprintV1(input.recovery_feedback?.rejection)
+        if (deterministicRepeat) safeLog('studyx.turn.recovery_deterministic_repeat', {
+          trace_id: input.trace_id, turn_id: owned.turn_id, rejection_codes: latestRejection!.rejections.map(item => item.code),
+          rejection_subjects: latestRejection!.rejections.map(item => item.subject),
+        })
+        const recovery = deterministicRepeat
+          ? { outcome: 'exhausted' as const, attempt: 0, delay_ms: 0 }
+          : await step('schedule-rejected-turn-recovery-v1', () =>
           scheduleTurnRecovery.execute({ client, input: {
             batch_id: owned.batch.id,
             claim_token: owned.batch.claim_token,
@@ -1956,7 +1988,10 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
             ...(agentTurnV2Commit ? [agentTurnV2Commit.proposal] : []),
             ...precommitModelAuthoredCandidates.map(({ proposal }) => proposal),
           ])
-          const question = concernsLink ? paymentRequirementsQuestionDecision(owned) : null
+          const confirmationPending = latestRejection?.rejections.some(item => item.subject === 'payment_contact_confirmation_required') === true
+          const question = confirmationPending ? paymentContactConfirmationQuestionDecision(owned)
+            : concernsLink || (deterministicRepeat && latestRejection?.rejections.some(item => item.code === 'MISSING_INTAKE') === true)
+              ? paymentRequirementsQuestionDecision(owned) : null
           if ((concernsLink && await commitFencedContinuationAfterLink())
             || (question !== null
               && await commitExhaustionDecision(question, 'policy:payment-requirements-question',
@@ -1989,8 +2024,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
                     fact_ids: [],
                     actions: ['none'],
                     // Keep the unmet link requirements across retries (owner 2026-11-18).
-                    missing_information: owned.action_requirements
-                      ?.find((entry) => entry.action === 'send_payment_link' && !entry.ready)?.missing ?? [],
+                    missing_information: recoveryMissing(),
                   },
                 },
               } : undefined,
