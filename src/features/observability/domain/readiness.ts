@@ -1,6 +1,8 @@
 import {
   AGENT_A_DEGRADABLE_ENVIRONMENT,
   AGENT_A_REQUIRED_ENVIRONMENT,
+  agentARequiredEnvironment,
+  isValidPaymentLinkSelector,
   type AgentABrainConfig,
 } from '@/lib/config';
 
@@ -81,7 +83,9 @@ export const DEGRADABLE_ENVIRONMENT = AGENT_A_DEGRADABLE_ENVIRONMENT;
 export function probeEnvironment(
   read: (name: string) => string | undefined
 ): DependencyProbe[] {
-  const missingRequired = REQUIRED_ENVIRONMENT.filter((name) => !read(name)?.trim());
+  const selectorInvalid = !isValidPaymentLinkSelector(read('PAYMENT_LINK_ENVIRONMENT'));
+  const missingRequired = agentARequiredEnvironment(read).filter((name) => !read(name)?.trim()
+    || (name === 'PAYMENT_LINK_ENVIRONMENT' && selectorInvalid));
   const missingOptional = DEGRADABLE_ENVIRONMENT.filter((name) => !read(name)?.trim());
 
   return [

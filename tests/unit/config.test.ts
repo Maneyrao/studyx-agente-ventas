@@ -40,6 +40,50 @@ describe('loadAgentACommercialConfig', () => {
   });
 });
 
+describe('payment link selection in the commercial gate', () => {
+  const sandboxOnly = (() => {
+    const copy = { ...environment, PAYMENT_LINK_ENVIRONMENT: 'test' } as Record<string, string | undefined>;
+    for (const live of ['PAYMENT_LINK_12M', 'PAYMENT_LINK_6M', 'PAYMENT_LINK_CONTADO']) delete copy[live];
+    return {
+      ...copy,
+      PAYMENT_LINK_SANDBOX_12M: 'configured',
+      PAYMENT_LINK_SANDBOX_6M: 'configured',
+      PAYMENT_LINK_SANDBOX_CONTADO: 'configured',
+    } as unknown as NodeJS.ProcessEnv;
+  })();
+
+  it('accepts the sandbox names alone when PAYMENT_LINK_ENVIRONMENT=test', () => {
+    expect(loadAgentACommercialConfig(sandboxOnly)).toEqual({ workspaceSlug: 'studyx' });
+  });
+
+  it.each(['PAYMENT_LINK_SANDBOX_12M', 'PAYMENT_LINK_SANDBOX_6M', 'PAYMENT_LINK_SANDBOX_CONTADO'])(
+    'fails closed in test mode when %s is blank',
+    (missing) => {
+      expect(() => loadAgentACommercialConfig({ ...sandboxOnly, [missing]: ' ' }))
+        .toThrow(`MISSING_AGENT_A_CONFIG:${missing}`);
+    },
+  );
+
+  it('does not let live links substitute missing sandbox links', () => {
+    expect(() => loadAgentACommercialConfig({
+      ...sandboxOnly, PAYMENT_LINK_12M: 'live', PAYMENT_LINK_SANDBOX_12M: undefined,
+    })).toThrow('MISSING_AGENT_A_CONFIG:PAYMENT_LINK_SANDBOX_12M');
+  });
+
+  it('keeps requiring the live names with PAYMENT_LINK_ENVIRONMENT=live or unset', () => {
+    const withSandboxOnly = { ...environment, PAYMENT_LINK_12M: '', PAYMENT_LINK_SANDBOX_12M: 'x' };
+    expect(() => loadAgentACommercialConfig(withSandboxOnly as NodeJS.ProcessEnv))
+      .toThrow('MISSING_AGENT_A_CONFIG:PAYMENT_LINK_12M');
+    expect(() => loadAgentACommercialConfig({ ...withSandboxOnly, PAYMENT_LINK_ENVIRONMENT: 'live' } as NodeJS.ProcessEnv))
+      .toThrow('MISSING_AGENT_A_CONFIG:PAYMENT_LINK_12M');
+  });
+
+  it.each(['staging', 'TEST', ''])('rejects the unknown selector %j', (selector) => {
+    expect(() => loadAgentACommercialConfig({ ...environment, PAYMENT_LINK_ENVIRONMENT: selector }))
+      .toThrow('MISSING_AGENT_A_CONFIG:PAYMENT_LINK_ENVIRONMENT');
+  });
+});
+
 describe('loadConversationPipelineConfig', () => {
   it('is disabled unless the exact true value is configured', () => {
     expect(loadConversationPipelineConfig({})).toEqual({ enabled: false });

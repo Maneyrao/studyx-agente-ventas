@@ -80,6 +80,19 @@ describe('probeEnvironment', () => {
     expect(configuration.detail).not.toContain('value');
   });
 
+  it('requires the sandbox link names, not the live ones, when PAYMENT_LINK_ENVIRONMENT=test', () => {
+    const sandbox = ['PAYMENT_LINK_SANDBOX_12M', 'PAYMENT_LINK_SANDBOX_6M', 'PAYMENT_LINK_SANDBOX_CONTADO'];
+    const base = REQUIRED_ENVIRONMENT.filter((name) => !name.startsWith('PAYMENT_LINK_'));
+    const test = (names: readonly string[]) => (name: string) =>
+      name === 'PAYMENT_LINK_ENVIRONMENT' ? 'test' : names.includes(name) ? 'value' : undefined;
+    expect(probeEnvironment(test([...base, ...sandbox]))[0]!.status).toBe('ok');
+    const live = probeEnvironment(test([...base, ...REQUIRED_ENVIRONMENT.filter((n) => n.startsWith('PAYMENT_LINK_'))]))[0]!;
+    expect(live.status).toBe('down');
+    expect(live.detail).toContain('PAYMENT_LINK_SANDBOX_12M');
+    const invalid = probeEnvironment((name) => (name === 'PAYMENT_LINK_ENVIRONMENT' ? 'staging' : 'value'))[0]!;
+    expect(invalid.status).toBe('down');
+  });
+
   it('treats an empty string as missing', () => {
     const probes = probeEnvironment((name) => (name === 'DATABASE_URL' ? '   ' : 'value'));
     expect(probes.find((entry) => entry.name === 'configuration')!.status).toBe('down');

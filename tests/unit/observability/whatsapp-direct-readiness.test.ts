@@ -6,6 +6,22 @@ const env={STUDYX_WHATSAPP_CAPTURE_ENABLED:'true',STUDYX_WHATSAPP_DIRECT_ENABLED
  CRON_SECRET:'private-secret',STUDYX_SIGNING_SECRET:'private-secret',ORCHESTRATOR_API_KEY:'private-key',ORCHESTRATOR_KEY_ID:'local',
  WHATSAPP_CLOUD_APP_SECRET:'private-secret',WHATSAPP_CLOUD_WEBHOOK_VERIFY_TOKEN:'private-secret',WHATSAPP_CLOUD_ACCESS_TOKEN:'private-token',
  WHATSAPP_CLOUD_BUSINESS_ACCOUNT_ID:'101',WHATSAPP_CLOUD_PHONE_NUMBER_ID:'202',STUDYX_WHATSAPP_PILOT_SCOPE_JSON:JSON.stringify(scope)};
+describe('stripe capability follows the selected payment-link environment',()=>{
+ const stripe=(patch:Record<string,string|undefined>)=>inspectWhatsAppDirectEnvironment({...env,STRIPE_WEBHOOK_SECRET:'private-secret',...patch}).checks.find(c=>c.name==='stripe')?.ready;
+ const live={PAYMENT_LINK_12M:'a',PAYMENT_LINK_6M:'b',PAYMENT_LINK_CONTADO:'c'};
+ const sandbox={PAYMENT_LINK_SANDBOX_12M:'a',PAYMENT_LINK_SANDBOX_6M:'b',PAYMENT_LINK_SANDBOX_CONTADO:'c'};
+ it('is ready with the sandbox names alone when the selector is test',()=>{
+  expect(stripe({PAYMENT_LINK_ENVIRONMENT:'test',...sandbox})).toBe(true);
+  expect(stripe({PAYMENT_LINK_ENVIRONMENT:'test',...live})).toBe(false);
+  expect(stripe({PAYMENT_LINK_ENVIRONMENT:'test',...sandbox,PAYMENT_LINK_SANDBOX_6M:' '})).toBe(false);
+ });
+ it('keeps requiring the live names when the selector is unset or live',()=>{
+  expect(stripe({...live})).toBe(true);
+  expect(stripe({...sandbox})).toBe(false);
+  expect(stripe({PAYMENT_LINK_ENVIRONMENT:'live',...live})).toBe(true);
+  expect(stripe({PAYMENT_LINK_ENVIRONMENT:'staging',...live,...sandbox})).toBe(false);
+ });
+});
 describe('actual direct channel readiness',()=>{
  it('requires plannerless and exact account while optional integrations degrade independently',()=>{
   expect(inspectWhatsAppDirectEnvironment(env).ready).toBe(true);

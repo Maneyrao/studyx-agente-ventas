@@ -134,17 +134,52 @@ const WORKSPACE_SLUG_PATTERN = /^[a-z0-9][a-z0-9-]{0,62}[a-z0-9]$/;
  * A commercial Agent A turn is only truthful when every named dependency is
  * configured. Values never leave this module; readiness exposes presence only.
  */
-export const AGENT_A_REQUIRED_ENVIRONMENT = [
+const AGENT_A_BASE_REQUIRED_ENVIRONMENT = [
   'DATABASE_URL',
   'BUSINESS_WORKSPACE_SLUG',
   'ORCHESTRATOR_API_KEY',
   'ORCHESTRATOR_KEY_ID',
   'STUDYX_SIGNING_SECRET',
   'CRON_SECRET',
+] as const;
+
+const LIVE_PAYMENT_LINK_ENVIRONMENT = [
   'PAYMENT_LINK_12M',
   'PAYMENT_LINK_6M',
   'PAYMENT_LINK_CONTADO',
 ] as const;
+
+const SANDBOX_PAYMENT_LINK_ENVIRONMENT = [
+  'PAYMENT_LINK_SANDBOX_12M',
+  'PAYMENT_LINK_SANDBOX_6M',
+  'PAYMENT_LINK_SANDBOX_CONTADO',
+] as const;
+
+/** Default (live, selector unset) requirement; use agentARequiredEnvironment for the selected one. */
+export const AGENT_A_REQUIRED_ENVIRONMENT = [
+  ...AGENT_A_BASE_REQUIRED_ENVIRONMENT,
+  ...LIVE_PAYMENT_LINK_ENVIRONMENT,
+] as const;
+
+export function isValidPaymentLinkSelector(selector: string | undefined): boolean {
+  return selector === undefined || selector === 'live' || selector === 'test';
+}
+
+/**
+ * Names required for the payment-link environment the deployment selected,
+ * mirroring config-payment-link.resolver: unset or `live` uses PAYMENT_LINK_*,
+ * `test` uses PAYMENT_LINK_SANDBOX_*. No mixing; any other selector value is
+ * reported as PAYMENT_LINK_ENVIRONMENT so it fails closed.
+ */
+export function agentARequiredEnvironment(
+  read: (name: string) => string | undefined = (name) => process.env[name],
+): readonly string[] {
+  const selector = read('PAYMENT_LINK_ENVIRONMENT');
+  const links = selector === undefined || selector === 'live'
+    ? LIVE_PAYMENT_LINK_ENVIRONMENT
+    : selector === 'test' ? SANDBOX_PAYMENT_LINK_ENVIRONMENT : null;
+  return [...AGENT_A_BASE_REQUIRED_ENVIRONMENT, ...(links ?? ['PAYMENT_LINK_ENVIRONMENT'])];
+}
 
 /**
  * Providers that enrich or project a committed commercial turn. Their
@@ -179,7 +214,10 @@ export function loadBusinessWorkspaceConfig(
 export function loadAgentACommercialConfig(
   environment: NodeJS.ProcessEnv = process.env,
 ): BusinessWorkspaceConfig {
-  for (const key of AGENT_A_REQUIRED_ENVIRONMENT) {
+  if (!isValidPaymentLinkSelector(environment.PAYMENT_LINK_ENVIRONMENT)) {
+    throw new Error('MISSING_AGENT_A_CONFIG:PAYMENT_LINK_ENVIRONMENT');
+  }
+  for (const key of agentARequiredEnvironment((name) => environment[name])) {
     if (!environment[key]?.trim()) throw new Error(`MISSING_AGENT_A_CONFIG:${key}`);
   }
   return loadBusinessWorkspaceConfig(environment);
