@@ -372,6 +372,23 @@ describe('one portable Agent A motor', () => {
       expect(f.ports.scheduleTurnRecovery.execute).toHaveBeenCalledTimes(1);
     });
   });
+  it('records the deterministic rejection codes and subjects of the attempt without any text', async () => {
+    const f = fixture('direct');
+    f.ports.attemptDiagnostics = { rejection_codes: new Set(), rejection_subjects: new Set(), failure_codes: new Set() };
+    vi.mocked(f.ports.commitDecisionUnobserved.execute).mockRejectedValue(new StudyxHttpError('DECISION_REJECTED', false, 422, 1,
+      { reason: 'AGENT_TURN_V2_REJECTED:COMMERCIAL_TRUTH_VIOLATION', subjects: ['price'], violations: [{ code: 'x', value: 'USD 25', sentence: 'Cuesta USD 25 hoy' }] }));
+    await runAgentATurn(f.ports);
+    expect([...f.ports.attemptDiagnostics.rejection_codes]).toContain('FACT_VALUE_MISMATCH');
+    expect([...f.ports.attemptDiagnostics.rejection_subjects]).toContain('price');
+    expect(JSON.stringify([...f.ports.attemptDiagnostics.failure_codes, ...f.ports.attemptDiagnostics.rejection_subjects])).not.toMatch(/USD|Cuesta/u);
+  });
+  it('records a model timeout by its code', async () => {
+    const f = fixture('direct');
+    f.ports.attemptDiagnostics = { rejection_codes: new Set(), rejection_subjects: new Set(), failure_codes: new Set() };
+    f.ports.generateDeepSeek = vi.fn(async () => { throw Object.assign(new Error('BRAIN_DEEPSEEK_TIMEOUT'), { code: 'BRAIN_DEEPSEEK_TIMEOUT' }); });
+    await runAgentATurn(f.ports);
+    expect([...f.ports.attemptDiagnostics.failure_codes].join('|')).toMatch(/BRAIN_DEEPSEEK_TIMEOUT/u);
+  });
   it('does not sleep inside the function when a scheduled recovery is owned by the durable job (direct)', async () => {
     const f = fixture('direct');
     f.ports.deferRecoveryToQueue = true;

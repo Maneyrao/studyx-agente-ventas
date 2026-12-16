@@ -1,6 +1,7 @@
 import { isPilotCaptureAllowed } from '../adapters/postgres-whatsapp-pilot-policy';
 import type { WhatsAppInboxJob, WhatsAppInboxProcessors, WhatsAppInboxProcessResult } from '../ports/whatsapp-inbox-jobs';
 import type { ClaimedTurn } from '../../../../botpress-agent/src/schemas/contracts';
+import type { AgentATurnPorts } from '@/features/orchestration/application/run-agent-a-turn';
 import { runAgentATurn } from '@/features/orchestration/application/run-agent-a-turn';
 import { observeDirectWhatsApp } from './whatsapp-direct-observability';
 import { logger } from '@/lib/observability/structured-log';
@@ -18,11 +19,14 @@ export interface DirectJobPorts {
   closeBatch?(job: WhatsAppInboxJob, batchId: string): Promise<void>;
   /** Lets the retry of a failed turn re-take its own batch at once; a no-op once a decision was committed. */
   releaseClaim?(job: WhatsAppInboxJob, batchId: string): Promise<void>;
+  /** Best-effort persistence of this attempt's stage durations and rejection/failure codes; it must never throw into the turn. */
+  recordAttempt?(job: WhatsAppInboxJob, attempt: DirectAttemptRecord): Promise<void>;
   receipt(job: WhatsAppInboxJob): Promise<void | WhatsAppInboxProcessResult>;
   typing?(job: WhatsAppInboxJob, batchId: string): Promise<() => void>;
   typingCapture?(job: WhatsAppInboxJob): Promise<() => void>;
 }
 
+export type DirectAttemptRecord = { batchId: string | null; outcome: string; reasonCode: string | null; stageMs: Record<string, number> };
 const BATCH_LEASE_MARGIN_MS = 10_000;
 /** The batch claim lives as long as the job lease (rest of the function plus a margin), never the old fixed 120 s. */
 export function directBatchLeaseMs(job: Pick<WhatsAppInboxJob, 'deadlineAt'>, now = Date.now()): number {
@@ -42,8 +46,11 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
     observeDirectWhatsApp(job, 'inbox_owner', { reason, checkpoint, durationMs: performance.now() - started, outcome: 'cancelled' });
     return { outcome: 'held', reason, classification: reason === 'PILOT_SCOPE_DENIED' ? 'quarantined' : 'held' };
   };
-  return {
-    async processCapture(job) {
+  const processCaptureTracked = async (job: WhatsAppInboxJob, attempt: DirectAttemptRecord): Promise<WhatsAppInboxProcessResult> => {
+      const timed = async <T>(stage: string, run: () => Promise<T>): Promise<T> => {
+        const at = performance.now();
+        try { return await run(); } finally { attempt.stageMs[stage] = (attempt.stageMs[stage] ?? 0) + (performance.now() - at); }
+      };
       let stopTyping: (() => void) | undefined;
       let claimedBatchId: string | undefined;
       let decisionCommitted = false;
@@ -51,7 +58,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
       // A failed close is logged and retried by the next job of the batch or by the stale-batch sweep.
       const deliver=async (confirmed:DirectConfirmedTurn,batchId:string)=>{
         stopTyping?.();stopTyping=undefined;
-        try { return await ports.deliver(job,confirmed); }
+        try { return await timed('deliver_ms', () => ports.deliver(job,confirmed)); }
         finally {
           try { await ports.closeBatch?.(job,batchId); }
           catch (error) { logger.warn({ event: 'whatsapp.direct.batch_close_failed', capture_id: job.captureId, batch_id: batchId, error: String(error) }); }
@@ -64,16 +71,17 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         catch { /* Signalling is independent from capture processing. */ }
         const coalesceStarted = performance.now();
         const { batchId } = await ports.coalesce(job);
+        attempt.batchId = batchId; attempt.stageMs.coalesce_ms = performance.now() - coalesceStarted;
         observeDirectWhatsApp(job, 'inbox_coalesce', { batchId, durationMs: performance.now() - coalesceStarted });
         const existing = await ports.confirmed(job, batchId);
         if (existing) return await deliver(existing,batchId);
         const claimHold = await ownershipHold(job, 'before_claim');
         if (claimHold) return claimHold;
         const claimStarted = performance.now();
-        const claimed = await ports.claim(job, batchId, async () => {
+        const claimed = await timed('claim_context_ms', () => ports.claim(job, batchId, async () => {
           try { if(!stopTyping)stopTyping = await ports.typing?.(job, batchId); }
           catch { /* A typing failure must never cancel a claimed turn. */ }
-        });
+        }));
         observeDirectWhatsApp(job, 'inbox_claim', { batchId, durationMs: performance.now() - claimStarted, reason: `BATCH_${claimed.outcome.toUpperCase()}` });
         if (claimed.outcome !== 'claimed') {
           // A concurrent owner may have committed between the read and claim.
@@ -86,7 +94,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
         claimedBatchId = batchId;
         const runHold = await ownershipHold(job, 'before_model');
         if (runHold) return runHold;
-        const committed = await ports.run(job, claimed as ClaimedTurn);
+        const committed = await timed('run_ms', () => ports.run(job, claimed as ClaimedTurn));
         stopTyping?.();
         stopTyping = undefined;
         decisionCommitted = committed !== null;
@@ -108,6 +116,22 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
           try { await ports.releaseClaim?.(job, claimedBatchId); }
           catch (releaseError) { logger.warn({ event: 'whatsapp.direct.batch_release_failed', capture_id: job.captureId, batch_id: claimedBatchId, error: String(releaseError) }); }
         }
+      }
+  };
+  return {
+    async processCapture(job) {
+      const started = performance.now();
+      const attempt: DirectAttemptRecord = { batchId: null, outcome: 'error', reasonCode: null, stageMs: {} };
+      try {
+        const result = await processCaptureTracked(job, attempt);
+        attempt.outcome = result.outcome; attempt.reasonCode = result.reason ?? null;
+        return result;
+      } catch (error) {
+        attempt.reasonCode = error instanceof Error && /^[A-Z][A-Z0-9_:]{0,119}$/u.test(error.message) ? error.message : 'WHATSAPP_PROCESSING_FAILED';
+        throw error;
+      } finally {
+        attempt.stageMs.total_ms = performance.now() - started;
+        try { await ports.recordAttempt?.(job, attempt); } catch { /* diagnostics never change the turn */ }
       }
     },
     async processStatus(job) {
@@ -136,6 +160,7 @@ async function configuredPorts(): Promise<DirectJobPorts> {
     import('@/lib/db/orchestrator'),
     import('../adapters/whatsapp-direct-delivery'),
   ]);
+  const turnDiagnostics = new Map<string, { turnId: string; collected: NonNullable<AgentATurnPorts['attemptDiagnostics']>; timings: Record<string, number> }>();
   const owns = async (job: WhatsAppInboxJob) => {
     const proof = await readDirectWhatsAppJobOwnership(sql, job);
     if (!proof.owned) return proof;
@@ -258,13 +283,26 @@ async function configuredPorts(): Promise<DirectJobPorts> {
       const { orchestrationStore } = await import('@/features/orchestration/adapters/postgres-orchestration-store');
       await orchestrationStore.completeBatchByDecision(batchId);
     },
+    async recordAttempt(job, attempt) {
+      const { recordTurnAttemptDiagnostics } = await import('../adapters/turn-attempt-diagnostics');
+      const turn = turnDiagnostics.get(job.token); turnDiagnostics.delete(job.token);
+      await recordTurnAttemptDiagnostics(sql, { captureId: job.captureId, batchId: attempt.batchId, turnId: turn?.turnId ?? null,
+        inboxAttempt: job.attempts, jobToken: job.token, outcome: attempt.outcome, reasonCode: attempt.reasonCode,
+        stageMs: { ...attempt.stageMs, ...(turn?.timings ?? {}) },
+        rejectionCodes: [...(turn?.collected.rejection_codes ?? [])], rejectionSubjects: [...(turn?.collected.rejection_subjects ?? [])],
+        failureCodes: [...(turn?.collected.failure_codes ?? [])] });
+    },
     async releaseClaim(job, batchId) {
       const { sql } = await import('@/lib/db/orchestrator');
       await sql`SELECT release_inbound_batch_claim(${batchId}::uuid, ${`whatsapp-direct:${job.token}`})`;
     },
     async run(job, owned) {
       const { createConfiguredDirectTurnPorts } = await import('./whatsapp-direct-turn-ports');
-      const result = await runAgentATurn(await createConfiguredDirectTurnPorts(job, owned));
+      const turnPorts = await createConfiguredDirectTurnPorts(job, owned);
+      turnPorts.attemptDiagnostics = { rejection_codes: new Set(), rejection_subjects: new Set(), failure_codes: new Set() };
+      let result: Awaited<ReturnType<typeof runAgentATurn>>;
+      try { result = await runAgentATurn(turnPorts); }
+      finally { turnDiagnostics.set(job.token, { turnId: owned.turn_id, collected: turnPorts.attemptDiagnostics, timings: turnPorts.timings }); }
       if (result.outcome !== 'committed') return null;
       const committed = result.committed;
       return { decisionId: committed.decision_id, traceId: committed.trace_id,

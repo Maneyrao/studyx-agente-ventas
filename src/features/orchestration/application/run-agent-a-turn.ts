@@ -219,6 +219,22 @@ export function factWordingRejectedOnlyV1(failureCodes: readonly string[]): bool
     && failureCodes.some((code) => code === `${mismatch}price`)
 }
 
+export interface AttemptDiagnosticsV1 { rejection_codes: Set<string>; rejection_subjects: Set<string>; failure_codes: Set<string> }
+const DIAGNOSTIC_CODE = /^[A-Za-z][A-Za-z0-9_.:-]{0,127}$/u
+/** Only machine codes and normalized subjects are collected; anything shaped like free text is dropped. */
+export function collectAttemptDiagnosticsV1(target: AttemptDiagnosticsV1 | undefined, fields: Record<string, unknown>): void {
+  if (!target) return
+  const take = (value: unknown, into: Set<string>) => {
+    for (const item of Array.isArray(value) ? value : [value]) {
+      if (typeof item === 'string' && DIAGNOSTIC_CODE.test(item) && into.size < 20) into.add(item)
+    }
+  }
+  take(fields.rejection_codes, target.rejection_codes)
+  take(fields.rejection_subjects, target.rejection_subjects)
+  take(fields.failure_codes, target.failure_codes)
+  take(fields.error_code, target.failure_codes)
+}
+
 /**
  * Fingerprint of a policy rejection: its codes and normalized subjects only (never model text), so two attempts that
  * hit the same deterministic refusal compare equal. A retry that cannot change the outcome is not scheduled.
@@ -503,6 +519,8 @@ export interface AgentATurnPorts {
     outcome: 'scheduled' | 'exhausted' | 'superseded' | 'not_owner' | 'already_decided'; attempt: number; delay_ms: number }>
   getOrCreateEvidenceWorkflow: (client: unknown, input: Record<string, unknown>) => Promise<unknown>
   persistRecoveryFeedback?: (feedback: RecoveryFeedbackV1) => Promise<void>
+  /** Optional collector of the codes this attempt rejected or failed with; persisted best-effort by the transport. */
+  attemptDiagnostics?: AttemptDiagnosticsV1
   /** Direct transport: a scheduled recovery is resumed by the durable job's next drain, so the function never sleeps for it. */
   deferRecoveryToQueue?: boolean
   generateDeepSeek?: typeof defaultGenerateDeepSeek
@@ -524,7 +542,12 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     ? { ...claimed, features: { conversation_pipeline_v1_enabled:
         claimed.features?.conversation_pipeline_v1_enabled ?? false, ...claimed.features, agent_loop_v3_mode: 'off' } }
     : claimed
-  const safeLog = ports.log ?? ((event: string, fields: Record<string, unknown>) => console.info(JSON.stringify({ event, ...fields })))
+  const emitLog = ports.log ?? ((event: string, fields: Record<string, unknown>) => console.info(JSON.stringify({ event, ...fields })))
+  // Every structured event of this attempt also feeds the attempt-diagnostics collector (codes only, never text).
+  const safeLog = (event: string, fields: Record<string, unknown>) => {
+    collectAttemptDiagnosticsV1(ports.attemptDiagnostics, fields)
+    emitLog(event, fields)
+  }
   const generateDeepSeekUnobserved = ports.generateDeepSeek ?? defaultGenerateDeepSeek
     const generateDeepSeekAgentATurnProposalV1: typeof generateDeepSeekUnobserved = args => journal.generate(
       observe => generateDeepSeekUnobserved({ ...args, observe }),

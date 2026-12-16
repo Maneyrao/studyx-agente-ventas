@@ -13,6 +13,7 @@ export const REQUIRED_SCHEMA_FUNCTIONS = [
   'studyx_private.whatsapp_system_job_stats(uuid,text,text)',
   'studyx_private.whatsapp_inbox_settle_result(uuid,uuid,boolean,integer,boolean,uuid,text,text)',
   'studyx_private.whatsapp_direct_claim_owner_alive(text)',
+  'studyx_private.turn_attempt_diagnostics_purge(integer,integer)',
   'public.claim_inbound_batch_v2(uuid,text,integer)',
   'studyx_private.whatsapp_inbox_settle_result_v2(uuid,uuid,boolean,integer,boolean,uuid,text,text)',
   'studyx_private.whatsapp_abandon_stale_uncertain(uuid,text,text,uuid)',
@@ -25,6 +26,7 @@ export const REQUIRED_SCHEMA_FUNCTIONS = [
 ] as const;
 export const REQUIRED_SCHEMA_TABLES = [
   'public.contact_support_holds',
+  'studyx_private.turn_attempt_diagnostics',
   'public.zelle_payment_claims',
   'public.zelle_confirmation_tokens',
   'studyx_private.whatsapp_system_jobs',

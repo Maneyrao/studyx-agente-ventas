@@ -29,6 +29,10 @@ export async function GET(request: NextRequest) {
         logger.warn({ event: 'whatsapp.batches.stuck', stuck: batches.stuck });
       }
     } catch { logger.warn({ event: 'whatsapp.batches.sweep_failed' }); }
+    try { // Retention of the attempt diagnostics (30 days); best effort.
+      const { sql } = await import('@/lib/db/orchestrator');
+      await sql`SELECT studyx_private.turn_attempt_diagnostics_purge(30, 2000)`;
+    } catch { logger.warn({ event: 'whatsapp.attempt_diagnostics.purge_failed' }); }
     const counts = await drainWhatsAppInbox({ deadlineMs: Math.max(1,45_000-(Date.now()-started)), limit: 8 });
     return NextResponse.json({...counts,recovered,batches});
   } catch {

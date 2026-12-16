@@ -230,3 +230,21 @@ describe('batch lease', () => {
     expect(directBatchLeaseMs({}, 1_000_000)).toBe(120_000);
   });
 });
+
+describe('attempt diagnostics', () => {
+  it('records stage durations, batch and reason for every attempt, and a failing recorder never changes the result', async () => {
+    const { ports, processors } = fixture();
+    ports.recordAttempt = vi.fn().mockRejectedValue(new Error('DB_DOWN'));
+    vi.mocked(ports.run).mockResolvedValue(null);
+    expect(await processors.processCapture(job)).toMatchObject({ outcome: 'waiting', reason: 'TURN_NOT_COMMITTED' });
+    expect(ports.recordAttempt).toHaveBeenCalledWith(job, expect.objectContaining({ batchId: 'batch', outcome: 'waiting', reasonCode: 'TURN_NOT_COMMITTED',
+      stageMs: expect.objectContaining({ coalesce_ms: expect.any(Number), claim_context_ms: expect.any(Number), run_ms: expect.any(Number), total_ms: expect.any(Number) }) }));
+  });
+  it('records an error attempt with its code before rethrowing', async () => {
+    const { ports, processors } = fixture();
+    ports.recordAttempt = vi.fn().mockResolvedValue(undefined);
+    vi.mocked(ports.run).mockRejectedValue(new Error('SYNTHETIC_TURN_FAILURE'));
+    await expect(processors.processCapture(job)).rejects.toThrow('SYNTHETIC_TURN_FAILURE');
+    expect(ports.recordAttempt).toHaveBeenCalledWith(job, expect.objectContaining({ outcome: 'error', reasonCode: 'SYNTHETIC_TURN_FAILURE' }));
+  });
+});
