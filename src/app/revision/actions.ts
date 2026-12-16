@@ -4,7 +4,7 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { mayChangeRating, reviewNote, reviewRating } from '@/lib/conversation-review/access';
-import { currentReviewer, reviewLiveCredentials, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
+import { currentReviewer, renewReviewer, reviewLiveCredentials, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
 import { createReviewNote, createReviewRating } from '@/lib/conversation-review/store';
 
 type State = { error?: string; saved?: boolean };
@@ -28,6 +28,13 @@ export async function logIn(_: State, form: FormData): Promise<State> {
   redirect('/revision');
 }
 
+export async function renewReviewSession() {
+  return Boolean(await renewReviewer().catch(() => null));
+}
+
+// The access token lasts an hour. Try the refresh token once before calling the session expired.
+const reviewerOrRenew = async () => await currentReviewer().catch(() => null) ?? await renewReviewer().catch(() => null);
+
 export async function startReviewEvents() {
   return reviewLiveCredentials();
 }
@@ -38,7 +45,7 @@ export async function logOut() {
 }
 
 export async function saveNote(_: State, form: FormData): Promise<State> {
-  const member = await currentReviewer().catch(() => null);
+  const member = await reviewerOrRenew();
   if (!member) return { error: 'Tu sesión caducó. Volvé a ingresar antes de guardar la nota.' };
   const parsed = reviewNote.safeParse({
     id: form.get('noteId'),
@@ -59,7 +66,7 @@ export async function saveNote(_: State, form: FormData): Promise<State> {
 }
 
 export async function saveRating(_: State, form: FormData): Promise<State> {
-  const member = await currentReviewer().catch(() => null);
+  const member = await reviewerOrRenew();
   if (!member) return { error: 'Tu sesión caducó. Volvé a ingresar para valorar este chat.' };
   if (!mayChangeRating(member)) return { error: 'Sólo administración puede cambiar las etiquetas.' };
   const parsed = reviewRating.safeParse({

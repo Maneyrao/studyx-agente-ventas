@@ -3,6 +3,7 @@
 import Link, { useLinkStatus } from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useTransition, type ComponentProps, type ReactNode } from 'react';
+import { renewReviewSession } from './actions';
 import { subscribeToReviewEvents } from './live-events';
 import styles from './revision.module.css';
 
@@ -36,16 +37,23 @@ export function ReviewLink({ children, className, ...props }: ComponentProps<typ
   </Link>;
 }
 
+const refreshEvery = 15_000;
+const renewEvery = 40 * 60_000;
+
 export function PanelRefresh() {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [notice, setNotice] = useState(false);
   const [connected, setConnected] = useState(false);
+  const [waiting, setWaiting] = useState(false);
   const queued = useRef(false);
+  const lastRefresh = useRef(0);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const inFlight = useRef(false);
-  const reconnect = useRef<() => void>(() => {});
+  const reconnect = useRef<(force?: boolean) => void>(() => {});
+  const later = useRef<() => void>(() => {});
   const refresh = useCallback((manual = false) => {
-    if (manual) reconnect.current();
+    if (manual) reconnect.current(true);
     if (document.hidden || inFlight.current || (!manual && !queued.current)) return;
     const note = document.querySelector<HTMLTextAreaElement>('#review-note');
     const saving = document.querySelector('form[data-review-write][aria-busy="true"]');
@@ -55,14 +63,25 @@ export function PanelRefresh() {
     }
     if (!manual && (document.activeElement?.closest('[data-review-search]')
       || document.querySelector('[data-pending="true"]'))) return;
+    if (!manual) {
+      // Coalesce signals: at most one automatic refresh every 15 s, trailing.
+      const wait = lastRefresh.current + refreshEvery - Date.now();
+      if (wait > 0) {
+        timer.current ??= setTimeout(() => { timer.current = undefined; later.current(); }, wait);
+        return;
+      }
+    }
     queued.current = false;
     inFlight.current = true;
+    lastRefresh.current = Date.now();
     setNotice(false);
+    setWaiting(false);
     startTransition(() => router.refresh());
   }, [router]);
 
   const onSignal = useEffectEvent(() => {
     queued.current = true;
+    setWaiting(true);
     refresh();
   });
 
@@ -75,9 +94,26 @@ export function PanelRefresh() {
   useEffect(() => {
     if (!pending) {
       inFlight.current = false;
-      refresh();
+      queueMicrotask(() => refresh());
     }
   }, [pending, refresh]);
+
+  useEffect(() => { later.current = () => refresh(); }, [refresh]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+
+  useEffect(() => {
+    // Keep the session alive while the tab is in use. Failures are ignored: saving retries once.
+    let last = Date.now();
+    const renew = () => {
+      if (document.hidden) return;
+      last = Date.now();
+      void renewReviewSession().catch(() => {});
+    };
+    const onVisible = () => { if (Date.now() - last > 5 * 60_000) renew(); };
+    const interval = setInterval(renew, renewEvery);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
+  }, []);
 
   useEffect(() => {
     // These handlers only release an event already received. No scheduled reads.
@@ -105,6 +141,7 @@ export function PanelRefresh() {
       <Icon name="refresh" size={17} /><span className={styles.refreshLabel}>Actualizar</span>
     </button>
     {connected && <span className={styles.refreshLive} title="Eventos en vivo" aria-label="Eventos en vivo" />}
+    {waiting && !notice && <p className={styles.refreshNotice} role="status">Hay mensajes nuevos</p>}
     {notice && <p className={styles.refreshNotice} role="status">Terminá o guardá la nota para actualizar.</p>}
   </div>;
 }

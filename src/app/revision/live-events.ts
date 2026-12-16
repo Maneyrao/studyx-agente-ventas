@@ -20,14 +20,21 @@ export function subscribeToReviewEvents(onSignal: () => void, onConnection: (con
       const client = createClient(config.url, config.key, {
         auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
       });
-      closeSocket = () => { client.realtime.disconnect(); };
+      let current = true;
+      const close = () => { current = false; client.realtime.disconnect(); };
+      closeSocket = close;
       await client.realtime.setAuth(config.token);
       if (disposed) return;
       client.channel(topic, { config: { private: true } })
         .on('broadcast', { event: 'message_saved' }, () => { if (!disposed) onSignal(); })
         .subscribe((status) => {
-          if (disposed) return;
+          if (disposed || !current) return;
           onConnection(status === 'SUBSCRIBED');
+          if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+            // Drop the dead socket so the next retry reconnects with fresh credentials.
+            close();
+            if (closeSocket === close) closeSocket = undefined;
+          }
           // Catch messages committed between SSR and subscription, or during a disconnect.
           if (status === 'SUBSCRIBED') onSignal();
         });
@@ -40,14 +47,19 @@ export function subscribeToReviewEvents(onSignal: () => void, onConnection: (con
     }
   }
 
-  const retry = () => { void start(); };
-  retry();
-  window.addEventListener('online', retry);
-  document.addEventListener('visibilitychange', retry);
+  const auto = () => { void start(); };
+  // A forced retry (manual refresh) replaces the socket with one built from fresh credentials.
+  const retry = (force = false) => {
+    if (force && !disposed && !connecting) { closeSocket?.(); closeSocket = undefined; }
+    void start();
+  };
+  auto();
+  window.addEventListener('online', auto);
+  document.addEventListener('visibilitychange', auto);
   return { retry, close: () => {
     disposed = true;
-    window.removeEventListener('online', retry);
-    document.removeEventListener('visibilitychange', retry);
+    window.removeEventListener('online', auto);
+    document.removeEventListener('visibilitychange', auto);
     closeSocket?.();
   } };
 }

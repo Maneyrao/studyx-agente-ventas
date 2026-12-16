@@ -3,7 +3,9 @@ import { cookies } from 'next/headers';
 import { reviewMemberFor } from './access';
 
 export const reviewCookie = 'studyx_review_session';
+export const refreshCookie = 'studyx_review_refresh';
 const cookiePath = '/revision';
+const sessionSeconds = 8 * 3600;
 
 function config() {
   const url = process.env.STUDYX_REVIEW_SUPABASE_URL?.trim();
@@ -46,6 +48,21 @@ export async function reviewLiveCredentials() {
   return session ? { url: session.settings.url, key: session.settings.apiKey, token: session.token } : null;
 }
 
+async function writeSession(
+  session: { access_token: string; refresh_token: string; expires_in: number }, until: number,
+) {
+  const remaining = until - Math.floor(Date.now() / 1000);
+  if (remaining <= 0) return false;
+  const jar = await cookies();
+  const base = {
+    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax' as const, path: cookiePath,
+  };
+  jar.set(reviewCookie, session.access_token, { ...base, maxAge: Math.min(session.expires_in, 3600, remaining) });
+  // The absolute end of the session travels with the token, so renewing never extends it.
+  jar.set(refreshCookie, `${until}:${session.refresh_token}`, { ...base, maxAge: remaining });
+  return true;
+}
+
 export async function signInReviewer(email: string, password: string) {
   const settings = config();
   if (!settings) return false;
@@ -54,16 +71,29 @@ export async function signInReviewer(email: string, password: string) {
   const { user, session } = data;
   if (error || !session || !user || user.is_anonymous || !user.email_confirmed_at
     || !reviewMemberFor(user.id, settings.allowlist)) return false;
-  (await cookies()).set(reviewCookie, session.access_token, {
-    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
-    path: cookiePath, maxAge: Math.min(session.expires_in, 3600),
-  });
-  return true;
+  return writeSession(session, Math.floor(Date.now() / 1000) + sessionSeconds);
+}
+
+// Exchange the refresh token for a new access token, re-checking the allowlist.
+export async function renewReviewer() {
+  const settings = config();
+  const stored = (await cookies()).get(refreshCookie)?.value;
+  if (!settings || !stored) return null;
+  const split = stored.indexOf(':');
+  const until = Number(stored.slice(0, split));
+  const refresh_token = stored.slice(split + 1);
+  if (split < 1 || !Number.isFinite(until) || !refresh_token) return null;
+  const { data, error } = await authClient(settings).refreshSession({ refresh_token });
+  const { user, session } = data;
+  if (error || !session || !user || user.is_anonymous || !user.email_confirmed_at) return null;
+  const member = reviewMemberFor(user.id, settings.allowlist);
+  return member && await writeSession(session, until) ? member : null;
 }
 
 export async function signOutReviewer() {
-  // No refresh token is retained. Clear the browser cookie on this same path.
-  (await cookies()).set(reviewCookie, '', {
+  // Clear both browser cookies on this same path.
+  const jar = await cookies();
+  for (const name of [reviewCookie, refreshCookie]) jar.set(name, '', {
     httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
     path: cookiePath, maxAge: 0,
   });

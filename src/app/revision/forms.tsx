@@ -1,6 +1,6 @@
 'use client';
 
-import { useActionState, useState } from 'react';
+import { useActionState, useState, type ComponentProps } from 'react';
 import type { ReviewRating } from '@/lib/conversation-review/access';
 import { logIn, saveNote, saveRating } from './actions';
 import { ratingLabel } from './review-labels';
@@ -66,4 +66,8 @@ export function RatingForm({ ratingId, conversationId, rating }: {
       {state.error && <p className={styles.error} role="alert">{state.error}</p>}
     </form>
   );
+}
+
+export function AutoSubmitSelect({ children, ...props }: ComponentProps<'select'>) {
+  return <select {...props} onChange={event => event.currentTarget.form?.requestSubmit()}>{children}</select>;
 }

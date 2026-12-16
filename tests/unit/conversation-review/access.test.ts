@@ -4,11 +4,11 @@ import {
 } from '@/lib/conversation-review/access';
 
 const auth = vi.hoisted(() => ({
-  getUser: vi.fn(), signInWithPassword: vi.fn(),
+  getUser: vi.fn(), signInWithPassword: vi.fn(), refreshSession: vi.fn(),
   cookieGet: vi.fn(), cookieSet: vi.fn(),
 }));
 vi.mock('@supabase/supabase-js', () => ({
-  createClient: () => ({ auth: { getUser: auth.getUser, signInWithPassword: auth.signInWithPassword } }),
+  createClient: () => ({ auth: { getUser: auth.getUser, signInWithPassword: auth.signInWithPassword, refreshSession: auth.refreshSession } }),
 }));
 vi.mock('next/headers', () => ({
   cookies: async () => ({ get: auth.cookieGet, set: auth.cookieSet }),
@@ -21,7 +21,7 @@ const cache = vi.hoisted(() => ({ revalidatePath: vi.fn() }));
 vi.mock('next/cache', () => cache);
 
 import { currentReviewer, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
-import { saveNote, saveRating, startReviewEvents } from '@/app/revision/actions';
+import { renewReviewSession, saveNote, saveRating, startReviewEvents } from '@/app/revision/actions';
 
 const gabi = '10000000-0000-4000-8000-000000000001';
 const lucas = '10000000-0000-4000-8000-000000000002';
@@ -86,17 +86,42 @@ describe('private conversation review', () => {
     });
   });
 
-  it('issues only a short httpOnly access cookie and clears the same path on logout', async () => {
+  it('issues an httpOnly access cookie and a refresh cookie capped at 8 hours, and clears both on logout', async () => {
     vi.stubEnv('NODE_ENV', 'production');
     auth.signInWithPassword.mockResolvedValue({ data: { user: user(gabi), session: {
-      access_token: 'test-access-token', refresh_token: 'not-kept', expires_in: 7200,
+      access_token: 'test-access-token', refresh_token: 'test-refresh', expires_in: 7200,
     } }, error: null });
     expect(await signInReviewer('gabi@example.test', 'test-only')).toBe(true);
     expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_session', 'test-access-token',
       { httpOnly: true, secure: true, sameSite: 'lax', path: '/revision', maxAge: 3600 });
+    expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', expect.stringMatching(/^\d+:test-refresh$/u),
+      expect.objectContaining({ httpOnly: true, path: '/revision', maxAge: 8 * 3600 }));
     await signOutReviewer();
-    expect(auth.cookieSet).toHaveBeenLastCalledWith('studyx_review_session', '',
-      expect.objectContaining({ path: '/revision', maxAge: 0 }));
+    for (const name of ['studyx_review_session', 'studyx_review_refresh']) {
+      expect(auth.cookieSet).toHaveBeenCalledWith(name, '',
+        expect.objectContaining({ path: '/revision', maxAge: 0 }));
+    }
+  });
+
+  it('renews with the refresh token without extending the absolute end, and rechecks membership', async () => {
+    const until = Math.floor(Date.now() / 1000) + 600;
+    auth.cookieGet.mockReturnValue({ value: `${until}:old-refresh` });
+    auth.refreshSession.mockResolvedValue({ data: { user: user(gabi), session: {
+      access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600,
+    } }, error: null });
+    expect(await renewReviewSession()).toBe(true);
+    expect(auth.refreshSession).toHaveBeenCalledWith({ refresh_token: 'old-refresh' });
+    expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', `${until}:new-refresh`,
+      expect.objectContaining({ maxAge: expect.any(Number) }));
+    auth.refreshSession.mockResolvedValue({ data: { user: user(unknown), session: {
+      access_token: 'x', refresh_token: 'y', expires_in: 3600,
+    } }, error: null });
+    expect(await renewReviewSession()).toBe(false);
+    auth.cookieGet.mockReturnValue({ value: `${Math.floor(Date.now() / 1000) - 5}:old-refresh` });
+    auth.refreshSession.mockResolvedValue({ data: { user: user(gabi), session: {
+      access_token: 'x', refresh_token: 'y', expires_in: 3600,
+    } }, error: null });
+    expect(await renewReviewSession()).toBe(false);
   });
 
   it('refuses to write without verified membership and attributes notes on the server', async () => {

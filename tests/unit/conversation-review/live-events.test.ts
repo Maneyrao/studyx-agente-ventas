@@ -44,9 +44,37 @@ describe('panel realtime subscription', () => {
       expect(signal).toHaveBeenCalledTimes(2);
       stream.retry();
       expect(mocks.session).toHaveBeenCalledTimes(2);
+      stream.retry(true);
+      await vi.waitFor(() => expect(mocks.session).toHaveBeenCalledTimes(3));
+      await vi.waitFor(() => expect(setAuth).toHaveBeenCalledTimes(2));
     } finally { stream.close(); }
-    expect(disconnect).toHaveBeenCalledOnce();
+    expect(disconnect).toHaveBeenCalledTimes(2);
     windowEvents.dispatchEvent(new Event('online'));
-    expect(mocks.session).toHaveBeenCalledTimes(2);
+    expect(mocks.session).toHaveBeenCalledTimes(3);
+  });
+
+  it('reconnects after the channel errors, instead of staying closed forever', async () => {
+    const windowEvents = new EventTarget();
+    vi.stubGlobal('window', windowEvents);
+    vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
+    mocks.session.mockResolvedValue({ url: 'https://test.invalid', key: 'public-key', token: 'user-token' });
+    const statuses: ((s: string) => void)[] = [];
+    const channel = {
+      on: vi.fn(() => channel),
+      subscribe: vi.fn((status: (s: string) => void) => { statuses.push(status); status('SUBSCRIBED'); }),
+    };
+    mocks.client.mockReturnValue({
+      realtime: { setAuth: vi.fn(async () => {}), disconnect: vi.fn() }, channel: vi.fn(() => channel),
+    });
+    const state = vi.fn();
+    const stream = subscribeToReviewEvents(vi.fn(), state);
+    try {
+      await vi.waitFor(() => expect(state).toHaveBeenLastCalledWith(true));
+      statuses[0]('CHANNEL_ERROR');
+      expect(state).toHaveBeenLastCalledWith(false);
+      (document as unknown as EventTarget).dispatchEvent(new Event('visibilitychange'));
+      await vi.waitFor(() => expect(mocks.session).toHaveBeenCalledTimes(2));
+      await vi.waitFor(() => expect(state).toHaveBeenLastCalledWith(true));
+    } finally { stream.close(); }
   });
 });

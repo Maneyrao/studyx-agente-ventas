@@ -12,7 +12,7 @@ import {
   listReviewMessages, listReviewNotes,
 } from '@/lib/conversation-review/store';
 import { logOut } from './actions';
-import { LoginForm, NoteForm, RatingForm } from './forms';
+import { AutoSubmitSelect, LoginForm, NoteForm, RatingForm } from './forms';
 import { ratingLabel } from './review-labels';
 import { Icon, PanelRefresh, ReviewLink, ThreadBody } from './ui';
 import styles from './revision.module.css';
@@ -30,7 +30,7 @@ const uuid = (value: string | string[] | undefined) => {
   return parsed.success ? parsed.data : undefined;
 };
 const channelName: Record<string, string> = { whatsapp: 'WhatsApp', telegram: 'Telegram', voice: 'Voz' };
-const stateName: Record<string, string> = { open: 'Abierta', closed: 'Cerrada', escalated: 'Escalada', needs_human: 'Requiere atención' };
+const stateName: Record<string, string> = { open: 'Abierta', closed: 'Cerrada' };
 const date = new Intl.DateTimeFormat('es-AR', {
   day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
   timeZone: 'America/Argentina/Buenos_Aires',
@@ -160,11 +160,11 @@ export default async function ReviewPage({ searchParams }: {
               <div><input key={search} id="review-search" name="q" defaultValue={search} maxLength={80} placeholder="Nombre o últimos 4 del teléfono" />
                 <button className={styles.secondary} aria-label="Buscar"><Icon name="search" size={17} /></button></div>
               <label className={styles.chatStatus}>Estado del chat
-                <select name="estado" defaultValue={status}>
+                <AutoSubmitSelect key={status} name="estado" defaultValue={status}>
                   <option value="">Cualquiera</option>
                   <option value="open">Abiertas</option>
                   <option value="closed">Cerradas</option>
-                </select>
+                </AutoSubmitSelect>
               </label>
             </form>
             <nav className={styles.filters} aria-label="Resultado de venta">

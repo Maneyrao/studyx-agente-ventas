@@ -33,7 +33,9 @@ Thiago y Lucas pueden tener una cuenta admin cada uno. Gabi usa revisión.
    La identidad y el rol se comprueban en servidor. Una cuenta técnicamente
    válida que no aparece en la lista no entra. Quitar un UUID en la
    configuración efectiva revoca el acceso al panel. Las sesiones del panel
-   tienen como máximo una hora y no se renuevan automáticamente.
+   duran como máximo 8 horas en total: el token de acceso dura una hora y se
+   renueva con un token de refresco (cookie httpOnly) mientras la pestaña está
+   abierta. La renovación vuelve a comprobar la lista y el correo confirmado.
 5. Publicar sólo la pantalla de revisión y sus dependencias en
    `studyx-control-panel`. No publicar el repositorio entero ni su configuración
    de tareas del bot. El paquete separado exige un entorno Preview o Production
@@ -50,7 +52,8 @@ Thiago y Lucas pueden tener una cuenta admin cada uno. Gabi usa revisión.
   `review_signal_off_hot_path` (esta última la aplica Lucas) y habilitar
   `STUDYX_REVIEW_EVENTS_ENABLED=1` en el paquete de revisión. Hay un único
   trigger sobre `public.messages`: a nivel de sentencia (`AFTER INSERT ... FOR
-  EACH STATEMENT`), sin consultas a tablas ni vistas, que sólo emite una señal
+  EACH STATEMENT`), sin consultas a tablas ni vistas (sólo lee las filas de la propia
+  sentencia para descartar llamadas manuales), que emite una señal
   vacía por cada sentencia de inserción. No contiene contenido, datos de
   contacto ni identificadores del chat, y un error de la señal nunca rechaza el
   mensaje. El panel comprueba en servidor qué es visible al volver a leer y no
