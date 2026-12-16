@@ -42,7 +42,7 @@ describe('analyzeImage action', () => {
     expect(result).toEqual({
       status: 'ok',
       text: 'Comprobante de transferencia por USD 50.',
-      provider: 'gemini/gemini-2.5-flash',
+      provider: 'gemini/gemini-3.5-flash-lite',
       reason: null,
     });
     expect(JSON.stringify(result)).not.toContain('files.bpcontent.cloud');

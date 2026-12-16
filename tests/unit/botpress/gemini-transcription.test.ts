@@ -38,7 +38,7 @@ describe('transcribeWithGemini', () => {
     expect(result.status).toBe('ok');
     if (result.status === 'ok') {
       expect(result.text).toBe('Hola, quería saber los precios.');
-      expect(result.provider).toBe('gemini/gemini-2.5-flash');
+      expect(result.provider).toBe('gemini/gemini-3.5-flash-lite');
     }
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
@@ -60,7 +60,7 @@ describe('transcribeWithGemini', () => {
     expect(inlinePart.inline_data.data).toBe(Buffer.from(AUDIO_BYTES).toString('base64'));
   });
 
-  it('places the API key in the query string, not the body', async () => {
+  it('keeps the API key out of URLs and request bodies', async () => {
     const fetchImpl = mockOk('ok');
     await transcribeWithGemini({
       audio_bytes: AUDIO_BYTES,
@@ -69,7 +69,8 @@ describe('transcribeWithGemini', () => {
       fetch_impl: fetchImpl,
     });
     const url = (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0][0] as string;
-    expect(url).toContain('key=sk-my-secret');
+    expect(url).not.toContain('sk-my-secret');
+    expect((fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1].headers['x-goog-api-key']).toBe('sk-my-secret');
     const body = JSON.parse(
       (fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls[0][1].body,
     );
@@ -112,7 +113,7 @@ describe('transcribeWithGemini', () => {
       fetch_impl: mockHttpError(429, 'rate limited'),
     });
     expect(result.status).toBe('failed');
-    if (result.status === 'failed') expect(result.reason.startsWith('HTTP_429')).toBe(true);
+    if (result.status === 'failed') expect(result.reason).toBe('HTTP_429');
   });
 
   it('returns failed with NETWORK_ERROR when fetch throws', async () => {

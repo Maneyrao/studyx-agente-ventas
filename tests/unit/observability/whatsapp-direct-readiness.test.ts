@@ -31,4 +31,10 @@ describe('actual direct channel readiness',()=>{
   expect(report.checks.find(c=>c.name==='channel_scope')).toMatchObject({required:true,ready:false,reason:'CHANNEL_SCOPE_INVALID_JSON_PARSE'});
   expect(inspectWhatsAppDirectEnvironment({...env,WHATSAPP_CLOUD_PHONE_NUMBER_ID:'203'}).checks.find(c=>c.name==='channel_scope')?.reason).toBe('CHANNEL_SCOPE_MISMATCH');
  });
+ it('checks the Gemini key for audio fallback even when using the built-in model',()=>{
+  const audio = (key:string) => inspectWhatsAppDirectEnvironment({...env,AUDIO_TRANSCRIPTION_PRIMARY_PROVIDER:'groq',
+   AUDIO_TRANSCRIPTION_FALLBACK_PROVIDER:'gemini',GROQ_API_KEY:'fixture',GEMINI_API_KEY:key}).checks.find(c=>c.name==='audio')?.ready;
+  expect(audio('fixture')).toBe(true);
+  expect(audio('')).toBe(false);
+ });
 });

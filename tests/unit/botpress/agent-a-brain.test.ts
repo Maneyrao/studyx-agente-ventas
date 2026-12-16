@@ -2836,6 +2836,21 @@ describe('Agent A Brain V1', () => {
     expect(body.generationConfig.responseSchema).toBeUndefined();
   });
 
+  it('uses Flash-Lite by default and keeps a Gemini rejection free of request and response data', async () => {
+    const {generateGeminiAgentATurnProposalV1} = await import('../../../botpress-agent/src/lib/conversation/agent-a-brain');
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const request = vi.fn<typeof fetch>().mockResolvedValue(new Response('private body', {status:404}));
+    vi.stubGlobal('fetch', request);
+    try {
+      await expect(generateGeminiAgentATurnProposalV1({
+        context: context(), apiKey: 'private-key', signal: new AbortController().signal,
+      })).rejects.toMatchObject({code:'BRAIN_GEMINI_HTTP_404'});
+      expect(request.mock.calls[0][0]).toContain('/models/gemini-3.5-flash-lite:generateContent');
+      expect(request.mock.calls[0][0]).not.toContain('private-key');
+      expect(JSON.parse(String(warning.mock.calls[0][0]))).toEqual({event:'gemini.http_error', operation:'brain', status:404});
+    } finally { warning.mockRestore(); }
+  });
+
   it('classifies a 429 without retrying when Retry-After exceeds the remaining deadline', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(providerResponse(
       429, { error: { message: 'secret provider body' } }, { 'retry-after': '10' },
