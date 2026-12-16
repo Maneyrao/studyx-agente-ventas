@@ -63,18 +63,29 @@ export async function listReviewConversations(search: string, status: string, sa
 }
 
 // Next unrated chat in list order (older than `after`), else the newest unrated one.
-export async function nextUnratedConversation(after: { at: string; id: string }) {
+export async function nextUnratedConversation(
+  after: { at: string; id: string }, search: string, status: string, sale: ReviewSaleFilter,
+) {
   const db = database();
+  // Same search, status and sale filters as the list.
   const [older] = await db<{ id: string }[]>`
-    SELECT id FROM studyx_review.conversation_index
-    WHERE rating IS NULL AND (last_turn_at, id) < (${after.at}::timestamptz, ${after.id}::uuid)
-    ORDER BY last_turn_at DESC, id DESC LIMIT 1
+    SELECT c.id FROM studyx_review.conversation_index c
+    WHERE c.rating IS NULL AND (c.last_turn_at, c.id) < (${after.at}::timestamptz, ${after.id}::uuid)
+      AND (${search} = '' OR strpos(lower(coalesce(c.contact_name, '')), lower(${search})) > 0
+       OR c.phone_suffix = ${search})
+      AND (${status} = '' OR c.status = ${status})
+      AND (${sale} = '' OR c.purchased = (${sale} = 'paid'))
+    ORDER BY c.last_turn_at DESC, c.id DESC LIMIT 1
   `;
   if (older) return older.id;
   const [newest] = await db<{ id: string }[]>`
-    SELECT id FROM studyx_review.conversation_index
-    WHERE rating IS NULL AND id <> ${after.id}::uuid
-    ORDER BY last_turn_at DESC, id DESC LIMIT 1
+    SELECT c.id FROM studyx_review.conversation_index c
+    WHERE c.rating IS NULL AND c.id <> ${after.id}::uuid
+      AND (${search} = '' OR strpos(lower(coalesce(c.contact_name, '')), lower(${search})) > 0
+       OR c.phone_suffix = ${search})
+      AND (${status} = '' OR c.status = ${status})
+      AND (${sale} = '' OR c.purchased = (${sale} = 'paid'))
+    ORDER BY c.last_turn_at DESC, c.id DESC LIMIT 1
   `;
   return newest?.id ?? null;
 }

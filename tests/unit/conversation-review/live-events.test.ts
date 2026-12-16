@@ -77,4 +77,33 @@ describe('panel realtime subscription', () => {
       await vi.waitFor(() => expect(state).toHaveBeenLastCalledWith(true));
     } finally { stream.close(); }
   });
+
+  it('retries with backoff after the channel closes, while the tab is visible', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal('window', new EventTarget());
+      vi.stubGlobal('document', Object.assign(new EventTarget(), { hidden: false }));
+      mocks.session.mockResolvedValue({ url: 'https://test.invalid', key: 'public-key', token: 'user-token' });
+      const statuses: ((s: string) => void)[] = [];
+      const channel = {
+        on: vi.fn(() => channel),
+        subscribe: vi.fn((status: (s: string) => void) => { statuses.push(status); status('SUBSCRIBED'); }),
+      };
+      mocks.client.mockReturnValue({
+        realtime: { setAuth: vi.fn(async () => {}), disconnect: vi.fn() }, channel: vi.fn(() => channel),
+      });
+      const stream = subscribeToReviewEvents(vi.fn(), vi.fn());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.session).toHaveBeenCalledTimes(1);
+      statuses[0]('CLOSED');
+      await vi.advanceTimersByTimeAsync(1999);
+      expect(mocks.session).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(mocks.session).toHaveBeenCalledTimes(2);
+      stream.close();
+      statuses[1]('CLOSED');
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(mocks.session).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
 });

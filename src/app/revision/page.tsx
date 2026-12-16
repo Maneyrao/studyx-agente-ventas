@@ -136,7 +136,7 @@ export default async function ReviewPage({ searchParams }: {
     listReviewMessages(active.id, focus ?? olderMessages, Boolean(focus)),
     listReviewNotes(active.id, olderNotes),
     showDiagnostics ? listReviewDiagnostics(active.id, member) : [],
-    nextUnratedConversation({ at: active.last_turn_at, id: active.id }),
+    nextUnratedConversation({ at: active.last_turn_at, id: active.id }, search, status, sale),
   ]) : [null, null, [], null];
   const notedCounts = active && messages ? await listNotedMessageCounts(active.id, messages.rows.map(row => row.id)) : {};
   const rowHrefs = index.rows.map(row => href({ ...listParams, chat: row.id }));

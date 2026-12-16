@@ -28,6 +28,10 @@ const lucas = '10000000-0000-4000-8000-000000000002';
 const unknown = '10000000-0000-4000-8000-000000000003';
 const allowlist = JSON.stringify({ [gabi]: { name: 'Gabi', role: 'reviewer' }, [lucas]: { name: 'Lucas', role: 'admin' } });
 const user = (id: string) => ({ id, email_confirmed_at: '2026-12-02', user_metadata: { role: 'admin' } });
+const jwt = (loginAt: number | null) => {
+  const body = { amr: loginAt === null ? [] : [{ method: 'password', timestamp: loginAt + 30 }, { method: 'password', timestamp: loginAt }] };
+  return `h.${Buffer.from(JSON.stringify(body)).toString('base64url')}.s`;
+};
 const form = () => {
   const input = new FormData();
   input.set('noteId', '10000000-0000-4000-8000-000000000004');
@@ -113,25 +117,49 @@ describe('private conversation review', () => {
     expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', '', expect.objectContaining({ maxAge: 0 }));
   });
 
-  it('renews with the refresh token without extending the absolute end, and rechecks membership', async () => {
-    const until = Math.floor(Date.now() / 1000) + 600;
-    auth.cookieGet.mockReturnValue({ value: `${until}:old-refresh` });
-    auth.refreshSession.mockResolvedValue({ data: { user: user(gabi), session: {
-      access_token: 'new-access', refresh_token: 'new-refresh', expires_in: 3600,
+  it('renews with the refresh token, capping the session by the login time signed in the token', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    const renewed = (id: string, loginAt: number | null) => ({ data: { user: user(id), session: {
+      access_token: jwt(loginAt), refresh_token: 'new-refresh', expires_in: 3600,
     } }, error: null });
+    auth.cookieGet.mockReturnValue({ value: `${now + 600}:old-refresh` });
+    auth.refreshSession.mockResolvedValue(renewed(gabi, now - 3600));
     expect(await renewReviewSession()).toBe(true);
     expect(auth.refreshSession).toHaveBeenCalledWith({ refresh_token: 'old-refresh' });
-    expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', `${until}:new-refresh`,
+    expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', `${now - 3600 + 8 * 3600}:new-refresh`,
       expect.objectContaining({ maxAge: expect.any(Number) }));
-    auth.refreshSession.mockResolvedValue({ data: { user: user(unknown), session: {
-      access_token: 'x', refresh_token: 'y', expires_in: 3600,
-    } }, error: null });
-    expect(await renewReviewSession()).toBe(false);
-    auth.cookieGet.mockReturnValue({ value: `${Math.floor(Date.now() / 1000) - 5}:old-refresh` });
+    expect(auth.signOut).not.toHaveBeenCalled();
+    // Member removed from the allowlist, or no signed login time: refused and the new session revoked.
+    for (const result of [renewed(unknown, now), renewed(gabi, null)]) {
+      auth.signOut.mockClear();
+      auth.cookieSet.mockClear();
+      auth.refreshSession.mockResolvedValue(result);
+      expect(await renewReviewSession()).toBe(false);
+      expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+      expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_session', '', expect.objectContaining({ maxAge: 0 }));
+    }
+  });
+
+  it('denies renewal past 8 hours even if the cookie end is tampered with', async () => {
+    const now = Math.floor(Date.now() / 1000);
+    auth.cookieGet.mockReturnValue({ value: `${now + 99999}:old-refresh` });
     auth.refreshSession.mockResolvedValue({ data: { user: user(gabi), session: {
-      access_token: 'x', refresh_token: 'y', expires_in: 3600,
+      access_token: jwt(now - 9 * 3600), refresh_token: 'new-refresh', expires_in: 3600,
     } }, error: null });
     expect(await renewReviewSession()).toBe(false);
+    expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+    expect(auth.cookieSet).not.toHaveBeenCalledWith('studyx_review_session', 'new-access', expect.anything());
+    expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', '', expect.objectContaining({ maxAge: 0 }));
+  });
+
+  it('revokes through the refresh token on logout when the access cookie is gone', async () => {
+    auth.cookieGet.mockImplementation((name: string) =>
+      name === 'studyx_review_refresh' ? { value: '99:test-refresh' } : undefined);
+    auth.refreshSession.mockResolvedValue({ data: {}, error: null });
+    await signOutReviewer();
+    expect(auth.refreshSession).toHaveBeenCalledWith({ refresh_token: 'test-refresh' });
+    expect(auth.signOut).toHaveBeenCalledWith({ scope: 'local' });
+    expect(auth.cookieSet).toHaveBeenCalledWith('studyx_review_refresh', '', expect.objectContaining({ maxAge: 0 }));
   });
 
   it('refuses to write without verified membership and attributes notes on the server', async () => {

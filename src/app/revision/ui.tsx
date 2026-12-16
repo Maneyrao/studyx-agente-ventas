@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useTransition, type ComponentProps, type ReactNode } from 'react';
 import { renewReviewSession } from './actions';
 import { subscribeToReviewEvents } from './live-events';
+import { startSessionRenewal } from './session-renewal';
 import styles from './revision.module.css';
 
 const paths = {
@@ -38,7 +39,6 @@ export function ReviewLink({ children, className, ...props }: ComponentProps<typ
 }
 
 const refreshEvery = 15_000;
-const renewEvery = 40 * 60_000;
 
 export function PanelRefresh() {
   const router = useRouter();
@@ -101,19 +101,7 @@ export function PanelRefresh() {
   useEffect(() => { later.current = () => refresh(); }, [refresh]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  useEffect(() => {
-    // Keep the session alive while the tab is in use. Failures are ignored: saving retries once.
-    let last = Date.now();
-    const renew = () => {
-      if (document.hidden) return;
-      last = Date.now();
-      void renewReviewSession().catch(() => {});
-    };
-    const onVisible = () => { if (Date.now() - last > 5 * 60_000) renew(); };
-    const interval = setInterval(renew, renewEvery);
-    document.addEventListener('visibilitychange', onVisible);
-    return () => { clearInterval(interval); document.removeEventListener('visibilitychange', onVisible); };
-  }, []);
+  useEffect(() => startSessionRenewal(renewReviewSession, () => reconnect.current(true)), []);
 
   useEffect(() => {
     // These handlers only release an event already received. No scheduled reads.
@@ -172,10 +160,10 @@ export function ReviewShortcuts({ hrefs, index }: { hrefs: string[]; index: numb
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const target = event.target as HTMLElement | null;
-      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
+      if (event.repeat || event.isComposing || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey
         || target?.closest('input, textarea, select, [contenteditable="true"]')) return;
       const list = hrefList ? hrefList.split('\n') : [];
-      if (event.key === 'j') go(list[Math.min(index + 1, list.length - 1)]);
+      if (event.key === 'j') { if (index < list.length - 1) go(list[index + 1]); }
       else if (event.key === 'k' && index > 0) go(list[index - 1]);
       else if (event.key === 'n') {
         const note = document.querySelector<HTMLTextAreaElement>('#review-note');

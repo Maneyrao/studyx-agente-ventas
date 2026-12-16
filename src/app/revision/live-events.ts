@@ -3,11 +3,14 @@
 import { startReviewEvents } from './actions';
 
 const topic = 'studyx-panel-activity-v1';
+const backoff = [2000, 5000, 15000];
 
 export function subscribeToReviewEvents(onSignal: () => void, onConnection: (connected: boolean) => void) {
   let disposed = false;
   let connecting = false;
   let closeSocket: (() => void) | undefined;
+  let attempt = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   async function start() {
     if (disposed || connecting || closeSocket || document.hidden) return;
@@ -30,10 +33,16 @@ export function subscribeToReviewEvents(onSignal: () => void, onConnection: (con
         .subscribe((status) => {
           if (disposed || !current) return;
           onConnection(status === 'SUBSCRIBED');
+          if (status === 'SUBSCRIBED') attempt = 0;
           if (status === 'CLOSED' || status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
             // Drop the dead socket so the next retry reconnects with fresh credentials.
             close();
             if (closeSocket === close) closeSocket = undefined;
+            // Retry a few times with backoff while the tab is visible.
+            if (attempt < backoff.length) {
+              clearTimeout(timer);
+              timer = setTimeout(() => { void start(); }, backoff[attempt++]);
+            }
           }
           // Catch messages committed between SSR and subscription, or during a disconnect.
           if (status === 'SUBSCRIBED') onSignal();
@@ -58,6 +67,7 @@ export function subscribeToReviewEvents(onSignal: () => void, onConnection: (con
   document.addEventListener('visibilitychange', auto);
   return { retry, close: () => {
     disposed = true;
+    clearTimeout(timer);
     window.removeEventListener('online', auto);
     document.removeEventListener('visibilitychange', auto);
     closeSocket?.();

@@ -74,20 +74,45 @@ export async function signInReviewer(email: string, password: string) {
   return writeSession(session, Math.floor(Date.now() / 1000) + sessionSeconds);
 }
 
-// Exchange the refresh token for a new access token, re-checking the allowlist.
+// Oldest authentication time (seconds) in the access token's `amr` claim, as issued by Supabase.
+function loginTimestamp(accessToken: string) {
+  try {
+    const payload = JSON.parse(Buffer.from(accessToken.split('.')[1] ?? '', 'base64url').toString('utf8')) as
+      { amr?: { timestamp?: unknown }[] };
+    const times = (payload.amr ?? []).map(entry => entry.timestamp).filter((t): t is number => typeof t === 'number');
+    return times.length ? Math.min(...times) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function clearCookies() {
+  const jar = await cookies();
+  for (const name of [reviewCookie, refreshCookie]) jar.set(name, '', {
+    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
+    path: cookiePath, maxAge: 0,
+  });
+}
+
+// Exchange the refresh token for a new access token, re-checking the allowlist. The 8 hour cap
+// comes from the login time signed by Supabase, not from anything stored in the browser.
 export async function renewReviewer() {
   const settings = config();
   const stored = (await cookies()).get(refreshCookie)?.value;
-  if (!settings || !stored) return null;
-  const split = stored.indexOf(':');
-  const until = Number(stored.slice(0, split));
-  const refresh_token = stored.slice(split + 1);
-  if (split < 1 || !Number.isFinite(until) || !refresh_token) return null;
-  const { data, error } = await authClient(settings).refreshSession({ refresh_token });
+  const refresh_token = stored?.slice(stored.indexOf(':') + 1);
+  if (!settings || !stored || !refresh_token) return null;
+  const auth = authClient(settings);
+  const { data, error } = await auth.refreshSession({ refresh_token });
   const { user, session } = data;
-  if (error || !session || !user || user.is_anonymous || !user.email_confirmed_at) return null;
-  const member = reviewMemberFor(user.id, settings.allowlist);
-  return member && await writeSession(session, until) ? member : null;
+  if (error || !session) return null;
+  const loginAt = loginTimestamp(session.access_token);
+  const member = user && !user.is_anonymous && user.email_confirmed_at
+    ? reviewMemberFor(user.id, settings.allowlist) : null;
+  if (member && loginAt !== null && await writeSession(session, loginAt + sessionSeconds)) return member;
+  // Rejected: revoke the freshly rotated session before dropping the cookies.
+  try { await auth.signOut({ scope: 'local' }); } catch { /* cookies are cleared regardless */ }
+  await clearCookies();
+  return null;
 }
 
 export async function signOutReviewer() {
@@ -96,18 +121,16 @@ export async function signOutReviewer() {
   try {
     const settings = config();
     const access_token = jar.get(reviewCookie)?.value;
-    const refresh_token = jar.get(refreshCookie)?.value?.split(':').slice(1).join(':');
-    if (settings && access_token && refresh_token) {
+    const stored = jar.get(refreshCookie)?.value;
+    const refresh_token = stored?.slice(stored.indexOf(':') + 1);
+    if (settings && refresh_token) {
       const auth = authClient(settings);
-      await auth.setSession({ access_token, refresh_token });
+      if (access_token) await auth.setSession({ access_token, refresh_token });
+      else await auth.refreshSession({ refresh_token });
       await auth.signOut({ scope: 'local' });
     }
   } catch {
     // Best effort: the browser cookies below are cleared regardless.
   }
-  // Clear both browser cookies on this same path.
-  for (const name of [reviewCookie, refreshCookie]) jar.set(name, '', {
-    httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax',
-    path: cookiePath, maxAge: 0,
-  });
+  await clearCookies();
 }
