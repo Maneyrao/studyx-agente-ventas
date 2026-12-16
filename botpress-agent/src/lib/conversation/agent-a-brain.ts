@@ -1,6 +1,6 @@
 import { rejectedProfileValuesInReplyV1 } from './contact-profile-receipt-claims';
 import { COURSE_MENTION_ROLES_V1 } from '../../../../src/shared/conversation/course-mentions';
-import { messagesWithoutExactCallOfferV1 } from '../../../../src/shared/conversation/call-offer-format';
+import { PROACTIVE_CALL_OFFER_LIMIT_V1, messagesWithoutExactCallOfferV1 } from '../../../../src/shared/conversation/call-offer-format';
 import { interpretsCall, canInterpretAvailability, matchesCurrentAvailabilityEvidence } from '../../../../src/shared/conversation/call-availability';
 import { claimsImmediateCallDispatchV1 } from '../../../../src/shared/conversation/call-dispatch-claim';
 import { SUPPORT_ISSUE_KINDS_V1 } from '../../../../src/shared/conversation/support-hold';
@@ -2521,7 +2521,7 @@ export function validateAgentATurnProposalV1(input: {
     && solicitsACallV1(declaredCallOffer, true)
     || !requestedCallNow && input.proposal.response.messages.some((message) => solicitsACallV1(message))
   if (offersACall && !callRequestSupported && (!input.context.capabilities.may_offer_call
-    || input.context.commercial_state.call_offer_count >= 2)) {
+    || input.context.commercial_state.call_offer_count >= PROACTIVE_CALL_OFFER_LIMIT_V1)) {
     rejections.push({ code: 'CALL_BUDGET_EXHAUSTED', subject: 'call_offer' })
   }
 

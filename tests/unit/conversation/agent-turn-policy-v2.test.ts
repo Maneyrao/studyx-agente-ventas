@@ -1758,7 +1758,8 @@ describe('plannerless Agent A authority', () => {
     });
   });
 
-  it('counts a useful later invitation as the second and final call offer', () => {
+  // Owner rule 2026-12-16: the one proactive invitation is also the last (it used to allow a second).
+  it('refuses a later invitation once the one proactive offer was made', () => {
     const result = authorize({
       customerText: 'Contame cuánto dura.',
       state: state({ selected_offering_code: 'redes_informaticas', stage: 'course_selected',
@@ -1769,10 +1770,20 @@ describe('plannerless Agent A authority', () => {
         used_fact_ids: ['offering:redes_informaticas:duration:v1'],
       }),
     });
-    expect(result).toMatchObject({
-      ok: true,
-      transition: { call_offer_count: 2, call_offer_status: 'offered', awaiting_reply: 'call_or_chat' },
+    expect(result).toMatchObject({ ok: false, reasons: ['CALL_OFFER_NOT_AUTHORIZED'] });
+  });
+  it('counts the first useful invitation as the one and only proactive offer', () => {
+    const result = authorize({
+      customerText: 'Contame cuánto dura.',
+      state: state({ selected_offering_code: 'redes_informaticas', stage: 'course_selected' }),
+      proposal: proposal({
+        move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
+        response: { messages: ['Tiene 16 clases.'], call_offer: 'Si querés, podemos coordinar una llamada.' },
+        used_fact_ids: ['offering:redes_informaticas:duration:v1'],
+      }),
     });
+    expect(result).toMatchObject({ ok: true,
+      transition: { call_offer_count: 1, call_offer_status: 'offered', awaiting_reply: 'call_or_chat' } });
   });
   it('does not count a confirmed call acknowledgement as another optional offer', () => {
     const result = authorize({

@@ -909,7 +909,7 @@ describe('Agent A Brain V1', () => {
     const current = context();
     current.customer.display_name = 'Lucia';
     current.turn.batch_messages[0].text = 'Contame en detalle que incluye.';
-    current.commercial_state.call_offer_count = 1;
+    current.commercial_state.call_offer_count = 0;
     current.commercial_state.call_offer_status = 'offered';
     current.commercial_state.awaiting_reply = 'none';
     const embeddedReminder = parseAgentATurnProposalV1(proposal({
@@ -925,6 +925,20 @@ describe('Agent A Brain V1', () => {
       planned_fact_ids: embeddedReminder.used_fact_ids,
       rejection_id: '00000000-0000-4000-8000-000000000013',
     })).toBeNull();
+  });
+
+  it('refuses a second proactive invitation once one was made (owner rule 2026-12-16)', () => {
+    const current = context();
+    current.turn.batch_messages[0].text = 'Contame en detalle que incluye.';
+    current.commercial_state.call_offer_count = 1;
+    current.commercial_state.call_offer_status = 'offered';
+    const second = parseAgentATurnProposalV1(proposal({
+      response: { messages: ['Te explico el contenido. Si quieres, tambien podemos verlo en una llamada.'], call_offer: null },
+    }), current);
+    expect(validateAgentATurnProposalV1({
+      proposal: second, context: current, planned_fact_ids: second.used_fact_ids,
+      rejection_id: '00000000-0000-4000-8000-000000000013',
+    })?.rejections).toContainEqual({ code: 'CALL_BUDGET_EXHAUSTED', subject: 'call_offer' });
   });
 
   it('does not extract or rewrite a natural reminder authored inside the messages', () => {

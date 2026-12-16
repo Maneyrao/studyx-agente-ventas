@@ -2120,15 +2120,21 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
       if (isTurnEvidencePersistenceError(initialCommitError)) throw initialCommitError
         if (!(initialCommitError instanceof Error)) throw initialCommitError
       const rejectedProposal = agentTurnV2Commit?.proposal ?? null
-      const repairContext = agentABrainContext
-      const rejection = rejectedProposal !== null && repairContext !== null
+      const rejection = rejectedProposal !== null && agentABrainContext !== null
         ? backendCommitTurnRejectionV1({
             error: initialCommitError,
             proposal: rejectedProposal,
-            context: repairContext,
+            context: agentABrainContext,
             rejectionId: randomUUID(),
           })
         : null
+      // When the backend itself refuses the invitation, the mandatory second-reply
+      // requirement must not survive into the repair: the model would be asked for
+      // an offer the backend will not deliver (a trapped turn).
+      const backendRefusedCallOffer = rejection?.rejections.some((reason) => reason.code === 'CALL_BUDGET_EXHAUSTED' || reason.subject === 'call_offer') === true
+      const repairContext = agentABrainContext !== null && backendRefusedCallOffer
+        ? { ...agentABrainContext, capabilities: { ...agentABrainContext.capabilities, may_offer_call: false, call_offer_required: undefined } }
+        : agentABrainContext
 
       journal.capture({ kind: 'backend_turn_rejection', rejection, code: errorCode(initialCommitError) })
       await journal.flush()

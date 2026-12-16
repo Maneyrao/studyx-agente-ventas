@@ -528,7 +528,7 @@ describe('plannerless natural evidence regression', () => {
     expect(workflowCallRequest(text, false)).toBe(true);
   });
 
-  it('treats a prior refusal as turn-local and allows a later contextual reminder without forcing it', () => {
+  it('treats a prior refusal as turn-local, but the spent proactive invitation allows no later reminder', () => {
     const current = {
       schema_version: 1,
       turn: {
@@ -558,10 +558,11 @@ describe('plannerless natural evidence regression', () => {
       },
     } satisfies AgentAContextV1;
 
+    // Owner rule 2026-12-16: one proactive invitation per conversation (it used to allow a second here).
     expect(evaluateCallOfferTurnPolicyV1({ context: current })).toMatchObject({
       offer_required: false,
-      offer_allowed: true,
-      reason: 'SECOND_DETAILS_REQUEST',
+      offer_allowed: false,
+      reason: 'CALL_OFFER_LIMIT_REACHED',
     });
 
     const sameTurnRefusal: AgentAContextV1 = {
@@ -602,7 +603,7 @@ describe('plannerless natural evidence regression', () => {
     });
   });
 
-  it('keeps natural turn evidence, the second-offer ledger and its physical boundary aligned', async () => {
+  it('keeps natural turn evidence, the one-offer ledger and its physical boundary aligned', async () => {
     expect.soft(extractContactIdentity(
       'Me llamo Camila y quiero estudiar Marketing Digital.',
     ).name).toBe('Camila');
@@ -618,9 +619,9 @@ describe('plannerless natural evidence regression', () => {
 
     const state = {
       ...createDefaultConversationStateV1(identity),
-      call_offer_count: 1 as const,
-      call_offer_status: 'offered' as const,
-      awaiting_reply: 'call_or_chat' as const,
+      call_offer_count: 0 as const,
+      call_offer_status: 'not_offered' as const,
+      awaiting_reply: 'none' as const,
     };
     const authority = authorizeAgentTurnV2({
       proposal,
@@ -641,7 +642,7 @@ describe('plannerless natural evidence regression', () => {
     });
     expect.soft(authority).toMatchObject({
       ok: true,
-      transition: { call_offer_count: 2, call_offer_status: 'offered' },
+      transition: { call_offer_count: 1, call_offer_status: 'offered' },
     });
 
     const context: AgentAContextV1 = {
@@ -657,9 +658,9 @@ describe('plannerless natural evidence regression', () => {
         selected_payment_plan: null,
         stage: 'exploring',
         call_preference: 'unknown',
-        call_offer_status: 'offered',
-        call_offer_count: 1,
-        awaiting_reply: 'call_or_chat',
+        call_offer_status: 'not_offered',
+        call_offer_count: 0,
+        awaiting_reply: 'none',
         payment_reported: false,
       },
       catalog: {
@@ -762,8 +763,8 @@ describe('plannerless natural evidence regression', () => {
     };
     expect.soft(evaluateCallOfferTurnPolicyV1({ context })).toMatchObject({
       offer_required: false,
-      offer_allowed: true,
-      reason: 'SECOND_PRICE_OBJECTION',
+      offer_allowed: false,
+      reason: 'CALL_OFFER_LIMIT_REACHED',
     });
 
     expect.soft(solicitsACallV1(

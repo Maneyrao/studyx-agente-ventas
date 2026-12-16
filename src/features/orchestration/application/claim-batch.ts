@@ -33,6 +33,7 @@ import {
   classifyBatchSalesSignal,
 } from '../domain/sales-signal';
 import { evaluateCallOfferPolicy } from '../domain/call-offer-policy';
+import { PROACTIVE_CALL_OFFER_LIMIT_V1 } from '@/shared/conversation/call-offer-format';
 import {
   resolveAgentLoopModeV3,
   type AgentLoopModeV3,
@@ -285,6 +286,7 @@ export interface ClaimedTurn {
     /** Complete interventions dedicated to the conversational brain. */
     readonly logical_recent_turns?: RecentTurn[];
     readonly prior_lead_replies?: number;
+    readonly prior_agent_replies?: number;
     readonly silence_offer_reserved?: boolean;
     readonly summary: { text: string | null; version: number; updated_at: string | null };
     readonly selected_memories: RetrievedMemory[];
@@ -1284,6 +1286,12 @@ export async function claimBatch(
     };
     deterministic_route = 'call_direct_request';
   }
+  // Owner rule 2026-12-16: once the one proactive invitation was made, the agent
+  // never offers again; only the customer's own request opens a call.
+  if ((conversationStateV1?.call_offer_count ?? 0) >= PROACTIVE_CALL_OFFER_LIMIT_V1) {
+    salesContext = { ...salesContext,
+      allowed_actions: salesContext.allowed_actions.filter((action) => action !== 'offer_call') };
+  }
   // A call fast path has no conversational recovery. Preserve the customer's
   // call intent as structured context while Agent A asks naturally for an
   // internationally callable number. This also gives provider-failure
@@ -1365,6 +1373,7 @@ export async function claimBatch(
       recent_turns: recentTurns,
       logical_recent_turns: logicalRecentTurns,
       prior_lead_replies: core.prior_lead_replies,
+      prior_agent_replies: core.prior_agent_replies,
       silence_offer_reserved: core.silence_offer_reserved,
       summary: facts.summary,
       selected_memories,

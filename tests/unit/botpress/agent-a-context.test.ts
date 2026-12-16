@@ -4,6 +4,7 @@ import {
   bindCurrentConversationalIntentToMoveV1,
   buildAgentAContextV1,
 } from '../../../botpress-agent/src/lib/conversation/agent-a-context';
+import { SUPPORT_ISSUE_KINDS_V1 } from '@/shared/conversation/support-hold';
 import type { ClaimedTurn } from '../../../botpress-agent/src/schemas/contracts';
 import type { ConversationMoveV1 } from '../../../botpress-agent/src/schemas/conversation-pipeline';
 import { resolveAgentAPlannerlessProposalV2 } from '../../../botpress-agent/src/lib/conversation/resolve-agent-a-plannerless';
@@ -2141,6 +2142,9 @@ describe('alcance del turno actual', () => {
       selected_payment_plan: null,
       stage: 'course_selected',
       awaiting_reply: 'none',
+      // Rule 2026-12-16: one proactive invitation only; a spent one revokes may_offer_call.
+      call_offer_status: 'not_offered',
+      call_offer_count: 0,
     };
     return turn;
   }
@@ -2942,5 +2946,56 @@ describe('open purchases projection', () => {
     const claimed = claimedTurn();
     claimed.open_purchases = [purchase];
     expect(JSON.stringify(buildAgentAContextV1(claimed)!.commercial_state.open_purchases)).not.toMatch(/https?:/u);
+  });
+});
+
+const SUPPORT_KIND = SUPPORT_ISSUE_KINDS_V1[0];
+
+describe('Second real reply: mandatory call invitation (owner rule 2026-12-16)', () => {
+  function reply(prior: number | undefined, change: (claimed: ClaimedTurn) => void = () => undefined) {
+    const claimed = claimedTurn();
+    if (prior !== undefined) claimed.context.prior_agent_replies = prior;
+    claimed.context.batch_messages = [{ id: UUID, conversation_seq: 11, content: 'Cuánto cuesta?', created_at: NOW, message_type: 'text' }];
+    claimed.sales_context.open_call_offer = null;
+    claimed.conversation_state_v1 = { ...claimed.conversation_state_v1!, call_offer_status: 'not_offered',
+      call_offer_count: 0, awaiting_reply: 'none', call_preference: 'unknown' };
+    change(claimed);
+    return buildAgentABrainContext(claimed);
+  }
+  const buildAgentABrainContext = (claimed: ClaimedTurn) => buildAgentAContextV1(claimed);
+
+  it.each([[0, 1, false], [1, 2, true], [2, 3, false], [3, 4, false]] as const)(
+    'prior real replies=%i is reply %i, required=%s', (prior, number, isRequired) => {
+      const context = reply(prior);
+      expect(context?.continuity?.agent_reply_number).toBe(number);
+      expect(context?.capabilities.call_offer_required).toBe(isRequired ? true : undefined);
+    });
+
+  it('is not required, and carries no number, when the count is unknown', () => {
+    const context = reply(undefined);
+    expect(context?.continuity?.agent_reply_number).toBeUndefined();
+    expect(context?.capabilities.call_offer_required).toBeUndefined();
+  });
+
+  it.each([
+    ['an offer was already made', (c: ClaimedTurn) => { c.conversation_state_v1 = { ...c.conversation_state_v1!, call_offer_count: 1, call_offer_status: 'offered' }; }],
+    ['the customer chose chat', (c: ClaimedTurn) => { c.conversation_state_v1 = { ...c.conversation_state_v1!, call_preference: 'chat' }; }],
+    ['the customer declined', (c: ClaimedTurn) => { c.conversation_state_v1 = { ...c.conversation_state_v1!, call_preference: 'declined', call_offer_status: 'declined' }; }],
+    ['the customer accepted a call', (c: ClaimedTurn) => { c.conversation_state_v1 = { ...c.conversation_state_v1!, call_preference: 'call', call_offer_status: 'accepted' }; }],
+    ['a call is active', (c: ClaimedTurn) => { c.sales_context.active_call = { call_id: UUID, status: 'in_progress' } as never; }],
+    ['a silence invitation is reserved', (c: ClaimedTurn) => { c.context.silence_offer_reserved = true; }],
+    ['checkout is open', (c: ClaimedTurn) => { c.conversation_state_v1 = { ...c.conversation_state_v1!, awaiting_reply: 'contact_details' }; }],
+  ])('is not required when %s', (_name, change) => {
+    expect(reply(1, change)?.capabilities.call_offer_required).toBeUndefined();
+  });
+
+  it('is not required on a support hold', () => {
+    expect(reply(1, (c) => { c.support_hold = { status: 'open', kind: SUPPORT_KIND, opened_at: NOW } as never; })?.capabilities.call_offer_required).toBeUndefined();
+  });
+
+  it('after one proactive invitation may_offer_call is false', () => {
+    const context = reply(3, (c) => { c.conversation_state_v1 = { ...c.conversation_state_v1!, call_offer_count: 1, call_offer_status: 'offered' }; });
+    expect(context?.capabilities.may_offer_call).toBe(false);
+    expect(context?.commercial_state.call_offer_count).toBe(1);
   });
 });
