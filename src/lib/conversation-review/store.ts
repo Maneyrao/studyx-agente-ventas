@@ -1,7 +1,8 @@
 import postgres from 'postgres';
 import {
   encodeReviewListCursor, mayChangeRating, mayReadDiagnostics, type ReviewListCursor, type ReviewMember, type ReviewNoteInput,
-  type ReviewRating, type ReviewRatingFilter, type ReviewRatingInput, type ReviewSaleFilter,
+  type ReviewOutcome, type ReviewOutcomeDetail, type ReviewOutcomeFilter, type ReviewRating, type ReviewRatingFilter,
+  type ReviewRatingInput, type ReviewReason, type ReviewReasonInput,
 } from './access';
 
 let pool: postgres.Sql | undefined;
@@ -21,6 +22,8 @@ type Conversation = {
   id: string; contact_name: string | null; phone_suffix: string; channel: string;
   status: string; last_turn_at: string;
   rating: ReviewRating | null; rated_by: string | null; rated_at: string | null; purchased: boolean;
+  outcome: ReviewOutcome; outcome_detail: ReviewOutcomeDetail | null; had_call: boolean; human_review: boolean;
+  outcome_reason: ReviewReason | null; reason_by: string | null; reason_at: string | null; reason_note: string | null;
 };
 type Message = {
   id: string; direction: string; content: string; delivery_state: string | null;
@@ -41,17 +44,18 @@ const page = <T extends { id: string }>(rows: T[], size: number) => ({
   next: rows.length > size ? rows[size - 1].id : undefined,
 });
 
-export async function listReviewConversations(search: string, status: string, sale: ReviewSaleFilter, rating: ReviewRatingFilter, cursor?: ReviewListCursor) {
+export async function listReviewConversations(search: string, status: string, outcome: ReviewOutcomeFilter, rating: ReviewRatingFilter, cursor?: ReviewListCursor) {
   const db = database();
   const rows = await db<Conversation[]>`
     SELECT c.id, c.contact_name, c.phone_suffix, c.channel, c.status,
       to_char(c.last_turn_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_turn_at,
-      c.rating, c.rated_by, c.rated_at::text, c.purchased
+      c.rating, c.rated_by, c.rated_at::text, c.purchased,
+      c.outcome, c.outcome_detail, c.had_call, c.human_review, c.outcome_reason, c.reason_by, c.reason_at::text, c.reason_note
     FROM studyx_review.conversation_index c
     WHERE (${search} = '' OR strpos(lower(coalesce(c.contact_name, '')), lower(${search})) > 0
        OR c.phone_suffix = ${search})
       AND (${status} = '' OR c.status = ${status})
-      AND (${sale} = '' OR c.purchased = (${sale} = 'paid'))
+      AND (${outcome} = '' OR c.outcome = ${outcome})
       AND (${rating} = '' OR (${rating} = 'sin' AND c.rating IS NULL) OR c.rating = ${rating})
       AND (${cursor?.id ?? null}::uuid IS NULL OR (c.last_turn_at, c.id) <
         (${cursor?.at ?? null}::timestamptz, ${cursor?.id ?? null}::uuid))
@@ -64,17 +68,17 @@ export async function listReviewConversations(search: string, status: string, sa
 
 // Next unrated chat in list order (older than `after`), else the newest unrated one.
 export async function nextUnratedConversation(
-  after: { at: string; id: string }, search: string, status: string, sale: ReviewSaleFilter,
+  after: { at: string; id: string }, search: string, status: string, outcome: ReviewOutcomeFilter,
 ) {
   const db = database();
-  // Same search, status and sale filters as the list.
+  // Same search, status and outcome filters as the list.
   const [older] = await db<{ id: string }[]>`
     SELECT c.id FROM studyx_review.conversation_index c
     WHERE c.rating IS NULL AND (c.last_turn_at, c.id) < (${after.at}::timestamptz, ${after.id}::uuid)
       AND (${search} = '' OR strpos(lower(coalesce(c.contact_name, '')), lower(${search})) > 0
        OR c.phone_suffix = ${search})
       AND (${status} = '' OR c.status = ${status})
-      AND (${sale} = '' OR c.purchased = (${sale} = 'paid'))
+      AND (${outcome} = '' OR c.outcome = ${outcome})
     ORDER BY c.last_turn_at DESC, c.id DESC LIMIT 1
   `;
   if (older) return older.id;
@@ -84,7 +88,7 @@ export async function nextUnratedConversation(
       AND (${search} = '' OR strpos(lower(coalesce(c.contact_name, '')), lower(${search})) > 0
        OR c.phone_suffix = ${search})
       AND (${status} = '' OR c.status = ${status})
-      AND (${sale} = '' OR c.purchased = (${sale} = 'paid'))
+      AND (${outcome} = '' OR c.outcome = ${outcome})
     ORDER BY c.last_turn_at DESC, c.id DESC LIMIT 1
   `;
   return newest?.id ?? null;
@@ -111,7 +115,8 @@ export async function getReviewConversation(id: string) {
   const db = database();
   const [row] = await db<Conversation[]>`
     SELECT id, contact_name, phone_suffix, channel, status, last_turn_at::text,
-      rating, rated_by, rated_at::text, purchased
+      rating, rated_by, rated_at::text, purchased,
+      outcome, outcome_detail, had_call, human_review, outcome_reason, reason_by, reason_at::text, reason_note
     FROM studyx_review.conversation_index WHERE id = ${id}::uuid
   `;
   return row ?? null;
@@ -192,6 +197,23 @@ export async function createReviewRating(input: ReviewRatingInput, author: Revie
   const [prior] = await db<{ id: string }[]>`
     SELECT id FROM studyx_review.ratings WHERE id = ${input.id}::uuid AND author_id = ${author.id}::uuid
       AND conversation_id = ${input.conversationId}::uuid AND rating = ${input.rating}
+  `;
+  return Boolean(prior);
+}
+
+export async function createReviewReason(input: ReviewReasonInput, author: ReviewMember) {
+  const db = database();
+  const [inserted] = await db<{ id: string }[]>`
+    INSERT INTO studyx_review.outcome_reasons (id, workspace_id, conversation_id, reason, reason_note, author_id, author_name)
+    SELECT ${input.id}::uuid, c.workspace_id, c.id, ${input.reason}, ${input.note}, ${author.id}::uuid, ${author.name}
+    FROM studyx_review.conversations c WHERE c.id = ${input.conversationId}::uuid
+    ON CONFLICT (id) DO NOTHING RETURNING id
+  `;
+  if (inserted) return true;
+  const [prior] = await db<{ id: string }[]>`
+    SELECT id FROM studyx_review.outcome_reasons WHERE id = ${input.id}::uuid AND author_id = ${author.id}::uuid
+      AND conversation_id = ${input.conversationId}::uuid AND reason = ${input.reason}
+      AND reason_note IS NOT DISTINCT FROM ${input.note}
   `;
   return Boolean(prior);
 }

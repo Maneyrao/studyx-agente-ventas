@@ -242,8 +242,13 @@
 .conversations a { min-height: 74px; }
 .conversations a:focus-visible { outline-offset: -3px; }
 .contactMark { border-radius: 10px; }
-.saleBadge[data-sale='paid'] { color: #1f5c44; background: #eaf6ee; border-color: #bfddcc; }
-.saleBadge[data-sale='pending'] { color: #785020; background: #f8f2e6; border-color: #f0e4ca; }
+.saleBadge[data-sale='compro'] { color: #1f5c44; background: #eaf6ee; border-color: #bfddcc; }
+.saleBadge[data-sale='venta_caida'] { color: #8a2f2f; background: #fbeeee; border-color: #efcccc; }
+.saleBadge[data-sale='sin_respuesta'] { color: #785020; background: #f8f2e6; border-color: #f0e4ca; }
+.saleBadge[data-sale='en_curso'] { color: #285850; background: #e4f1ec; border-color: #c4ded4; }
+.saleBadge[data-sale='cerrada'] { color: var(--muted); background: var(--sheet); border-color: var(--rule); }
+.outcomePanel { margin-bottom: 20px; padding-bottom: 16px; border-bottom: 1px solid var(--rule); }
+.outcomeFlags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .dateDivider { display: flex; align-items: center; gap: 11px; color: #506573; font-size: .6875rem; font-weight: 620; }
 .dateDivider span::first-letter { text-transform: uppercase; }
 .dateDivider::before, .dateDivider::after { content: ''; height: 1px; flex: 1; background: #dde8ec; }

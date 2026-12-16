@@ -3,8 +3,8 @@ import type { Metadata } from 'next';
 import { redirect } from 'next/navigation';
 import { Fragment } from 'react';
 import {
-  decodeReviewListCursor, encodeReviewListCursor, mayChangeRating, mayReadDiagnostics, reviewId, type ReviewMember,
-  type ReviewRating, type ReviewRatingFilter, type ReviewSaleFilter,
+  decodeReviewListCursor, encodeReviewListCursor, mayChangeRating, mayReadDiagnostics, outcomes, reviewId, type ReviewMember,
+  type ReviewOutcome, type ReviewOutcomeDetail, type ReviewOutcomeFilter, type ReviewRating, type ReviewRatingFilter,
 } from '@/lib/conversation-review/access';
 import { currentReviewer, reviewEnabled } from '@/lib/conversation-review/auth';
 import {
@@ -12,8 +12,8 @@ import {
   listReviewMessages, listReviewNotes, nextUnratedConversation,
 } from '@/lib/conversation-review/store';
 import { logOut } from './actions';
-import { AutoSubmitSelect, LoginForm, NoteForm, RatingForm } from './forms';
-import { deliveryLabel, diagnosticKind, diagnosticStatus, ratingLabel } from './review-labels';
+import { AutoSubmitSelect, LoginForm, NoteForm, RatingForm, ReasonForm } from './forms';
+import { deliveryLabel, diagnosticKind, diagnosticStatus, outcomeDetailLabel, outcomeLabel, ratingLabel } from './review-labels';
 import { Icon, PanelRefresh, ReviewLink, ReviewShortcuts, ThreadBody } from './ui';
 import styles from './revision.module.css';
 
@@ -50,15 +50,16 @@ function href(params: Record<string, string | undefined>, fragment = '') {
   return `/revision${result.size ? `?${result}` : ''}${fragment}`;
 }
 
-function ConversationBadges({ rating, purchased }: { rating: ReviewRating | null; purchased: boolean }) {
+function ConversationBadges({ rating, outcome, detail }: {
+  rating: ReviewRating | null; outcome: ReviewOutcome; detail: ReviewOutcomeDetail | null;
+}) {
   return (
     <span className={styles.badgeRow}>
       <span className={styles.ratingBadge} data-tone={rating ?? 'unrated'}>
         {rating ? ratingLabel[rating] : 'Sin evaluar'}
       </span>
-      <span className={styles.saleBadge} data-sale={purchased ? 'paid' : 'pending'}
-        title={purchased ? 'Pago confirmado en este chat' : 'Sin pago confirmado en este chat'}>
-        {purchased ? 'Compró' : 'Pendiente'}
+      <span className={styles.saleBadge} data-sale={outcome} title={detail ? outcomeDetailLabel[detail] : undefined}>
+        {outcomeLabel[outcome]}
       </span>
     </span>
   );
@@ -108,17 +109,17 @@ export default async function ReviewPage({ searchParams }: {
   const search = arg(params.q)?.trim().slice(0, 80) ?? '';
   const statusParam = arg(params.estado);
   const status = statusParam === 'open' || statusParam === 'closed' ? statusParam : '';
-  const saleParam = arg(params.venta);
-  const sale: ReviewSaleFilter = saleParam === 'pending' || saleParam === 'paid' ? saleParam : '';
+  const outcomeParam = arg(params.resultado);
+  const outcome: ReviewOutcomeFilter = outcomes.find(value => value === outcomeParam) ?? '';
   const ratingParam = arg(params.valoracion);
   const ratingFilter: ReviewRatingFilter = ratingParam === 'sin' || ratingParam === 'negative'
     || ratingParam === 'positive' || ratingParam === 'neutral' ? ratingParam : '';
   const listCursor = decodeReviewListCursor(arg(params.despues));
   const selectedId = uuid(params.chat);
-  const filters = { q: search, estado: status, venta: sale, valoracion: ratingFilter };
+  const filters = { q: search, estado: status, resultado: outcome, valoracion: ratingFilter };
   const listParams = { ...filters, despues: listCursor && encodeReviewListCursor(listCursor) };
   const [index, selected] = await Promise.all([
-    listReviewConversations(search, status, sale, ratingFilter, listCursor),
+    listReviewConversations(search, status, outcome, ratingFilter, listCursor),
     selectedId ? getReviewConversation(selectedId) : null,
   ]);
   // Keep the open chat pinned during refresh, even if a different chat moves to the top.
@@ -136,7 +137,7 @@ export default async function ReviewPage({ searchParams }: {
     listReviewMessages(active.id, focus ?? olderMessages, Boolean(focus)),
     listReviewNotes(active.id, olderNotes),
     showDiagnostics ? listReviewDiagnostics(active.id, member) : [],
-    nextUnratedConversation({ at: active.last_turn_at, id: active.id }, search, status, sale),
+    nextUnratedConversation({ at: active.last_turn_at, id: active.id }, search, status, outcome),
   ]) : [null, null, [], null];
   const notedCounts = active && messages ? await listNotedMessageCounts(active.id, messages.rows.map(row => row.id)) : {};
   const rowHrefs = index.rows.map(row => href({ ...listParams, chat: row.id }));
@@ -162,7 +163,6 @@ export default async function ReviewPage({ searchParams }: {
           <aside className={styles.inbox} aria-label="Lista de conversaciones">
             <div className={styles.paneTitle}><Icon name="inbox" size={17} /><h2>Bandeja</h2></div>
             <form className={styles.search} method="get" action="/revision" data-review-search>
-              {sale && <input type="hidden" name="venta" value={sale} />}
               {ratingFilter && <input type="hidden" name="valoracion" value={ratingFilter} />}
               <label htmlFor="review-search">Buscar conversaciones</label>
               <div><input key={search} id="review-search" name="q" defaultValue={search} maxLength={80} placeholder="Nombre o últimos 4 del teléfono" />
@@ -174,11 +174,13 @@ export default async function ReviewPage({ searchParams }: {
                   <option value="closed">Cerradas</option>
                 </AutoSubmitSelect>
               </label>
+              <label className={styles.chatStatus}>Resultado
+                <AutoSubmitSelect key={outcome} name="resultado" defaultValue={outcome}>
+                  <option value="">Todos</option>
+                  {outcomes.map(value => <option key={value} value={value}>{outcomeLabel[value]}</option>)}
+                </AutoSubmitSelect>
+              </label>
             </form>
-            <nav className={styles.filters} aria-label="Resultado de venta">
-              {([['', 'Todas'], ['pending', 'Pendientes'], ['paid', 'Compró']] as const).map(([value, label]) =>
-                <ReviewLink key={label} href={href({ ...filters, venta: value })} aria-current={sale === value ? 'true' : undefined}>{label}</ReviewLink>)}
-            </nav>
             <nav className={styles.filters} aria-label="Valoración del bot">
               {([['sin', 'Sin evaluar'], ['negative', 'Negativo'], ['', 'Todas']] as const).map(([value, label]) =>
                 <ReviewLink key={label} href={href({ ...filters, valoracion: value })} aria-current={ratingFilter === value ? 'true' : undefined}>{label}</ReviewLink>)}
@@ -189,14 +191,14 @@ export default async function ReviewPage({ searchParams }: {
                 <span className={styles.contactMark} aria-hidden="true">{row.contact_name?.trim().charAt(0).toUpperCase() || '#'}</span>
                 <span className={styles.rowPerson}><strong>{row.contact_name || 'Contacto sin nombre'}</strong>
                   <small>{channelName[row.channel] ?? row.channel} · ••{row.phone_suffix}</small>
-                  <ConversationBadges rating={row.rating} purchased={row.purchased} />
+                  <ConversationBadges rating={row.rating} outcome={row.outcome} detail={row.outcome_detail} />
                 </span>
                 <time dateTime={new Date(row.last_turn_at).toISOString()}>
                   <span>{day.format(new Date(row.last_turn_at))}</span>
                   <span>{hour.format(new Date(row.last_turn_at))}</span>
                 </time>
               </ReviewLink></li>
-            ))}</ul> : <p className={styles.empty}>{sale === 'paid' ? 'No hay compras confirmadas para esta búsqueda.' : 'No hay conversaciones para esta búsqueda.'}</p>}
+            ))}</ul> : <p className={styles.empty}>No hay conversaciones para esta búsqueda.</p>}
             <nav className={styles.pager} aria-label="Páginas de conversaciones">
               {listCursor && <ReviewLink href={href(filters)}>Volver al inicio</ReviewLink>}
               {index.next && <ReviewLink href={href({ ...listParams, despues: index.next })}>Más conversaciones <Icon name="arrow" size={14} /></ReviewLink>}
@@ -216,7 +218,7 @@ export default async function ReviewPage({ searchParams }: {
                 <p className={styles.eyebrow}>{channelName[active.channel] ?? active.channel} · {stateName[active.status] ?? active.status}</p>
                 <h2>{active.contact_name || 'Contacto sin nombre'}</h2>
                 <p>Terminación ••{active.phone_suffix}</p>
-                <ConversationBadges rating={active.rating} purchased={active.purchased} />
+                <ConversationBadges rating={active.rating} outcome={active.outcome} detail={active.outcome_detail} />
                 {nextUnrated && <ReviewLink className={styles.nextUnrated} href={href({ ...filters, chat: nextUnrated })}>
                   Siguiente sin evaluar <Icon name="arrow" size={14} /></ReviewLink>}
               </div>
@@ -254,6 +256,22 @@ export default async function ReviewPage({ searchParams }: {
                 <ReviewLink href={href(chatParams)}><Icon name="back" size={16} /> Volver al chat</ReviewLink>
               </nav>
               <div className={styles.paneTitle}><Icon name="note" size={17} /><h2>Revisión interna</h2></div>
+              <section className={styles.outcomePanel} aria-labelledby="review-outcome-title">
+                <h2 id="review-outcome-title">Resultado</h2>
+                <ConversationBadges rating={null} outcome={active.outcome} detail={active.outcome_detail} />
+                {active.outcome_detail && <p className={styles.subtle}>{outcomeDetailLabel[active.outcome_detail]}.</p>}
+                <div className={styles.outcomeFlags}>
+                  {active.had_call && <span className={styles.saleBadge} data-sale="cerrada">Tuvo llamada</span>}
+                  {active.human_review && <span className={styles.saleBadge} data-sale="sin_respuesta">Revisión humana</span>}
+                </div>
+                {active.outcome !== 'compro' && <>
+                  {active.reason_by && active.reason_at && <p className={styles.subtle}>
+                    Último motivo de {active.reason_by} · {formatDate(active.reason_at)}
+                  </p>}
+                  <ReasonForm key={`${active.id}:${active.outcome_reason ?? ''}`} reasonId={randomUUID()}
+                    conversationId={active.id} reason={active.outcome_reason} note={active.reason_note} />
+                </>}
+              </section>
               <section className={styles.ratingPanel} aria-labelledby="review-rating-title">
                 <h2 id="review-rating-title">Valoración del bot</h2>
                 {active.rated_by && active.rated_at ? <p className={styles.subtle}>

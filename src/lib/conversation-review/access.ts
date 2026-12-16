@@ -53,7 +53,10 @@ export type ReviewNoteInput = z.infer<typeof reviewNote>;
 
 export const ratings = ['positive', 'neutral', 'negative'] as const;
 export type ReviewRating = typeof ratings[number];
-export type ReviewSaleFilter = '' | 'pending' | 'paid';
+export const outcomes = ['compro', 'venta_caida', 'sin_respuesta', 'en_curso', 'cerrada'] as const;
+export type ReviewOutcome = typeof outcomes[number];
+export type ReviewOutcomeFilter = '' | ReviewOutcome;
+export type ReviewOutcomeDetail = 'link_vencido' | 'pago_fallido' | 'devuelto';
 export type ReviewRatingFilter = '' | 'sin' | ReviewRating;
 
 export const reviewRating = z.object({
@@ -63,3 +66,16 @@ export const reviewRating = z.object({
 });
 
 export type ReviewRatingInput = z.infer<typeof reviewRating>;
+
+export const reasons = ['precio', 'no_es_momento', 'no_era_el_curso', 'compro_en_otro_lado', 'solo_consulta',
+  'spam_o_equivocado', 'otro'] as const;
+export type ReviewReason = typeof reasons[number];
+
+export const reviewReason = z.object({
+  id: reviewId,
+  conversationId: reviewId,
+  reason: z.enum([...reasons, 'sin_motivo']),
+  note: z.string().trim().max(200).transform(value => value || null),
+});
+
+export type ReviewReasonInput = z.infer<typeof reviewReason>;

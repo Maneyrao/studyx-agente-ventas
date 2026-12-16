@@ -13,7 +13,7 @@ vi.mock('@supabase/supabase-js', () => ({
 vi.mock('next/headers', () => ({
   cookies: async () => ({ get: auth.cookieGet, set: auth.cookieSet }),
 }));
-const data = vi.hoisted(() => ({ createReviewNote: vi.fn(), createReviewRating: vi.fn(), latestActivityMark: vi.fn() }));
+const data = vi.hoisted(() => ({ createReviewNote: vi.fn(), createReviewRating: vi.fn(), createReviewReason: vi.fn(), latestActivityMark: vi.fn() }));
 vi.mock('@/lib/conversation-review/store', () => data);
 const navigation = vi.hoisted(() => ({ redirect: vi.fn() }));
 vi.mock('next/navigation', () => navigation);
@@ -21,7 +21,7 @@ const cache = vi.hoisted(() => ({ revalidatePath: vi.fn() }));
 vi.mock('next/cache', () => cache);
 
 import { currentReviewer, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
-import { latestReviewActivity, renewReviewSession, saveNote, saveRating } from '@/app/revision/actions';
+import { latestReviewActivity, renewReviewSession, saveNote, saveRating, saveReason } from '@/app/revision/actions';
 
 const gabi = '10000000-0000-4000-8000-000000000001';
 const lucas = '10000000-0000-4000-8000-000000000002';
@@ -174,6 +174,26 @@ describe('private conversation review', () => {
       messageId: null, body: 'Preguntó lo mismo dos veces.',
     }, { id: gabi, name: 'Gabi', role: 'reviewer' });
     expect(cache.revalidatePath).toHaveBeenCalledWith('/revision');
+  });
+
+  it('lets a reviewer mark the no-sale reason, with a note capped at 200 characters', async () => {
+    const input = new FormData();
+    input.set('reasonId', '10000000-0000-4000-8000-000000000007');
+    input.set('conversationId', '10000000-0000-4000-8000-000000000005');
+    input.set('reason', 'precio');
+    input.set('note', '  caro  ');
+    expect((await saveReason({}, input)).error).toMatch(/caducó/u);
+    auth.cookieGet.mockReturnValue({ value: 'test-access-token' });
+    auth.getUser.mockResolvedValue({ data: { user: user(gabi) }, error: null });
+    data.createReviewReason.mockResolvedValue(true);
+    expect(await saveReason({}, input)).toEqual({ saved: true });
+    expect(data.createReviewReason).toHaveBeenCalledWith(expect.objectContaining({ reason: 'precio', note: 'caro' }),
+      { id: gabi, name: 'Gabi', role: 'reviewer' });
+    input.set('note', 'x'.repeat(201));
+    expect((await saveReason({}, input)).error).toMatch(/200/u);
+    input.set('note', '');
+    input.set('reason', 'inventado');
+    expect((await saveReason({}, input)).error).toMatch(/motivo/u);
   });
 
   it('blocks adding or dropping ratings from a reviewer and leaves rating access to admins', async () => {

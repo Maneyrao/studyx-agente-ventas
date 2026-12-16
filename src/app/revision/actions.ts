@@ -3,9 +3,9 @@
 import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
-import { mayChangeRating, reviewNote, reviewRating } from '@/lib/conversation-review/access';
+import { mayChangeRating, reviewNote, reviewRating, reviewReason } from '@/lib/conversation-review/access';
 import { currentReviewer, renewReviewer, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
-import { createReviewNote, createReviewRating, latestActivityMark } from '@/lib/conversation-review/store';
+import { createReviewNote, createReviewRating, createReviewReason, latestActivityMark } from '@/lib/conversation-review/store';
 
 type State = { error?: string; saved?: boolean };
 const login = z.object({
@@ -79,6 +79,24 @@ export async function saveRating(_: State, form: FormData): Promise<State> {
     if (!await createReviewRating(parsed.data, member)) return { error: 'La conversación ya no está disponible.' };
   } catch {
     return { error: 'No pudimos guardar la valoración. Podés volver a intentar.' };
+  }
+  revalidatePath('/revision');
+  return { saved: true };
+}
+
+// Any reviewer or admin can mark why a chat did not end in a sale. Ratings stay admin-only.
+export async function saveReason(_: State, form: FormData): Promise<State> {
+  const member = await reviewerOrRenew();
+  if (!member) return { error: 'Tu sesión caducó. Volvé a ingresar para marcar el motivo.' };
+  const parsed = reviewReason.safeParse({
+    id: form.get('reasonId'), conversationId: form.get('conversationId'), reason: form.get('reason'),
+    note: form.get('note') ?? '',
+  });
+  if (!parsed.success) return { error: 'Elegí un motivo válido. La nota admite hasta 200 caracteres.' };
+  try {
+    if (!await createReviewReason(parsed.data, member)) return { error: 'La conversación ya no está disponible.' };
+  } catch {
+    return { error: 'No pudimos guardar el motivo. Podés volver a intentar.' };
   }
   revalidatePath('/revision');
   return { saved: true };

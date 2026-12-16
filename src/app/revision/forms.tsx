@@ -1,9 +1,9 @@
 'use client';
 
 import { useActionState, useState, type ComponentProps } from 'react';
-import type { ReviewRating } from '@/lib/conversation-review/access';
-import { logIn, saveNote, saveRating } from './actions';
-import { ratingLabel } from './review-labels';
+import type { ReviewRating, ReviewReason } from '@/lib/conversation-review/access';
+import { logIn, saveNote, saveRating, saveReason } from './actions';
+import { ratingLabel, reasonLabel } from './review-labels';
 import styles from './revision.module.css';
 
 export function LoginForm() {
@@ -70,4 +70,31 @@ export function RatingForm({ ratingId, conversationId, rating }: {
 
 export function AutoSubmitSelect({ children, ...props }: ComponentProps<'select'>) {
   return <select {...props} onChange={event => event.currentTarget.form?.requestSubmit()}>{children}</select>;
+}
+
+export function ReasonForm({ reasonId, conversationId, reason, note }: {
+  reasonId: string; conversationId: string; reason: ReviewReason | null; note: string | null;
+}) {
+  const [state, submit, pending] = useActionState(saveReason, {});
+  return (
+    <form action={submit} className={styles.ratingForm} aria-label="Motivo de no-venta" data-review-write aria-busy={pending}>
+      <input type="hidden" name="reasonId" value={reasonId} />
+      <input type="hidden" name="conversationId" value={conversationId} />
+      <div className={styles.ratingOptions} role="group" aria-label="Motivo de no-venta">
+        {(Object.keys(reasonLabel) as ReviewReason[]).map(value => (
+          <button type="submit" key={value} name="reason" value={value}
+            aria-pressed={reason === value} disabled={pending || reason === value}>
+            {reasonLabel[value]}
+          </button>
+        ))}
+      </div>
+      <label className={styles.subtle}>Nota del motivo (opcional)
+        <input name="note" defaultValue={note ?? ''} maxLength={200} /></label>
+      <div className={styles.ratingFoot}>
+        {reason && <button type="submit" name="reason" value="sin_motivo" className={styles.clearRating} disabled={pending}>Quitar motivo</button>}
+        {(pending || state.saved) && <span className={styles.subtle} role="status">{pending ? 'Guardando…' : 'Motivo guardado.'}</span>}
+      </div>
+      {state.error && <p className={styles.error} role="alert">{state.error}</p>}
+    </form>
+  );
 }
