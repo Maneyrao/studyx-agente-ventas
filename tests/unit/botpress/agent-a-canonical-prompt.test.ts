@@ -17,6 +17,7 @@ const TECHNICAL_ANNEX = `## Anexo técnico
 - El motivo de la bonificación (\`motive.quote\`) debe ser literal en el mensaje entrante actual; una objeción registrada en un turno anterior no la habilita.
 - Los temarios y el texto del certificado llegan al modelo como datos autorizados mediante \`fact_id\`.
 - Toda la invitación a llamada, incluido su motivo y su pregunta, va en \`response.call_offer\`. \`response.messages\` responde la consulta sin anticipar ni reformular esa invitación. Usa ese campo sólo cuando el permiso y las reglas de Llamadas lo permitan; una invitación no ejecuta una llamada.
+- Regla del dueño (2026-12-16), que prevalece sobre «Llamadas» donde la contradice: la invitación proactiva a llamada es una sola. El backend la exige en la segunda respuesta real (\`capabilities.call_offer_required=true\`): responde primero lo que el cliente planteó y cierra el mismo mensaje con la invitación opcional a hablar con la asesora, sólo en \`response.call_offer\`. Después de esa invitación no vuelvas a invitar por iniciativa propia (no hay segunda invitación); sólo atiende la llamada que el cliente pida.
 `;
 
 describe('Agent A canonical sales prompt authority', () => {
@@ -30,7 +31,7 @@ describe('Agent A canonical sales prompt authority', () => {
     expect(`## Anexo técnico\n${annex}`).toBe(TECHNICAL_ANNEX);
   });
 
-  it('keeps both generated modules byte-identical to the canonical source at v133', () => {
+  it('keeps both generated modules byte-identical to the canonical source at v136', () => {
     const prompt = readFileSync(PROMPT_PATH, 'utf8');
     const generated = GENERATED_PATHS.map((path) => readFileSync(path, 'utf8'));
 
@@ -39,7 +40,7 @@ describe('Agent A canonical sales prompt authority', () => {
       `export const STUDYX_AGENT_A_CANONICAL_PROMPT = ${JSON.stringify(prompt)} as const;`,
     );
     expect(generated[0]).toContain(
-      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v135' as const;",
+      "export const STUDYX_AGENT_A_CANONICAL_PROMPT_VERSION = 'studyx-agent-a-canonical-v136' as const;",
     );
   });
 
@@ -178,7 +179,7 @@ describe('Agent A canonical prompt v132 (Nov 30 and Dec 1 voice with current cal
 
   it('pins the canonical source in the generator', () => {
     const generator = readFileSync('scripts/generate-agent-a-prompt-module.mjs', 'utf8');
-    expect(generator).toContain('studyx-agent-a-canonical-v135');
+    expect(generator).toContain('studyx-agent-a-canonical-v136');
     expect(generator).toContain(`lineCount !== ${prompt.match(/\n/gu)!.length}`);
   });
 

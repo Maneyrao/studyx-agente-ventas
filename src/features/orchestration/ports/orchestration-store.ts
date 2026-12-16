@@ -205,6 +205,7 @@ export interface ClaimedBatchContext {
    */
   readonly logical_recent_turns?: RecentTurn[];
   readonly prior_lead_replies?: number;
+  readonly prior_agent_replies?: number;
   readonly silence_offer_reserved?: boolean;
 }
 

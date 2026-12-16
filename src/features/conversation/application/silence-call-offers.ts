@@ -7,6 +7,7 @@ import { buildAuthorizedEgress, verifyAuthorizedEgress } from '@/features/orches
 import type { ManagedOutboundSender } from '@/features/messaging/adapters/managed-outbound';
 import { solicitsACall, confirmsACall } from '../domain/operational-promise-guard';
 import { quietHoursDecisionV1 } from '@/shared/conversation/contact-quiet-hours';
+import { PROACTIVE_CALL_OFFER_LIMIT_V1 } from '@/shared/conversation/call-offer-format';
 import { logger } from '@/lib/observability/structured-log';
 
 export type SilenceTopic = { course: string | null; previouslyOffered: boolean; previousInvitation?: string; rewrite?: boolean };
@@ -32,7 +33,8 @@ export async function claimSilenceOffers(db: DbClient, scope: Scope) {
     WITH due AS (
       SELECT v.* FROM agent_a_silence_due v
       LEFT JOIN agent_a_silence_offers f USING (decision_id)
-      WHERE NOT EXISTS (SELECT 1 FROM conversation_sales_context_states_v1 s
+      WHERE v.call_offer_count < ${PROACTIVE_CALL_OFFER_LIMIT_V1}
+        AND NOT EXISTS (SELECT 1 FROM conversation_sales_context_states_v1 s
         WHERE s.conversation_id=v.conversation_id AND s.silence_offer_reservation IS NOT NULL)
         AND NOT EXISTS (SELECT 1 FROM contact_support_holds h WHERE h.contact_id=v.contact_id AND h.status='open')
         AND v.slug=${scope.workspaceSlug} AND v.bot_phone_number_id=${scope.phoneId}

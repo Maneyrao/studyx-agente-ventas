@@ -6,7 +6,7 @@ import {
 } from './studyx-agent-a-canonical.generated';
 import { resolveCanonicalPromptIdentityV1 } from './agent-a-identity';
 
-export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v229' as const;
+export const AGENT_A_BRAIN_PROMPT_VERSION = 'studyx-agent-a-brain-v230' as const;
 
 
 /**
@@ -227,9 +227,12 @@ function mandatoryRepairDirectiveV1(context: AgentAContextV1): string {
   const repairsCallOfferBoundary = rejection.rejections.some(reason => (
     reason.code === 'CALL_OFFER_MESSAGE_BOUNDARY_INVALID'
   ));
+  const repairsCallOfferRequired = rejection.rejections.some(reason => reason.code === 'CALL_OFFER_REQUIRED');
+  const callOfferRequiredRepair = repairsCallOfferRequired ? `
+For CALL_OFFER_REQUIRED, keep your complete answer to the customer's question in response.messages and add the optional call invitation to the advisor, with a concrete reason and a single question, only in response.call_offer. Do not change facts, effects or the move.` : '';
   const repairsCallDispatch = rejection.rejections.some(reason => (
     reason.subject === 'request_call_now'
-      || (reason.subject.startsWith('call') && reason.code !== 'CALL_OFFER_MESSAGE_BOUNDARY_INVALID')
+      || (reason.subject.startsWith('call') && reason.code !== 'CALL_OFFER_MESSAGE_BOUNDARY_INVALID' && reason.code !== 'CALL_OFFER_REQUIRED')
   ));
   const callRepair = repairsCallOfferBoundary || repairsCallDispatch ? `
 Repair only the invalid call wording or field, preserving the customer's recognized request_call interpretation for this turn. A rejected proposal is not evidence that the customer did not ask to be called.
@@ -309,7 +312,7 @@ For bonus_not_named, name the course you're adding: write the bonus course's exa
 <mandatory_repair attempt="1" rejection_id="${rejection.rejection_id}">
 Use repair_of with this rejection_id and attempt 1. This is the only rewrite.
 Correct only the facts or effects identified in turn_rejection, preserving the customer's intent, move and profile_requests.
-${callRepair}
+${callRepair}${callOfferRequiredRepair}
 ${undeclaredCourseRepair}
 ${courseDeclarationRepair}
 ${offeringRepair}
@@ -412,6 +415,17 @@ function currentCallReminder(context: AgentAContextV1): string {
     ? 'Solo si pide una llamada sin definir cuándo y sin rechazar el momento actual, pregunta directamente en messages si puede atender ahora, con signo de pregunta. No anuncies que vas a llamar, no enumeres sus datos y deja call_offer en null. Si propone otro horario o dice que ahora no, respétalo sin preguntar por disponibilidad inmediata. Aun si la pide para ahora, pregunta siempre una vez si puede atender ahora antes de llamar. Con request_call_now avisa brevemente que vas a llamar ahora, sin dejarlo para cuando quiera ni afirmar que ya conectó.'
     : '';
   return availability;
+}
+
+/**
+ * Owner rule 2026-12-16 (technical adaptation of the "Llamadas" section): the backend,
+ * not the model, decides that this second reply closes with the optional call invitation.
+ */
+function callOfferRequiredDirectiveV1(context: AgentAContextV1): string {
+  if (context.capabilities.call_offer_required !== true) return '';
+  return `<call_offer_required>
+The backend requires the optional call invitation in THIS reply (capabilities.call_offer_required=true). First answer completely what the customer asked in response.messages; then close with the invitation to an optional call with the advisor, in your own words with a concrete reason, only in response.call_offer (one short question; never in response.messages). The invitation does not replace the answer and does not execute a call. After this reply you will not invite again on your own initiative: only the customer's request opens a call.
+</call_offer_required>`;
 }
 
 function currentCallEffectContractV1(context: AgentAContextV1): string {
@@ -590,6 +604,7 @@ ${currentCourseBonusEffectContractV1(context)}
 
 ${currentCourseProgramEffectContractV1(context)}
 ${currentCallEffectContractV1(context)}
+${callOfferRequiredDirectiveV1(context)}
 ${chatFollowupContractV1(context)}
 
 ${currentCheckoutEffectContractV1(context)}

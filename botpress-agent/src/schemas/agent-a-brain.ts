@@ -231,6 +231,8 @@ export const AgentAContextV1Schema = z.object({
   continuity: z.object({
     assistant_has_spoken: z.boolean(),
     opening_reply: z.union([z.literal(2), z.literal(3)]).optional(),
+    /** 1-based number of this reply among the conversation's real agent replies (capped at 4); absent = unknown. */
+    agent_reply_number: z.number().int().min(1).max(4).optional(),
     first_name_status: z.enum(['missing', 'requested', 'known']),
     last_agent_reply: z.string().trim().min(1).max(6_002).nullable(),
     /** Model-authored markers of what earlier turns of the verified conversation family already said (newest first). */
@@ -432,6 +434,8 @@ export const AgentAContextV1Schema = z.object({
   capabilities: z.object({
     may_reply: z.boolean(),
     may_offer_call: z.boolean(),
+    /** Backend-decided (owner rule 2026-12-16): this reply must answer first and close with response.call_offer. */
+    call_offer_required: z.literal(true).optional(),
     may_request_call_now: z.boolean(),
     may_present_payment_options: z.boolean(),
     may_send_payment_link: z.boolean(),

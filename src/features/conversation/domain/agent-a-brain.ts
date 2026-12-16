@@ -55,6 +55,7 @@ export interface AgentAContextV1 {
   readonly continuity?: {
     readonly assistant_has_spoken: boolean;
     readonly opening_reply?: 2 | 3;
+    readonly agent_reply_number?: number;
     readonly first_name_status: 'missing' | 'requested' | 'known';
     readonly last_agent_reply: string | null;
   };
@@ -144,6 +145,7 @@ export interface AgentAContextV1 {
     readonly chat_followup?: ChatFollowupCapability;
     readonly may_reply: boolean;
     readonly may_offer_call: boolean;
+    readonly call_offer_required?: true;
     readonly may_request_call_now: boolean;
     readonly may_present_payment_options: boolean;
     readonly may_send_payment_link: boolean;

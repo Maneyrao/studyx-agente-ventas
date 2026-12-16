@@ -58,6 +58,14 @@ run('Invitation after silence', () => {
     expect(send).not.toHaveBeenCalled();
     expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
   });
+  // Owner rule 2026-12-16: the invitation of the second reply is the only proactive one.
+  it('never invites on silence once an invitation was already counted, even if the last reply carried none', async () => {
+    const { compose, execute, send, cid } = await lead(1);
+    expect((await execute()).sent).toBe(0);
+    expect(compose).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(await db!`SELECT 1 FROM agent_a_silence_offers WHERE conversation_id=${cid}`).toHaveLength(0);
+  });
   it('applies quiet hours by the contact phone, not by a Botpress conversation id that looks like +1', async () => {
     const { compose, execute, send } = await lead(0, undefined, '1' + randomUUID().slice(1));
     expect((await execute()).sent).toBe(1);
@@ -88,8 +96,8 @@ run('Invitation after silence', () => {
     expect(compose).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledTimes(1);
   });
-  it('waits for the last bubble, leases once, records the second invitation and accepts a live reply', async () => {
-    const { cid, send, execute, bubble, f } = await lead(1);
+  it('waits for the last bubble, leases once, records the invitation and accepts a live reply', async () => {
+    const { cid, send, execute, bubble, f } = await lead(0);
     await bubble(840, 1);
     expect((await execute()).sent).toBe(0);
     await db!`UPDATE outbound_deliveries SET submitted_at=now()-interval '15 minutes' WHERE conversation_id=${cid}
@@ -101,7 +109,7 @@ run('Invitation after silence', () => {
     } finally { await other.end(); }
     expect(send).toHaveBeenCalledTimes(1);
     expect((await db!`SELECT call_offer_count,awaiting_reply FROM conversation_sales_context_states_v1 WHERE conversation_id=${cid}`)[0])
-      .toMatchObject({call_offer_count:2,awaiting_reply:'call_or_chat'});
+      .toMatchObject({call_offer_count:1,awaiting_reply:'call_or_chat'});
     const facts = await new PostgresOrchestrationStore(db!).loadClaimedCallFacts({contact_id:f.contact.id,conversation_id:cid});
     expect(facts.open_offer).toBeTruthy();
     expect(evaluateVoiceConsent({ texts: ['sí'], now: new Date().toISOString(), openOffer: {
@@ -110,7 +118,7 @@ run('Invitation after silence', () => {
     expect(await db!`SELECT id FROM call_sessions WHERE contact_id=${f.contact.id}`).toHaveLength(0);
   });
   it('reserves the last shared slot before the provider returns', async () => {
-    const { send, execute, cid } = await lead(1);
+    const { send, execute, cid } = await lead(0);
     let conflict = '';
     send.mockImplementationOnce(async () => {
       try {
@@ -143,13 +151,13 @@ run('Invitation after silence', () => {
     expect(send).not.toHaveBeenCalled();
   });
   it('never resends an ambiguous submission or counts it as consent', async () => {
-    const { send, execute, cid } = await lead(1);
+    const { send, execute, cid } = await lead(0);
     send.mockRejectedValueOnce(new Error('timeout'));
     expect((await execute()).stopped).toBe(1);
     await db!`UPDATE agent_a_silence_offers SET lease_until=now() WHERE conversation_id=${cid}`;
     await execute();
     expect(send).toHaveBeenCalledTimes(1);
-    expect((await db!`SELECT call_offer_count FROM conversation_sales_context_states_v1 WHERE conversation_id=${cid}`)[0].call_offer_count).toBe(1);
+    expect((await db!`SELECT call_offer_count FROM conversation_sales_context_states_v1 WHERE conversation_id=${cid}`)[0].call_offer_count).toBe(0);
     expect(await db!`SELECT f.offered_at FROM agent_a_silence_offers f WHERE f.conversation_id=${cid} AND offered_at IS NOT NULL`).toHaveLength(0);
     await expect(db!`UPDATE conversation_sales_context_states_v1 SET call_offer_count=2 WHERE conversation_id=${cid}`)
       .rejects.toThrow('CALL_OFFER_SLOT_RESERVED');
