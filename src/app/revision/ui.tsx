@@ -3,8 +3,8 @@
 import Link, { useLinkStatus } from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useEffectEvent, useRef, useState, useTransition, type ComponentProps, type ReactNode } from 'react';
-import { renewReviewSession } from './actions';
-import { subscribeToReviewEvents } from './live-events';
+import { latestReviewActivity, renewReviewSession } from './actions';
+import { startActivityPoll } from './activity-poll';
 import { startSessionRenewal } from './session-renewal';
 import styles from './revision.module.css';
 
@@ -44,16 +44,13 @@ export function PanelRefresh() {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
   const [notice, setNotice] = useState(false);
-  const [connected, setConnected] = useState(false);
   const [waiting, setWaiting] = useState(false);
   const queued = useRef(false);
   const lastRefresh = useRef(0);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const inFlight = useRef(false);
-  const reconnect = useRef<(force?: boolean) => void>(() => {});
   const later = useRef<() => void>(() => {});
   const refresh = useCallback((manual = false) => {
-    if (manual) reconnect.current(true);
     if (document.hidden || inFlight.current || (!manual && !queued.current)) return;
     const note = document.querySelector<HTMLTextAreaElement>('#review-note');
     const saving = document.querySelector('form[data-review-write][aria-busy="true"]');
@@ -86,9 +83,7 @@ export function PanelRefresh() {
   });
 
   useEffect(() => {
-    const connection = subscribeToReviewEvents(() => onSignal(), setConnected);
-    reconnect.current = connection.retry;
-    return () => { reconnect.current = () => {}; connection.close(); };
+    return startActivityPoll(latestReviewActivity, () => onSignal());
   }, []);
 
   useEffect(() => {
@@ -101,10 +96,10 @@ export function PanelRefresh() {
   useEffect(() => { later.current = () => refresh(); }, [refresh]);
   useEffect(() => () => clearTimeout(timer.current), []);
 
-  useEffect(() => startSessionRenewal(renewReviewSession, () => reconnect.current(true)), []);
+  useEffect(() => startSessionRenewal(renewReviewSession), []);
 
   useEffect(() => {
-    // These handlers only release an event already received. No scheduled reads.
+    // These handlers only release a change already detected by the poll.
     const flush = () => queueMicrotask(() => refresh());
     const observer = new MutationObserver(flush);
     const workbench = document.querySelector('[data-view]');
@@ -122,13 +117,12 @@ export function PanelRefresh() {
     };
   }, [refresh]);
 
-  return <div className={styles.refreshControl} data-realtime={connected ? 'connected' : 'standby'}>
+  return <div className={styles.refreshControl}>
     <button type="button" className={`${styles.secondary} ${styles.refreshButton}`} disabled={pending}
       title="Actualizar conversaciones" aria-label="Actualizar conversaciones" aria-busy={pending}
       onClick={() => refresh(true)}>
       <Icon name="refresh" size={17} /><span className={styles.refreshLabel}>Actualizar</span>
     </button>
-    {connected && <span className={styles.refreshLive} title="Eventos en vivo" aria-label="Eventos en vivo" />}
     {waiting && !notice && <p className={styles.refreshNotice} role="status">Hay mensajes nuevos</p>}
     {notice && <p className={styles.refreshNotice} role="status">Terminá o guardá la nota para actualizar.</p>}
   </div>;

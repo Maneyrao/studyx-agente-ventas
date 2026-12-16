@@ -42,12 +42,6 @@ export async function currentReviewer() {
   return (await verifiedSession())?.member ?? null;
 }
 
-export async function reviewLiveCredentials() {
-  if (process.env.STUDYX_REVIEW_EVENTS_ENABLED !== '1') return null;
-  const session = await verifiedSession();
-  return session ? { url: session.settings.url, key: session.settings.apiKey, token: session.token } : null;
-}
-
 async function writeSession(
   session: { access_token: string; refresh_token: string; expires_in: number }, until: number,
 ) {

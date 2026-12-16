@@ -101,6 +101,12 @@ export async function listNotedMessageCounts(conversationId: string, messageIds:
   return Object.fromEntries(rows.map(row => [row.message_id, row.count]));
 }
 
+export async function latestActivityMark() {
+  const db = database();
+  const [row] = await db<{ latest: string | null }[]>`SELECT latest::text FROM studyx_review.activity_mark`;
+  return row?.latest ?? '';
+}
+
 export async function getReviewConversation(id: string) {
   const db = database();
   const [row] = await db<Conversation[]>`

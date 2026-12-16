@@ -4,8 +4,8 @@ import { redirect } from 'next/navigation';
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 import { mayChangeRating, reviewNote, reviewRating } from '@/lib/conversation-review/access';
-import { currentReviewer, renewReviewer, reviewLiveCredentials, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
-import { createReviewNote, createReviewRating } from '@/lib/conversation-review/store';
+import { currentReviewer, renewReviewer, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
+import { createReviewNote, createReviewRating, latestActivityMark } from '@/lib/conversation-review/store';
 
 type State = { error?: string; saved?: boolean };
 const login = z.object({
@@ -35,8 +35,10 @@ export async function renewReviewSession() {
 // The access token lasts an hour. Try the refresh token once before calling the session expired.
 const reviewerOrRenew = async () => await currentReviewer().catch(() => null) ?? await renewReviewer().catch(() => null);
 
-export async function startReviewEvents() {
-  return reviewLiveCredentials();
+// Cheap mark of the latest chat activity, polled by the open panel. No chat data.
+export async function latestReviewActivity() {
+  if (!await currentReviewer().catch(() => null)) return null;
+  return latestActivityMark().catch(() => null);
 }
 
 export async function logOut() {

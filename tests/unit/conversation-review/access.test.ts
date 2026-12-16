@@ -13,7 +13,7 @@ vi.mock('@supabase/supabase-js', () => ({
 vi.mock('next/headers', () => ({
   cookies: async () => ({ get: auth.cookieGet, set: auth.cookieSet }),
 }));
-const data = vi.hoisted(() => ({ createReviewNote: vi.fn(), createReviewRating: vi.fn() }));
+const data = vi.hoisted(() => ({ createReviewNote: vi.fn(), createReviewRating: vi.fn(), latestActivityMark: vi.fn() }));
 vi.mock('@/lib/conversation-review/store', () => data);
 const navigation = vi.hoisted(() => ({ redirect: vi.fn() }));
 vi.mock('next/navigation', () => navigation);
@@ -21,7 +21,7 @@ const cache = vi.hoisted(() => ({ revalidatePath: vi.fn() }));
 vi.mock('next/cache', () => cache);
 
 import { currentReviewer, signInReviewer, signOutReviewer } from '@/lib/conversation-review/auth';
-import { renewReviewSession, saveNote, saveRating, startReviewEvents } from '@/app/revision/actions';
+import { latestReviewActivity, renewReviewSession, saveNote, saveRating } from '@/app/revision/actions';
 
 const gabi = '10000000-0000-4000-8000-000000000001';
 const lucas = '10000000-0000-4000-8000-000000000002';
@@ -78,16 +78,15 @@ describe('private conversation review', () => {
     expect(await currentReviewer()).toBeNull();
   });
 
-  it('does not return event credentials to public or unapproved sessions', async () => {
-    vi.stubEnv('STUDYX_REVIEW_EVENTS_ENABLED', '1');
-    expect(await startReviewEvents()).toBeNull();
+  it('gives the activity mark only to approved sessions', async () => {
+    expect(await latestReviewActivity()).toBeNull();
     auth.cookieGet.mockReturnValue({ value: 'test-access-token' });
     auth.getUser.mockResolvedValue({ data: { user: user(unknown) }, error: null });
-    expect(await startReviewEvents()).toBeNull();
+    expect(await latestReviewActivity()).toBeNull();
+    expect(data.latestActivityMark).not.toHaveBeenCalled();
     auth.getUser.mockResolvedValue({ data: { user: user(gabi) }, error: null });
-    expect(await startReviewEvents()).toEqual({
-      url: 'https://auth.example.test', key: 'fake-publishable', token: 'test-access-token',
-    });
+    data.latestActivityMark.mockResolvedValue('2026-12-16 10:00:00+00');
+    expect(await latestReviewActivity()).toBe('2026-12-16 10:00:00+00');
   });
 
   it('issues an httpOnly access cookie and a refresh cookie capped at 8 hours, and clears both on logout', async () => {
