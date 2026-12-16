@@ -68,15 +68,14 @@ export async function repairExhaustedInboundBatch(input: {
       WHERE newer.conversation_id = ${input.conversationId}::uuid
         AND newer.direction = 'inbound'
         AND newer.batch_id IS DISTINCT FROM ${input.batchId}::uuid
-        AND (message_occurrence_v1(newer.metadata, newer.created_at), newer.conversation_seq) > (
-          SELECT message_occurrence_v1(current.metadata, current.created_at), current.conversation_seq
+        AND (newer.created_at, newer.conversation_seq) > (
+          SELECT current.created_at, current.conversation_seq
           FROM messages current
           WHERE current.batch_id = ${input.batchId}::uuid
-          ORDER BY message_occurrence_v1(current.metadata, current.created_at) DESC,
-            current.conversation_seq DESC
+          ORDER BY current.created_at DESC, current.conversation_seq DESC
           LIMIT 1
         )
-      ORDER BY message_occurrence_v1(newer.metadata, newer.created_at), newer.conversation_seq
+      ORDER BY newer.created_at, newer.conversation_seq
       LIMIT 1`;
     if (newerInbound) return { outcome: 'superseded', replayed: false };
 

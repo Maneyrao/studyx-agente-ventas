@@ -53,6 +53,8 @@ export const REQUIRED_SCHEMA_INDEXES = [
  * definition must contain a token only the new version has.
  */
 export const REQUIRED_FUNCTION_MARKERS = [
+  { signature: 'public.agent_intervention_inbound_v1(uuid)', marker: 'm.created_at AS at, m.conversation_seq AS seq', migration: '20261217030001' },
+  { signature: 'public.schedule_inbound_batch_recovery(uuid,uuid,text,text)', marker: 'ORDER BY current.created_at DESC, current.conversation_seq DESC', migration: '20261217030001' },
   { signature: 'public.validate_payment_checkout_revision()', marker: 'r.registration_name IS DISTINCT FROM p.registration_name', migration: '20261216110001' },
   { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: 'e.public_capture OR e.pilot_eligible_at', migration: '20261216080005' },
   { signature: 'studyx_private.whatsapp_pilot_quarantine(uuid,text,text,text)', marker: 'job_enqueued_at', migration: '20261216080005' },

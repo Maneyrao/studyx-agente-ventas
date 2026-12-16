@@ -47,11 +47,11 @@ async function loadPart(db: DbClient, i: DirectWhatsAppInput, part: AuthorizedWh
     NOT EXISTS(SELECT 1 FROM studyx_private.whatsapp_webhook_inbox cap WHERE cap.kind='message'
       AND cap.workspace_id=${s.workspaceId}::uuid AND cap.business_account_id=${s.wabaId} AND cap.phone_number_id=${s.phoneNumberId}
       AND cap.payload#>>'{message,from}'=si.sender_id
-      AND (cap.occurred_at,cap.received_at) > (SELECT source.occurred_at,source.received_at
+      AND (cap.received_at,cap.id) > (SELECT source.received_at,source.id
         FROM studyx_private.whatsapp_webhook_inbox source WHERE source.kind='message'
           AND source.workspace_id=si.workspace_id AND source.business_account_id=si.waba_id AND source.phone_number_id=si.phone_number_id
           AND source.payload#>>'{message,from}'=si.sender_id AND coalesce(source.direct_batch_id,source.preview_batch_id)=origin.batch_id
-        ORDER BY source.occurred_at DESC,source.received_at DESC LIMIT 1)
+        ORDER BY source.received_at DESC,source.id DESC LIMIT 1)
       AND coalesce(cap.direct_batch_id,cap.preview_batch_id) IS DISTINCT FROM origin.batch_id) AS fresh
     FROM outbound_deliveries od JOIN messages m ON m.id=od.message_id AND m.direction='outbound'
     JOIN agent_decision_outbound_parts p ON p.message_id=m.id

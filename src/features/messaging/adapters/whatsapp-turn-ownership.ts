@@ -34,6 +34,7 @@ export async function inspectWhatsAppInboundFreshness(db: DbClient, input: {
       AND si.workspace_id=${s.workspaceId}::uuid AND si.waba_id=${s.wabaId} AND si.phone_number_id=${s.phoneNumberId}
     WHERE m.id=${input.sourceTurnId}::uuid`;
   if(!source || !await isPilotConversationAllowed(db,{workspaceId:s.workspaceId,contactId:source.contact_id,conversationId:source.conversation_id},source.sender_id,'turn')) throw new Error('PILOT_SCOPE_DENIED');
+  // "Newer" is arrival order (received_at, id), never the phone clock: a message delivered hours late is the newest one.
   const [proof] = await db<{ fresh: boolean; supersedable: boolean }[]>`
     WITH origin AS (
       SELECT m.batch_id, si.sender_id
@@ -49,19 +50,19 @@ export async function inspectWhatsAppInboundFreshness(db: DbClient, input: {
         AND receipt.direct_batch_id=m.batch_id AND receipt.payload#>>'{message,from}'=si.sender_id
       WHERE m.id=${input.sourceTurnId}::uuid AND m.direction='inbound'
     ), latest AS (
-      SELECT i.occurred_at,i.received_at,i.id,o.batch_id,o.sender_id
+      SELECT i.received_at,i.id,o.batch_id,o.sender_id
       FROM origin o JOIN studyx_private.whatsapp_webhook_inbox i ON i.direct_batch_id=o.batch_id
         AND i.workspace_id=${s.workspaceId}::uuid AND i.business_account_id=${s.wabaId}
         AND i.phone_number_id=${s.phoneNumberId} AND i.kind='message'
         AND i.payload#>>'{message,from}'=o.sender_id
-      ORDER BY i.occurred_at DESC,i.received_at DESC,i.id DESC LIMIT 1
+      ORDER BY i.received_at DESC,i.id DESC LIMIT 1
     ), newer AS (
       SELECT n.id,n.preview_batch_id FROM latest
       JOIN studyx_private.whatsapp_webhook_inbox n ON n.workspace_id=${s.workspaceId}::uuid AND n.business_account_id=${s.wabaId}
         AND n.phone_number_id=${s.phoneNumberId} AND n.kind='message'
         AND n.payload#>>'{message,from}'=latest.sender_id
         AND n.direct_batch_id IS DISTINCT FROM latest.batch_id
-        AND (n.occurred_at,n.received_at,n.id)>(latest.occurred_at,latest.received_at,latest.id)
+        AND (n.received_at,n.id)>(latest.received_at,latest.id)
     ) SELECT NOT EXISTS (SELECT 1 FROM newer) AS fresh,
       EXISTS (SELECT 1 FROM newer WHERE newer.preview_batch_id IS NULL -- inbox_claim never creates a job for preview captures
         AND studyx_private.whatsapp_capture_can_supersede(newer.id,${s.workspaceId}::uuid,${s.wabaId},${s.phoneNumberId})

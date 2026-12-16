@@ -704,6 +704,7 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
       // Only after the route lock and the exact inbound receipt/thread check.
       if (validatedInput.transport_ownership) verifiedInboundWorkspaceId = turn.transport_workspace_id;
     }
+    // Newer = persisted later (arrival order), never the provider's clock: a message the phone delivered late is the newest.
     // Capability-gated so legacy callers retain their established concurrency
     // contract. The current Botpress workflow opts in: if a customer sends a
     // new batch while the model is generating, the stale proposal is persisted
@@ -715,17 +716,17 @@ export async function commitAgentDecision(input: CommitDecisionInput): Promise<C
         FROM messages AS newer
         WHERE newer.conversation_id = ${turn.conversation_id}::uuid
           AND newer.direction = 'inbound'
-          AND (message_occurrence_v1(newer.metadata, newer.created_at), newer.conversation_seq) > (
-            SELECT message_occurrence_v1(current.metadata, current.created_at), current.conversation_seq
+          AND (newer.created_at, newer.conversation_seq) > (
+            SELECT current.created_at, current.conversation_seq
             FROM messages current
             WHERE current.conversation_id = ${turn.conversation_id}::uuid
               AND current.direction = 'inbound'
               AND (current.id = ${turn.id}::uuid OR current.batch_id = ${turn.batch_id}::uuid)
-            ORDER BY message_occurrence_v1(current.metadata, current.created_at) DESC, current.conversation_seq DESC
+            ORDER BY current.created_at DESC, current.conversation_seq DESC
             LIMIT 1
           )
           AND newer.batch_id IS DISTINCT FROM ${turn.batch_id}::uuid
-        ORDER BY message_occurrence_v1(newer.metadata, newer.created_at), newer.conversation_seq
+        ORDER BY newer.created_at, newer.conversation_seq
         LIMIT 1
       `;
       if (newerInbound.length > 0 || supersededByInboxCapture) {
