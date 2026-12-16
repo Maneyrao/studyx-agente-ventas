@@ -81,7 +81,7 @@ export function createDirectWhatsAppProcessors(ports: DirectJobPorts): WhatsAppI
           if (committed) return await deliver(committed,batchId);
           return claimed.outcome === 'waiting' ? { outcome: 'waiting', retryAfterMs: claimed.retry_after_ms ?? 1000 }
             : claimed.outcome === 'abandoned' || claimed.outcome === 'not_found' ? { outcome: 'held', reason: claimed.outcome === 'abandoned' ? 'BATCH_ABANDONED' : 'BATCH_NOT_FOUND' }
-            : { outcome: 'waiting', retryAfterMs: 1000 };
+            : { outcome: 'waiting', retryAfterMs: 1000, reason: 'BATCH_ABSORBED' };
         }
         claimedBatchId = batchId;
         const runHold = await ownershipHold(job, 'before_model');

@@ -107,7 +107,19 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
   }
 
   async claimBatch(input: ClaimBatchInput): Promise<BatchClaim> {
-    const rows = await this.db<ClaimRow[]>`
+    // Direct WhatsApp jobs use v2 (safe takeover from a claimer whose job lease is gone); every other
+    // claimer keeps the original function, which stays untouched in the shared database.
+    const directJob = input.claimed_by.startsWith('whatsapp-direct:');
+    const rows = await (directJob ? this.db<ClaimRow[]>`
+      SELECT
+        outcome, batch_id, claim_token, conversation_id, contact_id,
+        due_at, hard_deadline_at, lease_until, retry_after_ms, message_count, stolen
+      FROM claim_inbound_batch_v2(
+        ${input.batch_id}::uuid,
+        ${input.claimed_by},
+        ${input.lease_ms ?? 120000}
+      )
+    ` : this.db<ClaimRow[]>`
       SELECT
         outcome, batch_id, claim_token, conversation_id, contact_id,
         due_at, hard_deadline_at, lease_until, retry_after_ms, message_count, stolen
@@ -116,7 +128,7 @@ export class PostgresOrchestrationStore implements OrchestrationStore {
         ${input.claimed_by},
         ${input.lease_ms ?? 120000}
       )
-    `;
+    `);
     const row = rows[0];
     if (!row) throw new Error('claim_inbound_batch returned no row');
 

@@ -56,6 +56,8 @@ run('readiness gate: schema objects, cron heartbeat and obligations (C-04, C-34)
     ['a function redefined in place (030002 settle result)', `CREATE OR REPLACE FUNCTION studyx_private.whatsapp_inbox_settle_result(capture uuid,claim_token uuid,success boolean,
       retry_ms integer,held boolean,decision uuid,reason text,classification text) RETURNS boolean LANGUAGE sql AS $$ SELECT false $$`,
       /whatsapp_inbox_settle_result.*definition predates migration 20261215030002/u],
+    ['a missing new function (claim takeover v2)', 'DROP FUNCTION public.claim_inbound_batch_v2(uuid,text,integer)',
+      /claim_inbound_batch_v2/u],
     ['a function redefined in place (050002 public quarantine)', `CREATE OR REPLACE FUNCTION studyx_private.whatsapp_public_quarantine(w uuid,a text,p text)
       RETURNS void LANGUAGE sql AS $$ SELECT 1 $$`, /whatsapp_public_quarantine.*definition predates migration 20261215050002/u],
   ])('names %s that a missed migration leaves behind (C-04)', async (_name, ddl, expected) => {

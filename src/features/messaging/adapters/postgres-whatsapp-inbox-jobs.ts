@@ -97,7 +97,7 @@ export class PostgresWhatsAppInboxJobs implements WhatsAppInboxJobs, WhatsAppSys
   async finish(job: WhatsAppInboxJob) { return this.settle(job, true); }
   async retry(job: WhatsAppInboxJob, retryAfterMs?: number, held = false) { return this.settle(job, false, retryAfterMs, held); }
   private async settle(job: WhatsAppInboxJob, success: boolean, retryAfterMs = 0, held = false) {
-    const [row] = await this.db<Array<{ changed: boolean }>>`SELECT studyx_private.whatsapp_inbox_settle_result(
+    const [row] = await this.db<Array<{ changed: boolean }>>`SELECT studyx_private.whatsapp_inbox_settle_result_v2(
       ${job.captureId}::uuid, ${job.token}::uuid, ${success}, ${retryAfterMs}::integer, ${held},
       ${job.decisionId}::uuid, ${job.resultReason ?? null}, ${job.resultKind ?? null}) AS changed`;
     return row.changed;
