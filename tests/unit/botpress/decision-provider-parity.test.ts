@@ -1,3 +1,4 @@
+import { TECHNICAL_CONTINUITY_TEXT_V1 } from '@/features/conversation/domain/technical-fallback';
 import { captureCallRecoveryInterpretationV1 } from '../../../botpress-agent/src/lib/conversation/customer-call-interpretation';
 import { describe, expect, it } from 'vitest';
 import {
@@ -300,9 +301,7 @@ describe('applyDecisionPolicy — provider parity', () => {
       failure_codes: ['FACT_VALUE_MISMATCH'],
     });
 
-    expect(decision.response).toBe(
-      'Perdón, no te entendí bien, a qué te refieres?',
-    );
+    expect(decision.response).toBe(TECHNICAL_CONTINUITY_TEXT_V1);
     expect(decision.response_type).toBe('commercial_reply');
   });
 
@@ -347,7 +346,7 @@ describe('applyDecisionPolicy — provider parity', () => {
       expect(decision.response).toMatch(/nombre/iu);
       expect(decision.response).toMatch(/apellido/iu);
       expect(decision.response).toMatch(/correo/iu);
-      expect(decision.response).not.toBe('Perdón, no te entendí bien, a qué te refieres?');
+      expect(decision.response).not.toBe(TECHNICAL_CONTINUITY_TEXT_V1);
     }
   });
 
@@ -1032,7 +1031,7 @@ describe('applyDecisionPolicy — provider parity', () => {
         }
         const invalid = applyDecisionPolicy({ ...modelUnavailableFallback(claimedTurn({ batch_message_content: text, offering_names: ['Inglés 1'] })),
           response: null, response_type: null } as never, claimedTurn({ batch_message_content: text, offering_names: ['Inglés 1'] }));
-        expect(invalid.response).toBe('Perdón, no te entendí bien, a qué te refieres?');
+        expect(invalid.response).toBe(TECHNICAL_CONTINUITY_TEXT_V1);
       });
 
     it('never asserts a price the backend did not authorize', () => {
@@ -1086,7 +1085,7 @@ describe('applyDecisionPolicy — provider parity', () => {
         batch_message_content: 'Me dan detalles sobre el plan de USD 25?', offering_names: ['Inglés 1'], payment_options: plans,
       });
       expect(technicalContinuityFallback(claimed, undefined, 'AGENT_A_VALIDATION_EXHAUSTED')).toMatchObject({
-        response: 'Perdón, no te entendí bien, a qué te refieres?', reason_code: 'AGENT_A_VALIDATION_EXHAUSTED' });
+        response: TECHNICAL_CONTINUITY_TEXT_V1, reason_code: 'AGENT_A_VALIDATION_EXHAUSTED' });
       expect(technicalContinuityFallback(claimed).reason_code).toBe('MODEL_UNAVAILABLE');
     });
 
@@ -1098,11 +1097,11 @@ describe('applyDecisionPolicy — provider parity', () => {
       expect(decision.response).not.toMatch(/USD/u);
     });
 
-    it('uses the natural clarification only for an unclassifiable message', () => {
+    it('an unclassifiable message ends on the technical continuity text, never «no te entendí» (owner 2026-12-16)', () => {
       const fallback = modelUnavailableFallback(claimedTurn({
         batch_message_content: 'mmm', offering_names: ['Inglés 1'], payment_options: plans,
       }));
-      expect(fallback.response).toBe('Perdón, no te entendí bien, a qué te refieres?');
+      expect(fallback.response).toBe(TECHNICAL_CONTINUITY_TEXT_V1);
     });
   });
 });

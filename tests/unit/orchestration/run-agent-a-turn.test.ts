@@ -307,6 +307,15 @@ describe('one portable Agent A motor', () => {
     const stored=vi.mocked(f.ports.persistRecoveryFeedback).mock.calls[0]![0];
     expect(stored.rejection.authorized_alternatives).toMatchObject({fact_ids:[],actions:['none']});
   });
+  it.each(['BRAIN_DEEPSEEK_HTTP_402', 'BRAIN_DEEPSEEK_TIMEOUT'])('a provider failure (%s) never ends on «no te entendí» and raises the operational signal', async code => {
+    const f = fixture('direct');
+    f.ports.generateDeepSeek = vi.fn(async () => { throw Object.assign(new Error(code), { code }); });
+    await runAgentATurn(f.ports);
+    const replies = f.commits.map(commit => commit.decision.response ?? '').join('|');
+    expect(replies).not.toMatch(/no te entend/iu);
+    expect(f.commits.length).toBeGreaterThan(0);
+    expect(f.ports.log).toHaveBeenCalledWith('studyx.turn.llm_provider_unavailable', expect.objectContaining({ ops_alert: true }));
+  });
   it('does not sleep inside the function when a scheduled recovery is owned by the durable job (direct)', async () => {
     const f = fixture('direct');
     f.ports.deferRecoveryToQueue = true;

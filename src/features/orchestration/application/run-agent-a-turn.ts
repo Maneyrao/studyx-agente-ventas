@@ -639,11 +639,21 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
     let pipelineMemoryCandidates: Decision['memory_candidates'] = []
     let callRecoveryInterpretation: CallRecoveryInterpretationV1 | undefined
     let customerCallInterpretation: CustomerCallInterpretationV1 | undefined
-    const turnContinuityFallback = (failureCodes: readonly string[]) => technicalContinuityFallback(owned,
-      latestRejection?.rejections.some(reason => reason.subject === 'call_consent_revoked')
-        ? undefined : callRecoveryInterpretation,
-      continuityReasonCodeV1(failureCodes),
-      factWordingRejectedOnlyV1(failureCodes))
+    // Operational signal (alert on this event): the LLM provider is down or refusing (e.g. HTTP 402 billing).
+    const signalProviderUnavailable = (failureCodes: readonly string[]) => safeLog('studyx.turn.llm_provider_unavailable', {
+      level: 'error', ops_alert: true, trace_id: input.trace_id, turn_id: owned.turn_id,
+      provider_billing: failureCodes.some(code => /HTTP_402/u.test(code)),
+      failure_codes: failureCodes.slice(0, 5).map(code => code.slice(0, 80)),
+    })
+    const turnContinuityFallback = (failureCodes: readonly string[]) => {
+      const continuityReason = continuityReasonCodeV1(failureCodes)
+      if (continuityReason === 'MODEL_UNAVAILABLE') signalProviderUnavailable(failureCodes)
+      return technicalContinuityFallback(owned,
+        latestRejection?.rejections.some(reason => reason.subject === 'call_consent_revoked')
+          ? undefined : callRecoveryInterpretation,
+        continuityReason,
+        factWordingRejectedOnlyV1(failureCodes))
+    }
     const precommitModelAuthoredCandidates: GeneratedAgentATurnProposalV1[] = []
     let turnDiagnostics: TurnDiagnosticsV1 | null = null
     let agentAGenerationAttempts: 0 | 1 | 2 | 3 = 0
@@ -1470,6 +1480,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
               (proposal.proposed_action.type === 'send_payment_link' || proposal.proposed_action.type === 'send_zelle_instructions')
               || proposal.move.move === 'request_payment_link'
               || proposal.move.secondary_moves.includes('request_payment_link')))
+            { const codes = turnDiagnostics?.failure_codes ?? []; if (continuityReasonCodeV1(codes) === 'MODEL_UNAVAILABLE') signalProviderUnavailable(codes) }
             pipelineFailureDecision = (linkIntent ? paymentRequirementsQuestionDecision(owned) : null)
               ?? customerVisibleModelFallback(owned, brainFailureReason)
           }
@@ -1781,6 +1792,7 @@ export async function runAgentATurn(ports: AgentATurnPorts) {
           || owned.policy.allowed_response_types.includes('technical_fallback')
           ? customerVisibleModelFallback(owned, undefined, unavailableReason)
           : suppress(unavailableReason)
+        if (unavailableReason === 'MODEL_UNAVAILABLE') signalProviderUnavailable([errorCode(error)])
         decisionModel = 'policy:model-unavailable'
       }
     }

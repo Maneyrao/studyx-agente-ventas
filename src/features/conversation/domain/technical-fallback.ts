@@ -16,8 +16,13 @@
  * al cliente que repitiera lo que ya había dicho. Esta no simula: nombra la
  * falla.
  */
+/**
+ * Respaldo automático ante un fallo técnico o un proveedor caído (decisión del dueño, 2026-12-16): nombra la demora, no
+ * pide repetir ni promete un reintento que nadie programó. «No te entendí» queda sólo para un mensaje incomprensible.
+ */
+export const TECHNICAL_CONTINUITY_TEXT_V1 = 'Recibí tu mensaje, pero tuve una demora para procesarlo.';
 export const TECHNICAL_FALLBACK_TEXT_V1 =
-  'Recibí tu mensaje, pero tuve una demora para procesarlo. '
+  `${TECHNICAL_CONTINUITY_TEXT_V1} `
   + 'Prueba nuevamente en unos segundos.';
 
 /**

@@ -1,4 +1,5 @@
 // Register preservation: docs/authority/prompt-agente-a-studyx-v2.md:13; punctuation:15.
+import { TECHNICAL_CONTINUITY_TEXT_V1 } from '@/features/conversation/domain/technical-fallback';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -780,7 +781,7 @@ describe('Agent A conversation runner', () => {
       expect(commitBody.agent_turn_v2).toBeNull();
       expect(commitBody.decision).toMatchObject({
         kind: 'reply',
-        response: 'Perdón, no te entendí bien, a qué te refieres?',
+        response: TECHNICAL_CONTINUITY_TEXT_V1,
         response_type: 'commercial_reply',
         reason_code: 'AGENT_A_VALIDATION_EXHAUSTED',
       });

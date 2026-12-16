@@ -1,3 +1,4 @@
+import { TECHNICAL_CONTINUITY_TEXT_V1 } from '../../../src/features/conversation/domain/technical-fallback'
 import { matchesCallRecoveryInterpretationV1, type CallRecoveryInterpretationV1 } from '../lib/conversation/customer-call-interpretation'
 import type { ClaimedTurn, Decision } from '../schemas/contracts'
 import {
@@ -58,8 +59,8 @@ export function technicalFallback(
     intent: 'unknown',
     kind: 'reply',
     // Last-resort continuity only. Never expose a provider failure. Owner
-    // wording (2026-11-03): a short, human clarification request.
-    response: 'Perdón, no te entendí bien, a qué te refieres?',
+    // wording (2026-12-16): the technical continuity text; «no te entendí» is only for an incomprehensible message.
+    response: TECHNICAL_CONTINUITY_TEXT_V1,
     response_type: responseType,
     business_action: null,
     memory_candidates: [],
@@ -367,7 +368,7 @@ export function validationExhaustedNotice(
     kind: 'reply',
     response: comparisonIsAmbiguous
       ? 'Qué dos cursos comparamos?'
-      : (recovery ? groundedPriceReplyV1(recovery.claimed) : null) ?? 'Perdón, no te entendí bien, a qué te refieres?',
+      : (recovery ? groundedPriceReplyV1(recovery.claimed) : null) ?? TECHNICAL_CONTINUITY_TEXT_V1,
     response_type: responseType === 'technical_fallback' ? 'commercial_reply' : responseType,
     business_action: null,
     memory_candidates: [],
@@ -554,7 +555,7 @@ export function modelUnavailableFallback(
         ? 'Puedo ayudarte a ordenar la consulta según tu presupuesto. Qué te preocupa del precio?'
         : course
           ? `Sigo con ${course}. Qué aspecto quieres confirmar?`
-          : 'Perdón, no te entendí bien, a qué te refieres?')
+          : TECHNICAL_CONTINUITY_TEXT_V1)
   return {
     schema_version: 4,
     intent: 'commercial',
@@ -634,7 +635,7 @@ function allowedTextFallback(claimed: ClaimedTurn, reasonCode: string): Decision
     schema_version: 3,
     intent: 'unknown',
     kind: 'reply',
-    response: 'Perdón, no te entendí bien, a qué te refieres?',
+    response: TECHNICAL_CONTINUITY_TEXT_V1,
     response_type: responseType,
     business_action: null,
     memory_candidates: [],
