@@ -8,4 +8,8 @@ BEGIN;
 ALTER FUNCTION public.payment_requires_reconciliation_v1(uuid) SET search_path = pg_catalog, public;
 REVOKE ALL ON FUNCTION public.payment_requires_reconciliation_v1(uuid) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.payment_requires_reconciliation_v1(uuid) TO orchestrator_role, service_role;
+-- Hosted Supabase can grant these two API roles EXECUTE directly. A revoke
+-- from PUBLIC alone in 20261217030001 does not remove those direct grants.
+REVOKE EXECUTE ON FUNCTION public.agent_intervention_inbound_v1(uuid) FROM PUBLIC, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.agent_intervention_inbound_v1(uuid) TO orchestrator_role, service_role;
 COMMIT;
