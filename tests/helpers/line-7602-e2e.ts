@@ -7,7 +7,7 @@ const line = { workspaceId, wabaId, phoneNumberId, participantPhoneE164 };
 const start = '2026-12-16T03:00:00Z';
 export const fixture7602 = {
   ...env,
-  STUDYX_7602_E2E_ENABLED:'true', STUDYX_SYSTEM_JOBS_EXECUTION:'off',
+  STUDYX_7602_E2E_ENABLED:'true', STUDYX_CALL_APPOINTMENTS_ENABLED:'true', STUDYX_CHAT_FOLLOWUPS_ENABLED:'true', STUDYX_SYSTEM_JOBS_EXECUTION:'off',
   STUDYX_WHATSAPP_PILOT_SCOPE_JSON:JSON.stringify({...line,allowedEffects:isolated7602.effects}),
   STUDYX_WHATSAPP_STABILIZATION_SCOPE_JSON:JSON.stringify({...line,enabledAt:start,blocks:stabilizationBlocks}),
   VOICE_PROVIDER:'xendra',XENDRA_CALL_URL:'https://orbun-admin.vercel.app/api/studyx/llamar',

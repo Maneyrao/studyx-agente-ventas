@@ -6,10 +6,6 @@
   "regions": [
     "iad1"
   ],
-  "crons": [
-    {
-      "path": "/api/cron/whatsapp-recovery",
-      "schedule": "0 8 * * *"
-    }
-  ]
+  "crons": [],
+  "framework": "nextjs"
 }

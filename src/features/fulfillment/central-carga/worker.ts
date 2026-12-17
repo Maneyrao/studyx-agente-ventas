@@ -266,7 +266,7 @@ async function decide(
   let source = initialSource === undefined ? await loadSource(sql, job.payment_id) : initialSource;
   if (source && pilotDeployment()) {
     const phone = tester7602();
-    if (!phone || source.contact_id !== isolated7602.contactId || source.contact_phone !== isolated7602.internalKey
+    if (!phone || source.contact_id !== isolated7602.contactId || source.contact_phone !== phone
       || source.environment !== 'test' || source.provider !== 'stripe' || config.environment !== 'test'
       || config.sandboxLiveUntil?.getTime() !== Date.parse(isolated7602.until))
       return { kind: 'dead_letter', code: 'pilot_scope_invalid' };

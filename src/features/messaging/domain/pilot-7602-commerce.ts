@@ -13,7 +13,7 @@ export const isolated7602 = {
   internalKey: '+999760200000001',
   wabaId: '1587924856341647',
   phoneNumberId: '1313661885166209',
-  effects: ['turn','message','media','call','payment','enrollment','post_sale','projection'],
+  effects: ['turn','message','media','call','payment','enrollment','post_sale','followup','projection'],
   until: '2026-12-21T03:00:00Z',
 } as const;
 const digest = (s: string) => createHash('sha256').update(s).digest('hex');
@@ -42,6 +42,7 @@ const fixed: Record<string,string> = {
   CENTRAL_CARGA_BONUS_ENABLED:'false', CENTRAL_CARGA_BONUS_FULFILLMENT_PAUSED:'true',
   CENTRAL_CARGA_BONUS_CANARY_CONTACT_IDS:isolated7602.contactId, COURSE_BONUS_FLOW_MODE:'direct',
   COURSE_BONUS_MAX_COURSES:'3', POST_SALE_ENABLED:'true', POST_SALE_CAMPUS_URL:'https://mystudyx.com/campus-virtual',
+  STUDYX_CALL_APPOINTMENTS_ENABLED:'true', STUDYX_CHAT_FOLLOWUPS_ENABLED:'true',
   GOOGLE_SHEETS_TAB_NAME:'Piloto 7602', STUDYX_SYSTEM_JOBS_EXECUTION:'off',
 };
 const required = [

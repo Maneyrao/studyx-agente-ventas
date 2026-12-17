@@ -1,4 +1,4 @@
-import { commerceCallback, commerceErrors, commerceSettings, isolated7602, isTester7602 } from './pilot-7602-commerce';
+import { commerceCallback, commerceErrors, commerceSettings, isolated7602, isTester7602, tester7602 } from './pilot-7602-commerce';
 import { inspectWhatsAppPilotScope } from './whatsapp-pilot-policy';
 import { isPilotDatabase } from './pilot-7602-database';
 
@@ -56,6 +56,7 @@ export function pilotConfigurationErrors(env: Env = process.env): string[] {
   return errors;
 }
 export function pilotPathAllowed(path: string, method: string, env: Env = process.env) {
-  return commerceCallback(path, method, env) || (path === '/api/webhooks/whatsapp' && ['GET','POST'].includes(method))
+  return (path === '/api/cron/call-appointments' && method === 'GET' && !!tester7602(env))
+    || commerceCallback(path, method, env) || (path === '/api/webhooks/whatsapp' && ['GET','POST'].includes(method))
     || (method === 'GET' && ['/api/health','/api/ready/whatsapp','/api/cron/whatsapp-recovery'].includes(path));
 }

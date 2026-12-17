@@ -46,10 +46,8 @@ export async function resolveDirectWhatsAppTarget(db: DbClient, scope: WhatsAppS
   const participant = tester7602();
   if (participant) {
     if (identity.contactId !== isolated7602.contactId || identity.canonicalThreadId !== isolated7602.threadId
-      || contact.phone !== isolated7602.internalKey || participant !== '+' + identity.senderId)
+      || contact.phone !== participant || participant !== '+' + identity.senderId)
       throw new WhatsAppDirectHold('PILOT_SCOPE_DENIED');
-    // In-memory envelope only. Persistence always uses the pinned contact ID.
-    contact.phone = participant;
   }
   if (pilotDeployment() && (contact.phone !== '+' + identity.senderId
     || !await pilotOwnershipReady(db, process.env, identity.senderId))) throw new WhatsAppDirectHold('PILOT_SCOPE_DENIED');

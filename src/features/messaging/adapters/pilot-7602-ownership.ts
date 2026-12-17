@@ -55,8 +55,8 @@ export async function pilotOwnershipReady(db: DbClient, env: Readonly<Record<str
   return proof?.ready === true;
 }
 
-// The 7602 has a dedicated contact and thread. Its non-routable internal key
-// must never be used as a transport address or mapped based on a suffix.
+// The dedicated database must bind the complete verified sender to this contact.
+// This also keeps reminder and payment authorization consistent with direct turns.
 async function checkPrivateBinding(db: DbClient, sender: string, revision: string) {
   const p = isolated7602;
   const [proof] = await db<{ ready:boolean }[]>`
@@ -64,7 +64,7 @@ async function checkPrivateBinding(db: DbClient, sender: string, revision: strin
       SELECT FROM studyx_private.whatsapp_scoped_identities i
       JOIN studyx_private.whatsapp_routes r USING (workspace_id,waba_id,phone_number_id)
       JOIN public.workspaces w ON w.id=i.workspace_id AND w.slug='studyx' AND w.status='active'
-      JOIN public.contacts c ON c.id=i.contact_id AND c.phone=${p.internalKey}
+      JOIN public.contacts c ON c.id=i.contact_id AND c.phone='+'||i.sender_id
         AND c.deleted_at IS NULL AND c.lifecycle_status='active' AND c.status<>'inactivo'
       JOIN public.workspace_contacts wc ON wc.workspace_id=w.id AND wc.contact_id=c.id AND wc.lifecycle_status='active'
       JOIN public.channel_threads t ON t.id=i.canonical_thread_id AND t.contact_id=c.id

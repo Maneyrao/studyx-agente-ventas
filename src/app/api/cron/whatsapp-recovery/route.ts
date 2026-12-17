@@ -1,3 +1,4 @@
+import { consumePilotTick } from '@/lib/cron/private-7602';
 import { pilotDeployment, pilotConfigurationErrors, pilotHeartbeat } from '@/features/messaging/domain/pilot-7602';
 import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
@@ -15,7 +16,10 @@ export async function GET(request: NextRequest) {
     const secret = process.env.CRON_SECRET;
     const provided = Buffer.from(request.headers.get('authorization') ?? '');
     const expected = Buffer.from(`Bearer ${secret ?? ''}`);
-    if (!secret || provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+    const authorized = pilotDeployment()
+      ? await consumePilotTick(request,'/api/cron/whatsapp-recovery')
+      : !!secret && provided.length === expected.length && timingSafeEqual(provided, expected);
+    if (!authorized) {
       return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
     }
     if (pilotDeployment()) {

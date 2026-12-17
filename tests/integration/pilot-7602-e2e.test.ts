@@ -39,8 +39,10 @@ describe('7602 private deployment', () => {
     expect(pilotConfigurationErrors(fixture7602)).toEqual([]);
     for (const path of ['/retell/eventos','/retell/tools/enviar-link-pago','/api/webhooks/payments/stripe/sandbox'])
       expect(pilotPathAllowed(path,'POST',fixture7602)).toBe(true);
-    for (const path of ['/api/webhooks/payments/stripe','/retell/tools/agendar-seguimiento','/api/cron/call-appointments','/api/cron/central-carga-enrollment'])
+    for (const path of ['/api/webhooks/payments/stripe','/retell/tools/agendar-seguimiento','/api/cron/central-carga-enrollment'])
       for (const method of ['GET','POST']) expect(pilotPathAllowed(path,method,fixture7602)).toBe(false);
+    expect(pilotPathAllowed('/api/cron/call-appointments','GET',fixture7602)).toBe(true);
+    expect(pilotPathAllowed('/api/cron/call-appointments','POST',fixture7602)).toBe(false);
     for (const [key,value] of Object.entries({STUDYX_WHATSAPP_PUBLIC_ENABLED:'true', STUDYX_LEGACY_ROUTES_OWNER:'true',
       PAYMENT_LINK_ENVIRONMENT:'live',STRIPE_WEBHOOK_SECRET:'live',STRIPE_SANDBOX_SECRET_KEY:'other',
       CENTRAL_CARGA_BONUS_ENABLED:'true',CENTRAL_CARGA_SANDBOX_LIVE_UNTIL:'2027-01-01T00:00:00Z',
@@ -54,7 +56,7 @@ describe('7602 private deployment', () => {
     // Keep all data inside the loopback transaction, including the operator SQL.
     await expect(db!.begin(async tx => {
       const w = pin.workspaceId;
-      const [previous] = await tx`INSERT INTO contacts(phone,channel_origin,summary) VALUES(${phone},'whatsapp','Private history') RETURNING id`;
+      const [previous] = await tx`INSERT INTO contacts(phone,channel_origin,summary) VALUES('+12025550199','whatsapp','Private history') RETURNING id`;
       await tx`INSERT INTO workspace_contacts(workspace_id,contact_id,source_channel) VALUES(${w},${previous.id},'whatsapp')`;
       await tx`SELECT studyx_private.whatsapp_route_create(${w},'503','601','meta')`;
       const [oldThread] = await tx`INSERT INTO channel_threads(contact_id,provider,integration_id,channel,external_conversation_id)
@@ -80,6 +82,10 @@ describe('7602 private deployment', () => {
       const target = await resolveDirectWhatsAppTarget(tx,pin,captures[0].id,1);
       expect(target.contact).toMatchObject({id:pin.contactId,phone,summary:null});
       const input={workspaceId:w,contactId:pin.contactId,conversationId:target.conversation_id};
+      const [policy] = await tx`SELECT studyx_private.whatsapp_pilot_conversation_allowed(
+        ${w},${pin.contactId},${target.conversation_id},${tx.json(JSON.parse(fixture7602.STUDYX_WHATSAPP_PILOT_SCOPE_JSON))}::jsonb,'followup') AS mine,
+        studyx_private.whatsapp_pilot_conversation_allowed(${w},${previous.id},${other.id},${tx.json(JSON.parse(fixture7602.STUDYX_WHATSAPP_PILOT_SCOPE_JSON))}::jsonb,'followup') AS other`;
+      expect(policy).toEqual({mine:true,other:false});
       expect(await isDirectCallDestinationAllowed(tx,input,phone,randomUUID())).toBe(true);
       expect(await isDirectCallDestinationAllowed(tx,input,'+12025550199',randomUUID())).toBe(false);
       expect(await isDirectCallDestinationAllowed(tx,{...input,contactId:previous.id,conversationId:other.id},phone,randomUUID())).toBe(false);

@@ -1,6 +1,9 @@
+import { consumePilotTick } from '@/lib/cron/private-7602';
 import { sendSilenceOffers } from '@/features/conversation/application/silence-call-offers';
 import { composeSilenceOffer } from '@/features/calls/adapters/agent-a-post-call-narrative';
 import { loadBusinessWorkspaceConfig } from '@/lib/config';
+import { pilotDeployment } from '@/features/messaging/domain/pilot-7602';
+import { pilotOwnershipReady } from '@/features/messaging/adapters/pilot-7602-ownership';
 import { NextRequest, NextResponse } from 'next/server';
 import { chatFollowupsEnabled } from '@/shared/conversation/chat-followup';
 import { PostgresChatFollowups } from '@/features/conversation/adapters/postgres-chat-followups';
@@ -21,9 +24,14 @@ export const maxDuration = 60;
 const ARM_RESERVE_MS = 5_000;
 
 export async function GET(request: NextRequest) {
-  if (!process.env.CRON_SECRET || request.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+  const authorized = pilotDeployment()
+    ? await consumePilotTick(request,'/api/cron/call-appointments')
+    : !!process.env.CRON_SECRET && request.headers.get('authorization') === `Bearer ${process.env.CRON_SECRET}`;
+  if (!authorized) {
     return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
   }
+  const pilot = pilotDeployment();
+  if (pilot && !await pilotOwnershipReady(sql)) return NextResponse.json({ error: 'PILOT_SCOPE_DENIED' }, {status:503});
   const callsEnabled = callAppointmentsEnabled();
   const chatEnabled = chatFollowupsEnabled();
   const silenceEnabled = process.env.STUDYX_SILENCE_CALL_OFFERS_ENABLED === 'true';
@@ -39,7 +47,7 @@ export async function GET(request: NextRequest) {
     return { budget_exhausted: true } as const;
   });
   // Isolated and concurrent: never delays or breaks the appointment work below.
-  const background = runBackgroundJobs({ deadlineAt });
+  const background = pilot ? Promise.resolve({}) : runBackgroundJobs({ deadlineAt });
   if (!callsEnabled && !chatEnabled && !silenceEnabled) return NextResponse.json({ enabled: false, ...await background });
   const [calls, chat, silence] = await Promise.all([
     arm('calls', callsEnabled ? sendCallAppointmentReminders({

@@ -1,4 +1,4 @@
--- Operador de StudyX. Solo después de las cuatro migraciones y de aislar Stripe.
+-- Exclusivo del Supabase independiente del piloto 7602. Nunca ejecutar en Sigma.
 -- psql -X -v participant_e164="$TESTER_E164" -f 02-identidad-privada.sql
 -- Ejecutar con el 7602 apagado. No enlaza ni actualiza fichas previas.
 \set ON_ERROR_STOP on
@@ -13,7 +13,6 @@ DECLARE
  p constant text := '1313661885166209';
  c constant uuid := 'a43d0251-56d9-4251-8ea1-969a0efd9454';
  th constant uuid := '62f34a98-6439-459d-a803-aaf0b932e67b';
- internal_key constant text := '+999760200000001';
  participant text := current_setting('pilot.tester');
  sender text := substring(participant from 2);
  other text;
@@ -41,7 +40,7 @@ BEGIN
  THEN RAISE EXCEPTION 'INCOMPATIBLE_PILOT_IDENTITY'; END IF;
  IF NOT EXISTS(SELECT FROM studyx_private.whatsapp_scoped_identities WHERE phone_number_id=p) THEN
    -- Deliberately no upsert. Any UUID, thread or key collision aborts the whole transaction.
-   INSERT INTO public.contacts(id,phone,channel_origin) VALUES(c,internal_key,'whatsapp');
+   INSERT INTO public.contacts(id,phone,channel_origin) VALUES(c,participant,'whatsapp');
    INSERT INTO public.workspace_contacts(workspace_id,contact_id,source_channel) VALUES(w,c,'whatsapp');
    INSERT INTO public.channel_threads(id,contact_id,provider,integration_id,channel,external_conversation_id,metadata)
    VALUES(th,c,'whatsapp_cloud',a||':'||p,'whatsapp',sender,jsonb_build_object('workspace_id',w,
@@ -50,7 +49,7 @@ BEGIN
    VALUES(w,a,p,sender,c,th);
  END IF;
  IF NOT EXISTS(SELECT FROM public.contacts x JOIN public.workspace_contacts wc ON wc.contact_id=x.id
-    JOIN public.channel_threads t ON t.contact_id=x.id WHERE x.id=c AND x.phone=internal_key
+    JOIN public.channel_threads t ON t.contact_id=x.id WHERE x.id=c AND x.phone=participant
     AND x.deleted_at IS NULL AND x.status<>'inactivo' AND x.lifecycle_status='active'
     AND wc.workspace_id=w AND wc.lifecycle_status='active' AND t.id=th AND t.unusable_at IS NULL
     AND t.provider='whatsapp_cloud' AND t.integration_id=a||':'||p AND t.external_conversation_id=sender
