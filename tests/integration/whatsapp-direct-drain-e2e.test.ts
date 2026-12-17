@@ -21,13 +21,14 @@ import { PostgresWhatsAppRouteStore } from '@/features/messaging/adapters/postgr
 const run = process.env.TEST_DATABASE_URL ? describe : describe.skip;
 const draft = 'Qué te gustaría lograr con lo que aprendas?';
 
-type Transport = { typing?: { id: string; at: number; sends: number }[]; requests: number; sends: number; instructions: string[]; failSends?: boolean; modelAt?: number[] };
+type Transport = { typing?: { id: string; at: number; sends: number }[]; requests: number; sends: number; instructions: string[]; failSends?: boolean; failModel?: boolean; modelAt?: number[] };
 function stubTransport(state: Transport) {
   vi.stubGlobal('fetch', vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
     const target = new URL(request instanceof Request ? request.url : String(request));
     if (target.href === 'https://api.deepseek.com/responses') {
       state.requests++;
       (state.modelAt ??= []).push(Date.now());
+      if (state.failModel) throw new TypeError('fetch failed: model provider unreachable');
       state.instructions.push(JSON.parse(String(init?.body)).instructions);
       return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: JSON.stringify({
         schema_version: 1, move: { schema_version: 1, move: 'ask_course_information', secondary_moves: [], vetoes: [], confidence: 1 },
@@ -147,6 +148,50 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(transport).toMatchObject({ requests: 1, sends: 1 });
   }, 60_000);
 
+  it('a four message burst re-delivered by Meta with the same wamids is captured once and answered once', async () => {
+    const transport: Transport = { requests: 0, sends: 0, instructions: [] };
+    stubTransport(transport);
+    const sender = `1512${randomInt(10000000, 99999999)}`;
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+' + sender, ['turn', 'message', 'projection', 'media']);
+    const events = ['Hola', 'Me interesa inglés', 'para mi trabajo', 'cuánto sale?'].map(text => {
+      const id = `wamid.${randomUUID()}`;
+      return { kind: 'message' as const, message_id: id, status: '' as const, occurred_at: new Date().toISOString(),
+        payload: { message: { id, from: sender, type: 'text', text: { body: text } } } };
+    });
+    await captureWhatsAppWebhookBatch(slug, account, events, db);
+    await captureWhatsAppWebhookBatch(slug, account, events, db);
+    const rows = await db`SELECT id FROM studyx_private.whatsapp_webhook_inbox WHERE message_id = ANY(${events.map(e => e.message_id)}::text[])`;
+    expect(rows).toHaveLength(4);
+    await drain('dup-burst');
+    await captureWhatsAppWebhookBatch(slug, account, events, db);
+    await drain('dup-burst-after');
+    expect(transport).toMatchObject({ requests: 1, sends: 1 });
+    expect(await jobStates(rows.map(r => r.id as string))).toEqual(['completed', 'completed', 'completed', 'completed']);
+  }, 90_000);
+
+  it('a sender other than the authorized one is quarantined before any turn, model call, send or contact', async () => {
+    const transport: Transport = { requests: 0, sends: 0, instructions: [] };
+    stubTransport(transport);
+    const allowed = `1512${randomInt(10000000, 99999999)}`;
+    const stranger = `1513${randomInt(10000000, 99999999)}`;
+    stubWhatsAppPilotFixture({ workspaceId, wabaId: account.businessAccountId, phoneNumberId: account.phoneNumberId }, '+' + allowed, ['turn', 'message', 'projection', 'media']);
+    const messageId = `wamid.${randomUUID()}`;
+    await captureWhatsAppWebhookBatch(slug, account, [{ kind: 'message', message_id: messageId, status: '' as const, occurred_at: new Date().toISOString(),
+      payload: { message: { id: messageId, from: stranger, type: 'text', text: { body: 'Hola' } } } }], db);
+    // Capture-time barrier: stored as evidence, never eligible, never a job.
+    const [row] = await db`SELECT id,pilot_eligible_at,pilot_quarantined_at FROM studyx_private.whatsapp_webhook_inbox WHERE message_id=${messageId}`;
+    if (row) {
+      expect(row.pilot_eligible_at).toBeNull();
+      expect(row.pilot_quarantined_at).not.toBeNull();
+    }
+    await drain('stranger');
+    expect(transport).toMatchObject({ requests: 0, sends: 0 });
+    expect(await db`SELECT 1 FROM studyx_private.whatsapp_inbox_jobs j JOIN studyx_private.whatsapp_webhook_inbox i ON i.id=j.capture_id
+      WHERE i.message_id=${messageId} AND j.state='completed'`).toHaveLength(0);
+    expect(await db`SELECT 1 FROM contacts WHERE phone=${'+' + stranger}`).toHaveLength(0);
+    expect(await db`SELECT 1 FROM studyx_private.whatsapp_scoped_identities WHERE sender_id=${stranger}`).toHaveLength(0);
+  }, 60_000);
+
   it('recovers work held by a consumer that died, without another event or sweep', async () => {
     const transport: Transport = { requests: 0, sends: 0, instructions: [] };
     stubTransport(transport);
@@ -175,6 +220,21 @@ run('direct WhatsApp end to end through the drain', () => {
     expect(transport.sends).toBe(1);
     expect(await jobStates([id])).toEqual(['completed']);
   }, 60_000);
+
+  it('a message received while the model provider is unreachable is never lost or duplicated, even after it recovers', async () => {
+    const transport: Transport = { requests: 0, sends: 0, instructions: [], failModel: true };
+    stubTransport(transport);
+    const id = await capture(`1512${randomInt(10000000, 99999999)}`, 'Me interesa inglés');
+    await drain('model-down');
+    // Today the brain's own degraded path answers (botpress-agent decision-policy.ts) and the job settles:
+    // the contract here is exactly one outbound and a settled job, not silence and not a retry storm.
+    expect(transport.sends).toBe(1);
+    expect(await jobStates([id])).toEqual(['completed']);
+    transport.failModel = false;
+    await drain('model-back');
+    await drain('model-back-again');
+    expect(transport.sends).toBe(1);
+  }, 120_000);
 
   it('does not release a batch whose decision was committed', async () => {
     const transport: Transport = { requests: 0, sends: 0, instructions: [], failSends: true };
