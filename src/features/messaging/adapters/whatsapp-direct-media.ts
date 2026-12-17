@@ -1,3 +1,4 @@
+import { tester7602 } from '../domain/pilot-7602-commerce';
 import { createHash } from 'node:crypto';
 import { DEFAULT_GEMINI_MULTIMODAL_MODEL } from '../../../../botpress-agent/src/lib/gemini-provider';
 
@@ -126,7 +127,11 @@ export function configuredWhatsAppMediaPorts(verifyMediaIdentity: WhatsAppMediaP
       return result.status === 'ok' ? result.text : '[audio_no_transcrito]';
     },
     analyzeImage: async (bytes,mime) => {
-      if (!env.GEMINI_API_KEY?.trim()) return '[imagen_no_interpretada]';
+      if (!env.GEMINI_API_KEY?.trim()) {
+        if (!tester7602(env) || !env.GROQ_API_KEY?.trim()) return '[imagen_no_interpretada]';
+        const { describePilotImage } = await import('./pilot-7602-vision');
+        return describePilotImage(bytes,mime,env.GROQ_API_KEY,timeout());
+      }
       const { describeImageWithGemini } = await import('../../../../botpress-agent/src/lib/transcription/gemini');
       const result = await describeImageWithGemini({image_bytes:bytes,mime_type:mime,api_key:env.GEMINI_API_KEY,model:env.GEMINI_IMAGE_MODEL,timeout_ms:timeout()});
       return result.status === 'ok' ? result.text : '[imagen_no_interpretada]';
