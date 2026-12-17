@@ -130,7 +130,8 @@ async function seedTerminalCall(overrides: {
   ageMinutes?: number;
   provider?: 'telegram_sandbox' | 'retell';
 }) {
-  const context = await processInboundMessage(envelope('dale, llamame'));
+  const inbound = envelope('dale, llamame');
+  const context = await processInboundMessage(inbound);
   const workspaces = await sql<Array<{ id: string }>>`
     INSERT INTO workspaces (slug, display_name, environment, status)
     VALUES (${`post-call-${randomUUID()}`}, 'Post-call test', 'sandbox', 'active')
@@ -180,6 +181,7 @@ async function seedTerminalCall(overrides: {
     conversationId: context.conversation_id,
     providerCallId,
     workspaceId: workspaces[0].id,
+    inbound,
   };
 }
 
@@ -708,6 +710,83 @@ run('post-call-followup cron (spec 007, B -> A)', () => {
     });
     expect(await consentStatus(fixture.contactId)).toBe('revoked');
     expect(await outboundDeliveryCountForConversation(fixture.conversationId)).toBe(0);
+  });
+
+  describe('in-call no_contactar claim on a voicemail (7602 incident, synthetic ids)', () => {
+    async function voicemailCall(ageMinutes = 1) {
+      const fixture = await seedTerminalCall({ status: 'completed', analysis_status: 'pending', provider: 'retell', ageMinutes });
+      const calls = new PostgresCallStore(sql);
+      await calls.appendEvent({
+        schema_version: 1, event_id: `retell:tool:call_analyzed:${fixture.providerCallId}:revision:1`, call_id: fixture.callId,
+        event_type: 'analyzed', sequence: 3, occurred_at: new Date().toISOString(), provider: 'retell',
+        payload: { event_type: 'analyzed', revision: 1, analysis: {
+          result: 'no_contactar', nivel_interes: null, objecion: '',
+          notas: 'La llamada cayó en un sistema automatizado de mensajes. No hubo contacto con la persona.\nPróximo paso: ninguno',
+          compromiso_pendiente: 'Llamada cayó en casilla de mensajes.', cursos_promocionales: [], enviar_resumen_whatsapp: false } },
+      });
+      await calls.appendEvent({
+        schema_version: 1, event_id: `retell:ended:${fixture.providerCallId}`, call_id: fixture.callId,
+        event_type: 'ended', sequence: 2, occurred_at: new Date().toISOString(), provider: 'retell',
+        payload: { event_type: 'ended', ended_at: new Date().toISOString(), duration_seconds: 49,
+          disconnection_reason: 'agent_hangup', provider_disconnection_reason: 'agent_hangup' },
+      });
+      const settledAt = new Date().toISOString();
+      const settle = () => calls.appendEvent({
+        schema_version: 1, event_id: `retell:webhook:call_analyzed:${fixture.providerCallId}`, call_id: fixture.callId,
+        event_type: 'analyzed', sequence: 3, occurred_at: settledAt, provider: 'retell',
+        payload: { event_type: 'analyzed', analysis: {
+          result: 'buzon_de_voz', resultado: 'buzon_de_voz', nivel_interes: 'nulo', objecion: 'ninguna',
+          notas: 'La llamada llegó a una casilla de mensajes y no hubo contacto con la persona.',
+          call_summary: 'La llamada llegó a una casilla de mensajes y no hubo contacto con la persona.',
+          pidio_humano: false, user_sentiment: 'neutral', pago_confirmado: false, link_pago_enviado: false,
+          pregunto_si_es_ia: false, objecion_principal: 'ninguna', pidio_no_contactar: false } },
+      });
+      return { ...fixture, settle };
+    }
+    const finding = (result: Awaited<ReturnType<typeof sweep>>, callId: string) =>
+      result.findings.find((item) => item.call_id === callId);
+
+    it('holds the follow-up while unresolved, then sends exactly one voicemail recovery', async () => {
+      const call = await voicemailCall();
+      expect(finding(await sweep(randomUUID(), 0), call.callId)).toMatchObject({ action: 'skip', reason: 'DO_NOT_CONTACT_UNRESOLVED' });
+      expect(await consentStatus(call.contactId)).not.toBe('revoked');
+      expect(await systemCallResultEventCount(call.callId)).toBe(0);
+      expect(await postCallOutboundDeliveryCount(call.callId)).toBe(0);
+
+      await call.settle();
+      await call.settle();
+      expect(finding(await sweep(randomUUID(), 0), call.callId)).toMatchObject({ action: 'send', reason: 'VOICEMAIL_OUTCOME' });
+      expect(finding(await sweep(randomUUID(), 0), call.callId)).toBeUndefined();
+      expect(await postCallOutboundDeliveryCount(call.callId)).toBe(1);
+      expect(await consentStatus(call.contactId)).not.toBe('revoked');
+      const [session] = await sql<Array<{ result: string | null; status: string }>>`
+        SELECT result, status FROM call_sessions WHERE id = ${call.callId}::uuid`;
+      expect(session).toEqual({ result: 'buzon_de_voz', status: 'completed' });
+    });
+
+    it('lets the customer buy after the misclassified voicemail and sends no stale reminder', async () => {
+      const call = await voicemailCall();
+      await sweep(randomUUID(), 0);
+      const purchase = await processInboundMessage({ ...call.inbound, trace_id: randomUUID(),
+        external_message_id: `message-${randomUUID()}`,
+        message: { ...call.inbound.message, text: 'quiero pagar', occurred_at: new Date().toISOString() } });
+      expect(purchase.policy).toMatchObject({ may_respond: true, reason: null });
+      await call.settle();
+      expect(finding(await sweep(randomUUID(), 0), call.callId)?.action ?? 'skip').toBe('skip');
+      expect(await postCallOutboundDeliveryCount(call.callId)).toBe(0);
+      expect(await consentStatus(call.contactId)).not.toBe('revoked');
+    });
+
+    it('closes a claim the final analysis never settled without sending or revoking', async () => {
+      const call = await voicemailCall(30);
+      expect(finding(await sweep(randomUUID(), 0), call.callId)).toMatchObject({ action: 'skip', reason: 'DO_NOT_CONTACT_UNRESOLVED' });
+      const [session] = await sql<Array<{ post_call_followup_last_error: string | null }>>`
+        SELECT post_call_followup_last_error FROM call_sessions WHERE id = ${call.callId}::uuid`;
+      expect(session.post_call_followup_last_error).toBe('DO_NOT_CONTACT_UNRESOLVED_EXPIRED');
+      expect(await systemCallResultEventCount(call.callId)).toBe(1);
+      expect(await postCallOutboundDeliveryCount(call.callId)).toBe(0);
+      expect(await consentStatus(call.contactId)).not.toBe('revoked');
+    });
   });
 
   it('Task 3 Fix round 4: late boundary DNC after list revalidation revokes without outbound', async () => {

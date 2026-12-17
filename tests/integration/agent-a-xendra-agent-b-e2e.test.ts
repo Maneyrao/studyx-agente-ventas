@@ -889,6 +889,8 @@ run('Agent A → Xendra → Agent B → Agent A local smoke', () => {
       const outbound = outboundHarness(call);
       const optOut = await tool(call, providerCallId, 'registrar_resultado', {
         resultado: 'no_contactar',
+        // The explicit flag is the customer's request; the label alone only classifies the call.
+        pidio_no_contactar: true,
         resumen: 'La persona pidió que no volvamos a contactarla.',
         proximo_paso: 'ninguno',
       }, outbound.dependencies);

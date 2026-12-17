@@ -813,7 +813,9 @@ export class PostgresCallStore implements CallStore, RetellToolCallCorrelationSt
     callId: string,
     analysis: CallAnalysis,
   ): Promise<void> {
-    if (analysis.pidio_no_contactar !== true && analysis.result !== 'no_contactar' && analysis.resultado !== 'no_contactar') return;
+    // mergeCallAnalyses sets the flag only for a resolved opt-out; an
+    // in-call label alone is a claim and must not revoke consent.
+    if (analysis.pidio_no_contactar !== true) return;
 
     const existing = await db<Array<{ id: string }>>`
       SELECT id FROM consent_events

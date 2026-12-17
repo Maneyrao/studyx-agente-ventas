@@ -218,6 +218,25 @@ export async function runPostCallFollowup(
         continue;
       }
 
+      // An in-call opt-out claim is neither a revocation nor permission to
+      // send: hold until the final analysis settles it. Past the recovery
+      // window, close the call without sending and leave consent untouched.
+      if (call.do_not_contact_unresolved) {
+        const expired = call.do_not_contact_unresolved === 'expired';
+        await recordDeferral(deps, call, expired ? 'DO_NOT_CONTACT_UNRESOLVED_EXPIRED' : 'DO_NOT_CONTACT_UNRESOLVED');
+        if (expired) {
+          await deps.store.markFollowupCompleted({
+            call_id: call.call_id,
+            contact_id: call.contact_id,
+            conversation_id: call.conversation_id,
+            trace_id: input.trace_id,
+          });
+        }
+        findings.push({ call_id: call.call_id, action: 'skip', reason: 'DO_NOT_CONTACT_UNRESOLVED' });
+        skipped += 1;
+        continue;
+      }
+
       if (revalidated?.inbound_order_ambiguous) {
         findings.push({ call_id: call.call_id, action: 'skip', reason: 'INBOUND_ORDER_AMBIGUOUS' });
         skipped += 1;

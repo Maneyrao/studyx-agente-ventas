@@ -23,6 +23,46 @@ export interface CallProjection {
   result: CallResult | null;
 }
 
+export type CallDoNotContact = 'requested' | 'not_requested' | 'unresolved';
+
+type AnalyzedPayload = Extract<CallEvent['payload'], { event_type: 'analyzed' }>;
+
+const isInCallReport = (event: CallEvent): boolean => (
+  event.event_id.startsWith('retell:tool:') || event.event_id.startsWith('retell:partial:')
+);
+const analysisOf = (event: CallEvent): AnalyzedPayload['analysis'] | null => (
+  event.event_type === 'analyzed' && event.payload.event_type === 'analyzed' ? event.payload.analysis : null
+);
+const labelsNoContact = (analysis: AnalyzedPayload['analysis']): boolean => (
+  analysis.result === 'no_contactar' || analysis.resultado === 'no_contactar'
+);
+/** An in-call `no_contactar` label without the explicit flag classifies the call; it is not the customer's request. */
+const isUnconfirmedNoContactClaim = (event: CallEvent): boolean => {
+  const analysis = analysisOf(event);
+  return analysis !== null && isInCallReport(event) && labelsNoContact(analysis) && analysis.pidio_no_contactar !== true;
+};
+
+/**
+ * The customer's will, kept apart from the call classification. An explicit
+ * request (from any source) or a final-analysis `no_contactar` label is an
+ * opt-out and stays monotone. An in-call label alone is only a claim: the
+ * final analysis settles it, and only when that analysis explicitly says the
+ * customer did not ask and classifies the call otherwise. Until then it is
+ * unresolved: neither a revocation nor permission to send.
+ */
+export function resolveCallDoNotContact(events: readonly CallEvent[]): CallDoNotContact {
+  const reports = events.flatMap((event) => {
+    const analysis = analysisOf(event);
+    return analysis ? [{ event, analysis }] : [];
+  });
+  if (reports.some(({ analysis }) => analysis.pidio_no_contactar === true)) return 'requested';
+  if (reports.some(({ event, analysis }) => !isInCallReport(event) && labelsNoContact(analysis))) return 'requested';
+  if (!reports.some(({ event }) => isUnconfirmedNoContactClaim(event))) return 'not_requested';
+  return reports.some(({ event, analysis }) => !isInCallReport(event) && analysis.pidio_no_contactar === false)
+    ? 'not_requested'
+    : 'unresolved';
+}
+
 /**
  * Retell can report the same call through the tool and the webhook. Those are
  * two durable facts, not competing last-writer updates. `registrar_resultado`
@@ -35,6 +75,7 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
   if (analyzed.length === 0) {
     throw new Error('CALL_ANALYSIS_MISSING');
   }
+  const doNotContact = resolveCallDoNotContact(analyzed);
 
   const output: Record<string, unknown> = {};
   const toolRevision = (event: CallEvent): number => (
@@ -77,6 +118,8 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
       ? operationalOrder
       : enrichmentOrder;
     for (const event of ordered) {
+      // A claim the final analysis settled as not requested yields to that analysis.
+      if (ordered === operationalOrder && doNotContact === 'not_requested' && isUnconfirmedNoContactClaim(event)) continue;
       const analysis = event.payload as Extract<CallEvent['payload'], { event_type: 'analyzed' }>;
       const value = analysis.analysis[key];
       // Nullable legacy fields use null as "not supplied".  A concrete value
@@ -87,17 +130,9 @@ export function mergeCallAnalyses(events: readonly CallEvent[]): CallAnalysis {
       }
     }
   }
-  // Consent revocation is a monotone safety fact: an explicit opt-out from
-  // either durable source cannot be undone by a later/other source saying
-  // false.
-  if (analyzed.some((event) => (
-    event.payload.event_type === 'analyzed'
-    && (
-      event.payload.analysis.pidio_no_contactar === true
-      || event.payload.analysis.result === 'no_contactar'
-      || event.payload.analysis.resultado === 'no_contactar'
-    )
-  ))) {
+  // Consent revocation is a monotone safety fact: an explicit opt-out cannot
+  // be undone by a later/other source saying false.
+  if (doNotContact === 'requested') {
     output.pidio_no_contactar = true;
   }
   return CallAnalysisSchema.parse(output);
@@ -146,7 +181,9 @@ export function projectCallState(input: {
 
 function projectAnalysis(events: readonly CallEvent[]): Pick<CallProjection, 'analysisStatus' | 'result'> {
   const analyzed = events.some((event) => event.event_type === 'analyzed');
-  return analyzed
+  // An unresolved opt-out claim keeps the analysis open: the final analysis
+  // (webhook or Retell recovery) decides it, never a timer or the last event.
+  return analyzed && resolveCallDoNotContact(events) !== 'unresolved'
     ? { analysisStatus: 'completed', result: mergeCallAnalyses(events).result }
     : { analysisStatus: 'pending', result: null };
 }

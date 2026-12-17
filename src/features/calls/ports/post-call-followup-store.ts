@@ -27,6 +27,8 @@ export interface TerminalCallForFollowup {
   readonly disconnection_reason: CallEndReason | null;
   readonly provider_disconnection_reason: string | null;
   readonly do_not_contact?: boolean;
+  /** An in-call opt-out claim the final analysis has not settled yet (`expired`: past the recovery window). */
+  readonly do_not_contact_unresolved?: 'pending' | 'expired' | null;
 }
 
 export interface PostCallFollowupStore {

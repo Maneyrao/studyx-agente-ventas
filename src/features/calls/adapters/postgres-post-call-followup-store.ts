@@ -241,8 +241,8 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     return this.db.begin(async tx => {
       const [current] = await tx<{ do_not_contact: boolean }[]>`SELECT
         (cs.result='no_contactar' OR EXISTS(SELECT 1 FROM call_events e WHERE e.call_id=cs.id AND e.event_type='analyzed'
-          AND (e.payload->'analysis'->>'pidio_no_contactar'='true' OR e.payload->'analysis'->>'result'='no_contactar'
-            OR e.payload->'analysis'->>'resultado'='no_contactar'))
+          AND (e.payload->'analysis'->>'pidio_no_contactar'='true' OR ('no_contactar' IN (e.payload->'analysis'->>'result', e.payload->'analysis'->>'resultado')
+            AND e.event_id NOT LIKE 'retell:tool:%' AND e.event_id NOT LIKE 'retell:partial:%')))
           OR EXISTS(SELECT 1 FROM consent_events WHERE event_key='call:'||cs.id::text||':no_contactar')) AS do_not_contact
         FROM call_sessions cs WHERE cs.id=${call.call_id}::uuid AND cs.contact_id=${call.contact_id}::uuid
           AND cs.conversation_id=${call.conversation_id}::uuid AND cs.workspace_id IS NOT DISTINCT FROM ${call.workspace_id}::uuid
@@ -418,8 +418,8 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
                 AND analysis_event.event_type = 'analyzed'
                 AND (
                   analysis_event.payload -> 'analysis' ->> 'pidio_no_contactar' = 'true'
-                  OR analysis_event.payload -> 'analysis' ->> 'result' = 'no_contactar'
-                  OR analysis_event.payload -> 'analysis' ->> 'resultado' = 'no_contactar'
+                  OR ('no_contactar' IN (analysis_event.payload->'analysis'->>'result', analysis_event.payload->'analysis'->>'resultado')
+                  AND analysis_event.event_id NOT LIKE 'retell:tool:%' AND analysis_event.event_id NOT LIKE 'retell:partial:%')
                 )
             )
             OR EXISTS (SELECT 1 FROM consent_events WHERE event_key = 'call:' || cs.id::text || ':no_contactar')
@@ -565,11 +565,16 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       disconnection_reason: CallEndReason | null;
       provider_disconnection_reason: string | null;
       do_not_contact: boolean;
+      do_not_contact_unresolved: 'pending' | 'expired' | null;
     }>>`
       SELECT cs.id, cs.contact_id, cs.conversation_id, cs.status, cs.result, cs.provider,
              (SELECT COALESCE(a.payload -> 'analysis' ->> 'result', a.payload -> 'analysis' ->> 'resultado')
                FROM call_events a WHERE a.call_id = cs.id AND a.event_type = 'analyzed'
                  AND COALESCE(a.payload -> 'analysis' ->> 'result', a.payload -> 'analysis' ->> 'resultado') IS NOT NULL
+                 -- An in-call no_contactar label without the explicit flag is a claim, not a report of the call.
+                 AND NOT ((a.event_id LIKE 'retell:tool:%' OR a.event_id LIKE 'retell:partial:%')
+                   AND 'no_contactar' IN (a.payload->'analysis'->>'result', a.payload->'analysis'->>'resultado')
+                   AND a.payload->'analysis'->>'pidio_no_contactar' IS DISTINCT FROM 'true')
                ORDER BY CASE WHEN a.event_id LIKE 'retell:tool:%' THEN 0 WHEN a.event_id LIKE 'retell:webhook:%' THEN 1 ELSE 2 END,
                  COALESCE((a.payload ->> 'revision')::int, 0) DESC, a.event_id LIMIT 1) AS reported_result,
              COALESCE((SELECT md5(jsonb_build_array(f.id, f.channel, extract(epoch FROM f.scheduled_at), f.needs_resolution,
@@ -584,12 +589,24 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
                AND analysis_event.event_type = 'analyzed'
                AND (
                  analysis_event.payload -> 'analysis' ->> 'pidio_no_contactar' = 'true'
-                 OR analysis_event.payload -> 'analysis' ->> 'result' = 'no_contactar'
-                 OR analysis_event.payload -> 'analysis' ->> 'resultado' = 'no_contactar'
+                 OR ('no_contactar' IN (analysis_event.payload->'analysis'->>'result', analysis_event.payload->'analysis'->>'resultado')
+                 AND analysis_event.event_id NOT LIKE 'retell:tool:%' AND analysis_event.event_id NOT LIKE 'retell:partial:%')
                )
              )
              OR cs.result = 'no_contactar'
-             OR EXISTS (SELECT 1 FROM consent_events WHERE event_key = 'call:' || cs.id::text || ':no_contactar') AS do_not_contact
+             OR EXISTS (SELECT 1 FROM consent_events WHERE event_key = 'call:' || cs.id::text || ':no_contactar') AS do_not_contact,
+             -- Mirrors resolveCallDoNotContact: an in-call claim stays unresolved until a
+             -- final analysis explicitly says the customer did not ask. Past the Retell
+             -- recovery window it is due for a bounded close without sending.
+             CASE WHEN EXISTS (SELECT 1 FROM call_events claim WHERE claim.call_id = cs.id AND claim.event_type = 'analyzed'
+                   AND (claim.event_id LIKE 'retell:tool:%' OR claim.event_id LIKE 'retell:partial:%')
+                   AND 'no_contactar' IN (claim.payload->'analysis'->>'result', claim.payload->'analysis'->>'resultado')
+                   AND claim.payload->'analysis'->>'pidio_no_contactar' IS DISTINCT FROM 'true')
+               AND NOT EXISTS (SELECT 1 FROM call_events settled WHERE settled.call_id = cs.id AND settled.event_type = 'analyzed'
+                   AND settled.event_id NOT LIKE 'retell:tool:%' AND settled.event_id NOT LIKE 'retell:partial:%'
+                   AND settled.payload->'analysis'->>'pidio_no_contactar' = 'false')
+             THEN CASE WHEN COALESCE(cs.completed_at, cs.updated_at) < now() - interval '15 minutes'
+               THEN 'expired' ELSE 'pending' END END AS do_not_contact_unresolved
       FROM call_sessions AS cs
       JOIN conversations AS conversation
         ON conversation.id = cs.conversation_id
@@ -623,8 +640,8 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
               AND dnc_event.event_type = 'analyzed'
               AND (
                 dnc_event.payload -> 'analysis' ->> 'pidio_no_contactar' = 'true'
-                OR dnc_event.payload -> 'analysis' ->> 'result' = 'no_contactar'
-                OR dnc_event.payload -> 'analysis' ->> 'resultado' = 'no_contactar'
+                OR ('no_contactar' IN (dnc_event.payload->'analysis'->>'result', dnc_event.payload->'analysis'->>'resultado')
+                AND dnc_event.event_id NOT LIKE 'retell:tool:%' AND dnc_event.event_id NOT LIKE 'retell:partial:%')
               )
             )
           OR cs.result = 'no_contactar'
@@ -655,8 +672,8 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
               AND dnc_event.event_type = 'analyzed'
               AND (
                 dnc_event.payload -> 'analysis' ->> 'pidio_no_contactar' = 'true'
-                OR dnc_event.payload -> 'analysis' ->> 'result' = 'no_contactar'
-                OR dnc_event.payload -> 'analysis' ->> 'resultado' = 'no_contactar'
+                OR ('no_contactar' IN (dnc_event.payload->'analysis'->>'result', dnc_event.payload->'analysis'->>'resultado')
+                AND dnc_event.event_id NOT LIKE 'retell:tool:%' AND dnc_event.event_id NOT LIKE 'retell:partial:%')
               )
             )
           OR cs.result = 'no_contactar'
@@ -684,7 +701,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           OR cs.result='no_contactar'
           OR EXISTS (SELECT 1 FROM call_events dnc WHERE dnc.call_id=cs.id AND dnc.event_type='analyzed'
             AND (dnc.payload->'analysis'->>'pidio_no_contactar'='true'
-              OR dnc.payload->'analysis'->>'result'='no_contactar' OR dnc.payload->'analysis'->>'resultado'='no_contactar'))
+              OR ('no_contactar' IN (dnc.payload->'analysis'->>'result', dnc.payload->'analysis'->>'resultado') AND dnc.event_id NOT LIKE 'retell:tool:%' AND dnc.event_id NOT LIKE 'retell:partial:%')))
           OR EXISTS (SELECT 1 FROM consent_events WHERE event_key='call:'||cs.id::text||':no_contactar')
         )
         -- A later visible answer supersedes an unsent follow-up. An already
@@ -733,7 +750,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
           OR cs.result='no_contactar'
           OR EXISTS (SELECT 1 FROM call_events dnc WHERE dnc.call_id=cs.id AND dnc.event_type='analyzed'
             AND (dnc.payload->'analysis'->>'pidio_no_contactar'='true'
-              OR dnc.payload->'analysis'->>'result'='no_contactar' OR dnc.payload->'analysis'->>'resultado'='no_contactar'))
+              OR ('no_contactar' IN (dnc.payload->'analysis'->>'result', dnc.payload->'analysis'->>'resultado') AND dnc.event_id NOT LIKE 'retell:tool:%' AND dnc.event_id NOT LIKE 'retell:partial:%')))
           OR EXISTS (SELECT 1 FROM consent_events WHERE event_key='call:'||cs.id::text||':no_contactar')
         )
       ORDER BY COALESCE(cs.completed_at, cs.updated_at) ASC
@@ -755,6 +772,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
       disconnection_reason: row.disconnection_reason,
       provider_disconnection_reason: row.provider_disconnection_reason,
       do_not_contact: row.do_not_contact,
+      do_not_contact_unresolved: row.do_not_contact_unresolved,
     }));
   }
 

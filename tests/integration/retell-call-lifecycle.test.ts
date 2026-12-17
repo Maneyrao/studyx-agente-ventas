@@ -335,7 +335,7 @@ run('Retell call lifecycle persistence', () => {
     }));
   });
 
-  it('revokes the original Telegram channel when registrar_resultado says no_contactar', async () => {
+  it('revokes the original Telegram channel when registrar_resultado reports an explicit opt-out', async () => {
     const providerCallId = `retell:${randomUUID()}`;
     const ids = await fixture({ providerCallId, status: 'in_progress', channel: 'telegram' });
     const store = new PostgresCallStore(db!);
@@ -354,6 +354,7 @@ run('Retell call lifecycle persistence', () => {
           nivel_interes: null,
           objecion: null,
           notas: 'Pidió no recibir más mensajes.',
+          pidio_no_contactar: true,
         },
       },
     });
@@ -364,6 +365,48 @@ run('Retell call lifecycle persistence', () => {
       WHERE contact_id = ${ids.contactId}::uuid
       ORDER BY channel
     `).resolves.toEqual([{ channel: 'telegram', consent_status: 'revoked' }]);
+  });
+
+  it('holds an in-call no_contactar label until the final analysis settles the customer request', async () => {
+    const consent = (contactId: string) => db!<Array<{ consent_status: string }>>`
+      SELECT consent_status FROM contact_channel_permissions WHERE contact_id = ${contactId}::uuid`;
+    const session = (callId: string) => db!<Array<{ result: string | null; analysis_status: string }>>`
+      SELECT result, analysis_status FROM call_sessions WHERE id = ${callId}::uuid`;
+    const claim = (providerCallId: string, callId: string) => ({
+      schema_version: 1 as const, event_id: `retell:tool:call_analyzed:${providerCallId}:revision:1`, call_id: callId,
+      event_type: 'analyzed' as const, sequence: 3, occurred_at: new Date().toISOString(), provider: 'retell' as const,
+      payload: { event_type: 'analyzed' as const, revision: 1, analysis: {
+        result: 'no_contactar' as const, nivel_interes: null, objecion: null,
+        notas: 'La llamada cayó en un sistema automatizado de mensajes. No hubo contacto con la persona.' } },
+    });
+    const final = (providerCallId: string, callId: string, analysis: Record<string, unknown>) => ({
+      schema_version: 1 as const, event_id: `retell:webhook:call_analyzed:${providerCallId}`, call_id: callId,
+      event_type: 'analyzed' as const, sequence: 3, occurred_at: new Date().toISOString(), provider: 'retell' as const,
+      payload: { event_type: 'analyzed' as const, analysis: {
+        nivel_interes: null, objecion: null, notas: 'Casilla de mensajes, sin contacto con la persona.', ...analysis } },
+    }) as Parameters<PostgresCallStore['appendEvent']>[0];
+    const store = new PostgresCallStore(db!);
+
+    // Voicemail: the claim neither revokes nor settles the result; the final analysis resolves it.
+    const voicemailCall = `retell:${randomUUID()}`;
+    const voicemail = await fixture({ providerCallId: voicemailCall, status: 'in_progress', channel: 'telegram' });
+    await store.appendEvent(claim(voicemailCall, voicemail.callId));
+    await store.appendEvent(claim(voicemailCall, voicemail.callId));
+    await expect(consent(voicemail.contactId)).resolves.not.toContainEqual({ consent_status: 'revoked' });
+    await expect(session(voicemail.callId)).resolves.toEqual([{ result: null, analysis_status: 'pending' }]);
+    await store.appendEvent(final(voicemailCall, voicemail.callId,
+      { result: 'buzon_de_voz', resultado: 'buzon_de_voz', pidio_no_contactar: false }));
+    await expect(consent(voicemail.contactId)).resolves.not.toContainEqual({ consent_status: 'revoked' });
+    await expect(session(voicemail.callId)).resolves.toEqual([{ result: 'buzon_de_voz', analysis_status: 'completed' }]);
+
+    // Real opt-out: the same claim is confirmed by the final analysis and revokes.
+    const optOutCall = `retell:${randomUUID()}`;
+    const optOut = await fixture({ providerCallId: optOutCall, status: 'in_progress', channel: 'telegram' });
+    await store.appendEvent(claim(optOutCall, optOut.callId));
+    await store.appendEvent(final(optOutCall, optOut.callId,
+      { result: 'no_contactar', resultado: 'no_contactar', pidio_no_contactar: true }));
+    await expect(consent(optOut.contactId)).resolves.toEqual([{ consent_status: 'revoked' }]);
+    await expect(session(optOut.callId)).resolves.toEqual([{ result: 'no_contactar', analysis_status: 'completed' }]);
   });
 
   it('attaches a provider call found while reconciling an ambiguous dispatch', async () => {
