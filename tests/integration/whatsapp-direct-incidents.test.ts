@@ -272,6 +272,9 @@ run('direct WhatsApp production incidents', () => {
   }, 60_000);
   it('E3: a reserved checkout whose link was delivered is visible the next day, informationally and without its URL', async () => {
     vi.stubEnv('PAYMENT_LINK_ENVIRONMENT', 'test');
+    vi.stubEnv('PAYMENT_LINK_SANDBOX_12M', 'https://buy.stripe.com/test_fixture12m');
+    vi.stubEnv('PAYMENT_LINK_SANDBOX_6M', 'https://buy.stripe.com/test_fixture6m');
+    vi.stubEnv('PAYMENT_LINK_SANDBOX_CONTADO', 'https://buy.stripe.com/test_fixturecontado');
     try {
       const [excel] = await db`INSERT INTO offerings(workspace_id,code,display_name,offering_type,status,description,price_type,price_amount,currency,billing_interval,delivery,metadata)
         VALUES(${workspaceId}::uuid,'excel_integral','Excel Integral','course','active','Excel completo','fixed',360,'USD','custom',
@@ -319,7 +322,7 @@ run('direct WhatsApp production incidents', () => {
       expect(instructions).not.toContain(checkoutUrl);
       // The idle state went back to exploring; the durable purchase is read independently of it.
       expect(instructions).toMatch(/"stage":"exploring"/u);
-    } finally { vi.stubEnv('PAYMENT_LINK_ENVIRONMENT', undefined); }
+    } finally { for (const key of ['PAYMENT_LINK_ENVIRONMENT', 'PAYMENT_LINK_SANDBOX_12M', 'PAYMENT_LINK_SANDBOX_6M', 'PAYMENT_LINK_SANDBOX_CONTADO']) vi.stubEnv(key, undefined); }
   }, 90_000);
   /** The workspace only exposes prices when its three canonical plans are configured; this file's base fixture has one. */
   async function withCanonicalPaymentPlans(body: () => Promise<void>) {
