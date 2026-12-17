@@ -207,6 +207,9 @@ export function paymentRequirementsQuestionDecision(claimed: ClaimedTurn): Decis
           : `Desde qué nivel arrancas: ${list(names)}?`
       return reply(asked, ['course_selection'], 'PAYMENT_COURSE_REQUIRED')
     }
+    // Nothing to choose from: the workspace publishes no plan the customer could have seen or be shown,
+    // so asking to pick one would presuppose options nobody presented. Let the continuity fallback answer.
+    if (requirement.options.payment_plan.length === 0) return null
     // No plan figures here: the backend egress guard removes fixed text that states plan terms
     // without authorized facts, so the question stays generic and the model words the amounts.
     return reply('Cómo prefieres pagar: en cuotas mensuales o en un solo pago?', ['payment_plan'], 'PAYMENT_PLAN_REQUIRED')
@@ -330,7 +333,8 @@ export function validationExhaustedNotice(
   const selectedPaymentPlan = recovery?.claimed.conversation_state_v1?.selected_payment_plan
     ?? recovery?.claimed.sales_context.selected_payment_plan
     ?? null
-  if (paymentActionRejected && selectedPaymentPlan === null) {
+  const workspacePublishesNoPlans = recovery?.claimed.business_context?.workspace.payment_options.length === 0
+  if (paymentActionRejected && selectedPaymentPlan === null && !workspacePublishesNoPlans) {
     return {
       schema_version: 4,
       intent: 'commercial',
