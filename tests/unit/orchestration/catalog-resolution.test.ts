@@ -835,3 +835,52 @@ describe('resolveCatalogRequest', () => {
     ).toEqual({ kind: 'unavailable', reason: 'snapshot_truncated' });
   });
 });
+
+describe('redundant aliases of the same offering (7602 pilot index)', () => {
+  const fixture = JSON.parse(
+    readFileSync(path.join(process.cwd(), 'tests/fixtures/catalog-index-redundant-aliases.json'), 'utf8'),
+  ) as { offerings: Array<{ code: string; display_name: string; academy: string | null; aliases: string[] }> };
+  const real = snapshot(fixture.offerings);
+
+  it.each([
+    ['plomeria', 'plomeria'],
+    ['ingles 1', 'ingles_1'],
+    ['dame info sobre el curso de plomeria', 'plomeria'],
+    ['quiero comprar el curso de ingles 1', 'ingles_1'],
+    ['quiero el curso de ingles iv', 'ingles_4'],
+    ['quiero el curso de real estate', 'real_estate'],
+  ])('does not invalidate the snapshot for %j', (message, code) => {
+    expect(resolveCatalogRequest(message, real)).toMatchObject({ kind: 'exact', offeringCode: code });
+  });
+
+  it('keeps useful aliases after dropping the redundant ones', () => {
+    expect(resolveCatalogRequest('quiero el curso de plomero', real)).toMatchObject({
+      kind: 'exact',
+      offeringCode: 'plomeria',
+    });
+  });
+
+  it('still rejects a real collision between different offerings', () => {
+    expect(
+      resolveCatalogRequest(
+        'Quiero un curso',
+        snapshot([
+          offering('plomeria', 'Plomería', 'Oficios', ['Real Estate']),
+          offering('real_estate', 'Real Estate', 'Emprendedores', ['plomería']),
+        ]),
+      ),
+    ).toEqual({ kind: 'unavailable', reason: 'snapshot_invalid' });
+  });
+
+  it('still rejects an alias equal to another offering code, even if it also repeats its own', () => {
+    expect(
+      resolveCatalogRequest(
+        'Quiero un curso',
+        snapshot([
+          offering('plomeria', 'Plomería', 'Oficios', ['plomería', 'word']),
+          offering('word', 'Word', 'Negocios'),
+        ]),
+      ),
+    ).toEqual({ kind: 'unavailable', reason: 'snapshot_invalid' });
+  });
+});

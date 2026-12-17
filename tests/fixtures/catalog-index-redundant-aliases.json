@@ -1,0 +1,144 @@
+{
+ "offerings": [
+  {
+   "code": "auxiliar_educacion_especial",
+   "display_name": "Auxiliar de Educación Especial",
+   "academy": "Academia de Salud y Bienestar",
+   "aliases": [
+    "educación especial",
+    "educacion especial"
+   ]
+  },
+  {
+   "code": "auxiliar_farmacia",
+   "display_name": "Auxiliar de Farmacia",
+   "academy": "Academia de Salud y Bienestar",
+   "aliases": [
+    "farmacia",
+    "auxiliar de farmacia"
+   ]
+  },
+  {
+   "code": "community_manager",
+   "display_name": "Community Manager",
+   "academy": "Academia de Marketing",
+   "aliases": []
+  },
+  {
+   "code": "electricista",
+   "display_name": "Curso de Electricista",
+   "academy": "Academia de Oficios",
+   "aliases": [
+    "electricista",
+    "electricidad"
+   ]
+  },
+  {
+   "code": "estudios_biblicos",
+   "display_name": "Estudios Bíblicos para la Vida Diaria",
+   "academy": "Academia de Oficios",
+   "aliases": [
+    "biblia",
+    "estudios bíblicos",
+    "estudios biblicos"
+   ]
+  },
+  {
+   "code": "home_maintenance",
+   "display_name": "Home Maintenance",
+   "academy": "Academia de Emprendedores",
+   "aliases": [
+    "mantenimiento del hogar",
+    "home maintenance"
+   ]
+  },
+  {
+   "code": "ingles_1",
+   "display_name": "Inglés 1",
+   "academy": "Academia Cultural",
+   "aliases": [
+    "inglés",
+    "inglés básico",
+    "inglés inicial",
+    "nivel básico"
+   ]
+  },
+  {
+   "code": "ingles_2",
+   "display_name": "Inglés 2",
+   "academy": "Academia Cultural",
+   "aliases": [
+    "inglés",
+    "inglés intermedio",
+    "nivel intermedio"
+   ]
+  },
+  {
+   "code": "ingles_3",
+   "display_name": "Inglés 3",
+   "academy": "Academia Cultural",
+   "aliases": [
+    "inglés",
+    "inglés avanzado",
+    "nivel avanzado"
+   ]
+  },
+  {
+   "code": "ingles_4",
+   "display_name": "Inglés IV",
+   "academy": "Academia Cultural",
+   "aliases": [
+    "inglés 4",
+    "ingles 4",
+    "inglés iv",
+    "ingles iv"
+   ]
+  },
+  {
+   "code": "introduccion_pasteleria_reposteria",
+   "display_name": "Introducción a la Pastelería y Repostería",
+   "academy": "Academia Gastronómica",
+   "aliases": [
+    "pastelería",
+    "repostería",
+    "pasteleria",
+    "reposteria"
+   ]
+  },
+  {
+   "code": "marketing_digital",
+   "display_name": "Marketing Digital",
+   "academy": "Academia de Marketing",
+   "aliases": []
+  },
+  {
+   "code": "plomeria",
+   "display_name": "Plomería",
+   "academy": "Academia de Emprendedores",
+   "aliases": [
+    "plomería",
+    "plomero"
+   ]
+  },
+  {
+   "code": "real_estate",
+   "display_name": "Real Estate",
+   "academy": "Academia de Emprendedores",
+   "aliases": [
+    "real estate",
+    "bienes raíces",
+    "bienes raices",
+    "inmobiliaria"
+   ]
+  },
+  {
+   "code": "word",
+   "display_name": "Word",
+   "academy": "Academia de Negocios",
+   "aliases": [
+    "word",
+    "microsoft word"
+   ]
+  }
+ ]
+}

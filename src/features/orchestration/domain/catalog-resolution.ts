@@ -240,6 +240,45 @@ function explicitCatalogReplacementSubject(text: string | readonly string[]): st
   return subject;
 }
 
+/**
+ * Single normalization point for harmless redundancy inside one offering: an
+ * alias that repeats the offering's own name or code, or repeats an earlier
+ * alias of the same offering, after normalization. Aliases that collide with a
+ * different offering, empty aliases and malformed values are left untouched so
+ * `snapshotIsInvalid` keeps rejecting them.
+ */
+function withoutOwnRedundantAliases(snapshot: CatalogResolutionSnapshot): CatalogResolutionSnapshot {
+  if (!Array.isArray(snapshot.offerings)) return snapshot;
+  return {
+    ...snapshot,
+    offerings: snapshot.offerings.map((offering) => {
+      if (
+        offering === null
+        || typeof offering !== 'object'
+        || typeof offering.code !== 'string'
+        || typeof offering.display_name !== 'string'
+        || !Array.isArray(offering.aliases)
+        || offering.aliases.some((alias: unknown) => typeof alias !== 'string')
+      ) {
+        return offering;
+      }
+      const own = new Set([
+        normalizeSpanishCatalogText(offering.code),
+        normalizeSpanishCatalogText(offering.display_name),
+      ]);
+      const seen = new Set<string>();
+      const aliases = offering.aliases.filter((alias) => {
+        const normalized = normalizeSpanishCatalogText(alias);
+        if (normalized.length === 0) return true;
+        if (own.has(normalized) || seen.has(normalized)) return false;
+        seen.add(normalized);
+        return true;
+      });
+      return aliases.length === offering.aliases.length ? offering : { ...offering, aliases };
+    }),
+  };
+}
+
 function snapshotIsInvalid(snapshot: CatalogResolutionSnapshot): boolean {
   if (
     !Array.isArray(snapshot.offerings)
@@ -788,9 +827,10 @@ function ambiguous(
 
 export function resolveCatalogRequest(
   text: string | readonly string[],
-  snapshot: CatalogResolutionSnapshot | null,
+  rawSnapshot: CatalogResolutionSnapshot | null,
   context: CatalogResolutionContext = {},
 ): CatalogResolution {
+  const snapshot = rawSnapshot === null ? null : withoutOwnRedundantAliases(rawSnapshot);
   const request = requestedText(text);
   const messages = toMessages(text);
   const replacementSubject = explicitCatalogReplacementSubject(text);
