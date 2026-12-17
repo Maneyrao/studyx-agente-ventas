@@ -267,7 +267,7 @@ function withoutOwnRedundantAliases(snapshot: CatalogResolutionSnapshot): Catalo
         normalizeSpanishCatalogText(offering.display_name),
       ]);
       const seen = new Set<string>();
-      const aliases = offering.aliases.filter((alias) => {
+      const aliases = offering.aliases.filter((alias: string) => {
         const normalized = normalizeSpanishCatalogText(alias);
         if (normalized.length === 0) return true;
         if (own.has(normalized) || seen.has(normalized)) return false;
