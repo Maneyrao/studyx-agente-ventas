@@ -330,7 +330,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
     });
   }
 
-  async expireStaleAcceptedCalls(input: { timeout_seconds: number }): Promise<number> {
+  async expireStaleAcceptedCalls(input: { timeout_seconds: number; contact_id?: string }): Promise<number> {
     const rows = await this.db<Array<{ id: string }>>`
       UPDATE call_sessions AS stale
       SET
@@ -338,6 +338,7 @@ export class PostgresPostCallFollowupStore implements PostCallFollowupStore {
         completed_at = COALESCE(stale.completed_at, now()),
         error_code = COALESCE(stale.error_code, 'CALL_START_TIMEOUT')
       WHERE stale.status = 'provider_accepted'
+        AND (${input.contact_id ?? null}::uuid IS NULL OR stale.contact_id = ${input.contact_id ?? null}::uuid)
         AND stale.provider_accepted_at IS NOT NULL
         -- A Retell GET may already be confirming a real start or end.
         AND (stale.retell_recheck_at IS NULL OR stale.retell_recheck_at <= now())

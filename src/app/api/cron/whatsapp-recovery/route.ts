@@ -24,10 +24,17 @@ export async function GET(request: NextRequest) {
     }
     if (pilotDeployment()) {
       if (pilotConfigurationErrors().length) return NextResponse.json({ error: 'PILOT_NOT_READY' }, { status: 503 });
-      // Never sweep, purge or settle global work from the pilot.
-      const counts = await drainWhatsAppInbox({ limit: 8, deadlineMs: 45_000 });
+      // Never purge or settle global work from the pilot. Both recoveries below are bound to the pilot's own line
+      // (route scope / phone_number_id) and are best effort: they never block the drain or its heartbeat.
+      let recovered: Awaited<ReturnType<typeof recoverDirectWhatsAppEffects>> | null = null;
+      try { recovered = await recoverDirectWhatsAppEffects({ deadlineAt: started + 12_000, limit: 20 }); }
+      catch { logger.warn({ event: 'whatsapp.evidence.recovery_failed' }); }
+      let batches: Awaited<ReturnType<typeof sweepStaleWhatsAppBatches>> | null = null;
+      try { batches = await sweepStaleWhatsAppBatches({ limit: 50 }); }
+      catch { logger.warn({ event: 'whatsapp.batches.sweep_failed' }); }
+      const counts = await drainWhatsAppInbox({ limit: 8, deadlineMs: Math.max(1, 45_000 - (Date.now() - started)) });
       if (counts.failed === 0) await recordCronHeartbeat(pilotHeartbeat);
-      return NextResponse.json(counts, { status: counts.failed === 0 ? 200 : 503 });
+      return NextResponse.json({ ...counts, recovered, batches }, { status: counts.failed === 0 ? 200 : 503 });
     }
     await recordCronHeartbeat('whatsapp-recovery');
     let recovered: Awaited<ReturnType<typeof recoverDirectWhatsAppEffects>> | null = null;

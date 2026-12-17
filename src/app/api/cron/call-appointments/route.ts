@@ -18,6 +18,7 @@ import { sql } from '@/lib/db/orchestrator';
 import { BUDGET_EXHAUSTED, createCronBudget } from '@/lib/cron/budget';
 import { logger } from '@/lib/observability/structured-log';
 import { runBackgroundJobs } from './background-jobs';
+import { runPilotRecovery } from '@/features/fulfillment/pilot-recovery';
 
 export const maxDuration = 60;
 /** Left free after the appointment arms so the route can still answer. */
@@ -47,7 +48,12 @@ export async function GET(request: NextRequest) {
     return { budget_exhausted: true } as const;
   });
   // Isolated and concurrent: never delays or breaks the appointment work below.
-  const background = pilot ? Promise.resolve({}) : runBackgroundJobs({ deadlineAt });
+  // The pilot never runs the global background jobs (they would touch the other line's rows in the shared database):
+  // it resumes only its own contact's deferred effects (Central, post-sale, Sheets, post-call follow-up).
+  const background = pilot
+    ? runPilotRecovery({ deadlineAt }).then(pilot_recovery => ({ pilot_recovery }))
+        .catch(() => { logger.warn({ event: 'cron.call_appointments.pilot_recovery_failed' }); return {}; })
+    : runBackgroundJobs({ deadlineAt });
   if (!callsEnabled && !chatEnabled && !silenceEnabled) return NextResponse.json({ enabled: false, ...await background });
   const [calls, chat, silence] = await Promise.all([
     arm('calls', callsEnabled ? sendCallAppointmentReminders({

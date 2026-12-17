@@ -62,6 +62,8 @@ export interface PostCallFollowupStore {
    */
   expireStaleAcceptedCalls?(input: {
     readonly timeout_seconds: number;
+    /** Restricts the convergence to one contact (the private pilot shares its database with other lines). */
+    readonly contact_id?: string;
   }): Promise<number>;
 
   /** Diagnostic for a scoped empty candidate query; never returns customer data. */
