@@ -8,6 +8,7 @@ describe('7602 first activation', () => {
       mode:'public',allowedEffects:scope.allowedEffects};
     const cfg = {...env,STUDYX_WHATSAPP_PUBLIC_ENABLED:'true',STUDYX_WHATSAPP_PILOT_SCOPE_JSON:JSON.stringify(pub)};
     expect(pilotConfigurationErrors(cfg)).toEqual([]);
+    expect(pilotConfigurationErrors({...cfg, VERCEL:'1'})).toContain('STUDYX_WHATSAPP_PUBLIC_ENABLED');
     expect(pilotConfigurationErrors({...cfg,STUDYX_WHATSAPP_PUBLIC_ENABLED:'false'})).toContain('STUDYX_WHATSAPP_PILOT_SCOPE_JSON');
     expect(pilotConfigurationErrors({...env,STUDYX_WHATSAPP_PUBLIC_ENABLED:'true'})).toContain('STUDYX_WHATSAPP_PILOT_SCOPE_JSON');
     for (const extra of [{participantPhoneE164:scope.participantPhoneE164},{phoneNumberId:'777'},{wabaId:'123'},
@@ -32,7 +33,8 @@ describe('7602 first activation', () => {
   });
   it('fails closed on another project, a different host, an admin or an unverified channel', () => {
     const wrong = 'abcdefghijklmnopqrst';
-    for (const url of [env.DATABASE_URL.replace(ref,wrong),env.DATABASE_URL.replace('thiago_dev','postgres'),
+    for (const url of [env.DATABASE_URL.replace(ref,wrong),env.DATABASE_URL.replace('orchestrator_role','postgres'),
+      env.DATABASE_URL.replace('orchestrator_role','thiago_dev').replace(ref,'eqspozrpzgzvtpowwprg').replace('aws-2-us-east-1','aws-1-us-east-2'),
       env.DATABASE_URL.replace('supabase.com','supabase.com.example.org'), env.DATABASE_URL.replace('verify-full','disable')]) {
       expect(pilotConfigurationErrors({...env, DATABASE_URL:url})).toContain('DATABASE_URL');
     }

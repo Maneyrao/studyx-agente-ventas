@@ -1,5 +1,6 @@
 import { commerceCallback, commerceErrors, commerceSettings, isolated7602, isTester7602 } from './pilot-7602-commerce';
 import { inspectWhatsAppPilotScope } from './whatsapp-pilot-policy';
+import { isPilotDatabase } from './pilot-7602-database';
 
 type Env = Readonly<Record<string, string | undefined>>;
 const project = 'prj_s3CDh2JO21dR2ZXSEQHHoWDEjQCD';
@@ -10,19 +11,6 @@ export const pilotHeartbeat = 'whatsapp-recovery-7602';
 export function pilotDeployment(env: Env = process.env): boolean {
   return env.VERCEL_PROJECT_ID === project || env.STUDYX_7602_GUARD === '7602'
     || env.WHATSAPP_CLOUD_PHONE_NUMBER_ID === phone;
-}
-
-// Same StudyX Supabase project as Sigma. Only the revocable pilot login is valid.
-// The line and participant still need an independent ownership check in Postgres.
-function studyxSupabase(env: Env): boolean {
-  const ref = 'eqspozrpzgzvtpowwprg';
-  try {
-    const db = new URL(env.DATABASE_URL ?? '');
-    const direct = db.hostname === 'db.' + ref + '.supabase.co' && db.username === 'thiago_dev';
-    const pool = db.hostname === 'aws-1-us-east-2.pooler.supabase.com' && db.username === 'thiago_dev.' + ref;
-    return (direct || pool) && ['postgres:', 'postgresql:'].includes(db.protocol) && !!db.password
-      && db.pathname === '/postgres' && db.port === '6543' && !db.hash && db.search === '?sslmode=verify-full';
-  } catch { return false; }
 }
 
 // Return setting names only. Intentionally preview the conversation and materials
@@ -41,12 +29,12 @@ export function pilotConfigurationErrors(env: Env = process.env): string[] {
     STUDYX_PUBLIC_ASSET_BASE_URL: 'https://studyx-emma-piloto-7602.vercel.app',
   };
   for (const [key,value] of Object.entries(expected)) if (env[key] !== value) errors.push(key);
-  if (!studyxSupabase(env)) errors.push('DATABASE_URL');
+  if (!isPilotDatabase(env.DATABASE_URL ?? '')) errors.push('DATABASE_URL');
   if (!/^[1-9]\d*$/.test(env.STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION ?? '')) errors.push('STUDYX_WHATSAPP_EXPECTED_ROUTE_REVISION');
   const { scope } = inspectWhatsAppPilotScope(env);
-  // Public access requires matching mode and flag. The private rollback
-  // profile remains restricted to the tester. Neither expands effects.
+  // A live pilot cannot be reopened by switching both flags to the public profile.
   const publicFlag = env.STUDYX_WHATSAPP_PUBLIC_ENABLED;
+  if (env.VERCEL === '1' && publicFlag === 'true') errors.push('STUDYX_WHATSAPP_PUBLIC_ENABLED');
   if (publicFlag !== 'true' && publicFlag !== 'false') errors.push('STUDYX_WHATSAPP_PUBLIC_ENABLED');
   if (!scope || scope.wabaId !== waba || scope.phoneNumberId !== phone
     || ('participantPhoneE164' in scope && !isTester7602(scope.participantPhoneE164))

@@ -1,4 +1,6 @@
 import postgres from 'postgres';
+import { isPilotDatabase } from '@/features/messaging/domain/pilot-7602-database';
+import { pilotSupabaseCa } from './pilot-supabase-ca';
 import { createResilientPostgresRuntime } from './resilient-postgres';
 
 if (!process.env.DATABASE_URL) {
@@ -14,7 +16,13 @@ if (!process.env.DATABASE_URL) {
 // transaction-mode pooling (Supabase's documented requirement for this port).
 const poolMax = Number.parseInt(process.env.DB_POOL_MAX ?? '1', 10) || 1;
 export function createOrchestratorSql(databaseUrl: string, max = poolMax) {
+  const pilotDb = isPilotDatabase(databaseUrl);
+  if (!pilotDb && (process.env.VERCEL_PROJECT_ID === 'prj_s3CDh2JO21dR2ZXSEQHHoWDEjQCD'
+      || process.env.STUDYX_7602_GUARD === '7602')) {
+    throw new Error('PILOT_DATABASE_IDENTITY_MISMATCH');
+  }
   return postgres(databaseUrl, {
+    ...(pilotDb ? { ssl: { ca: pilotSupabaseCa, rejectUnauthorized: true } } : {}),
     max,
     prepare: false,
     connect_timeout: 5,
