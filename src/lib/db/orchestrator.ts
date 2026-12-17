@@ -41,6 +41,7 @@ export function createOrchestratorSql(databaseUrl: string, max = poolMax) {
 
 const runtime = createResilientPostgresRuntime({
   createClient: () => createOrchestratorSql(process.env.DATABASE_URL!),
+  ...(isPilotDatabase(process.env.DATABASE_URL) ? { preflightTimeoutMs: 3_000, retireWithoutProbeCancel: true } : {}),
 });
 const sql = runtime.sql;
 

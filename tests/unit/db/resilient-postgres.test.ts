@@ -16,14 +16,14 @@ function cancellable<T>(promise: Promise<T>, cancel: () => void = () => {}): Pro
 }
 
 function makeClient(input: { stallProbe?: boolean; business?: () => Promise<Rows> } = {}) {
-  const state = { probes: 0, business: 0, begins: 0, ended: 0 };
+  const state = { cancellations: 0, probes: 0, business: 0, begins: 0, ended: 0 };
   const query = ((strings: TemplateStringsArray) => {
     const text = strings.join(' ');
     if (text.includes('studyx_liveness')) {
       state.probes += 1;
       if (input.stallProbe) {
         const pending = deferred<Rows>();
-        return cancellable(pending.promise, () => pending.reject(Object.assign(new Error('cancelled'), { code: '57014' })));
+        return cancellable(pending.promise, () => { state.cancellations++; pending.reject(Object.assign(new Error('cancelled'), { code: '57014' })); });
       }
       return cancellable(Promise.resolve([{ studyx_liveness: 1 }]));
     }
@@ -53,6 +53,18 @@ describe('lease-safe resilient postgres runtime', () => {
     await expect(runtime.sql`SELECT business`).resolves.toEqual([{ ok: true }]);
     expect(stale.state.ended).toBe(1);
     expect(stale.state.business).toBe(0);
+    expect(replacement.state.business).toBe(1);
+  });
+
+  it('retires a slow pooler probe without opening a separate cancel socket', async () => {
+    const slow = makeClient({stallProbe:true});
+    const replacement = makeClient();
+    const runtime = createResilientPostgresRuntime({
+      createClient: vi.fn().mockReturnValueOnce(slow.client).mockReturnValueOnce(replacement.client),
+      preflightTimeoutMs: 10, retireWithoutProbeCancel: true,
+    });
+    await expect(runtime.sql`SELECT business`).resolves.toEqual([{ ok: true }]);
+    expect(slow.state).toMatchObject({business:0, ended:1, cancellations:0});
     expect(replacement.state.business).toBe(1);
   });
 

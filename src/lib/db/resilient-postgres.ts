@@ -15,6 +15,7 @@ interface Generation {
 export interface ResilientPostgresRuntimeOptions {
   readonly createClient: () => postgres.Sql;
   readonly preflightTimeoutMs?: number;
+  readonly retireWithoutProbeCancel?: boolean;
   readonly healthyForMs?: number;
   readonly now?: () => number;
 }
@@ -91,7 +92,12 @@ export function createResilientPostgresRuntime(options: ResilientPostgresRuntime
           pending,
           new Promise<never>((_resolve, reject) => {
             timer = setTimeout(() => {
-              try { pending.cancel(); } catch { /* generation retirement is the final fence */ }
+              // In transaction pooling a separate cancellation socket may race
+              // retirement. A timed-out probe is read-only and always retired.
+              if (!options.retireWithoutProbeCancel) {
+                try { void Promise.resolve(pending.cancel()).catch(() => undefined); }
+                catch { /* generation retirement is the final fence */ }
+              }
               reject(new OrchestratorDatabaseUnavailableError());
             }, preflightTimeoutMs);
           }),

@@ -3,9 +3,9 @@ import type {DbClient} from '@/lib/db/types';
 import {jsonbParam} from '@/lib/db/json';
 import {REQUIRED_FUNCTION_MARKERS,REQUIRED_SCHEMA_COLUMNS,REQUIRED_SCHEMA_FUNCTIONS,REQUIRED_SCHEMA_INDEXES,REQUIRED_SCHEMA_TABLES} from '../domain/required-schema';
 import {inspectWhatsAppDirectEnvironment,type WhatsAppCapabilityCheck} from '../domain/whatsapp-direct-readiness';
-async function bounded<T>(query:PromiseLike<T>&{cancel?:()=>unknown}):Promise<T>{
+async function bounded<T>(query:PromiseLike<T>&{cancel?:()=>unknown},timeoutMs=2000):Promise<T>{
  let timer:ReturnType<typeof setTimeout>|undefined;
- try{return await Promise.race([query,new Promise<T>((_,reject)=>{timer=setTimeout(()=>{try{query.cancel?.();}catch{}reject(new Error('READINESS_TIMEOUT'));},2000);})]);}
+ try{return await Promise.race([query,new Promise<T>((_,reject)=>{timer=setTimeout(()=>{try{void Promise.resolve(query.cancel?.()).catch(()=>undefined);}catch{}reject(new Error('READINESS_TIMEOUT'));},timeoutMs);})]);}
  finally{clearTimeout(timer);}
 }
 /** Bounded read-only schema/role/route checks. No provider calls or writes. */
@@ -55,15 +55,15 @@ export async function inspectWhatsAppDirectReadiness(db:DbClient,env:Readonly<Re
         JOIN pg_catalog.pg_namespace namespace ON namespace.oid=relation.relnamespace
         WHERE namespace.nspname=expected.schema_name AND relation.relname=expected.table_name
           AND actual.attname=expected.column_name AND actual.attnum>0 AND NOT actual.attisdropped))) AS schema_ready,
-    (current_user IN ('orchestrator_role','service_role') OR (current_user='thiago_dev' AND ${pilotDeployment(env)}::boolean)) AS application_role,
+    (current_user='orchestrator_role' OR (current_user='service_role' AND NOT ${pilotDeployment(env)}::boolean)) AS application_role,
     (coalesce(has_schema_privilege(current_user,to_regnamespace('studyx_private'),'USAGE'),false)
       AND coalesce(has_table_privilege(current_user,to_regclass('studyx_private.whatsapp_webhook_inbox'),'SELECT'),false)
       AND coalesce(has_table_privilege(current_user,to_regclass('studyx_private.whatsapp_webhook_inbox'),'INSERT'),false)
       AND NOT EXISTS(SELECT 1 FROM functions WHERE NOT coalesce(has_function_privilege(current_user,to_regprocedure(signature),'EXECUTE'),false))) AS role_ready`;
-  const [proof]=await bounded(query);
+  const [proof]=await bounded(query,pilotDeployment(env)?6500:2000);
   add('direct_schema',proof?.schema_ready===true,'DIRECT_MIGRATIONS_MISSING');
   add('direct_database_permissions',proof?.role_ready===true,'DIRECT_DATABASE_PERMISSIONS_MISSING');
-  checks.push({name:'application_database_role',required:false,ready:proof?.application_role===true,configured:true,reason:proof?.application_role?null:'DATABASE_ROLE_NOT_APPLICATION'});
+  checks.push({name:'application_database_role',required:pilotDeployment(env),ready:proof?.application_role===true,configured:true,reason:proof?.application_role?null:'DATABASE_ROLE_NOT_APPLICATION'});
   try{
    const missing=await bounded(db<{name:string}[]>`SELECT s AS name FROM unnest(${[...REQUIRED_SCHEMA_FUNCTIONS]}::text[]) s WHERE to_regprocedure(s) IS NULL
      UNION ALL SELECT t FROM unnest(${[...REQUIRED_SCHEMA_TABLES]}::text[]) t WHERE to_regclass(t) IS NULL
